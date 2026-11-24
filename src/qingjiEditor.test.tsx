@@ -1,0 +1,200 @@
+// @vitest-environment jsdom
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Editor } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
+import { Markdown } from "@tiptap/markdown";
+import { Highlight } from "./extensions/Highlight";
+import { BlockStyle } from "./extensions/BlockStyle";
+import { mathFormula, renderLatexPreview } from "./extensions/MathFormula";
+import { QingjiCodeBlock } from "./extensions/QingjiCodeBlock";
+import { emptyDocument } from "./model";
+
+if (!Range.prototype.getClientRects)
+  Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+if (!Range.prototype.getBoundingClientRect)
+  Range.prototype.getBoundingClientRect = () => new DOMRect();
+if (!Element.prototype.scrollIntoView)
+  Element.prototype.scrollIntoView = () => {};
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+
+import EditorPane from "./EditorPane";
+
+let root: Root | undefined;
+let host: HTMLDivElement | undefined;
+
+afterEach(async () => {
+  if (root) await act(async () => root?.unmount());
+  host?.remove();
+  root = undefined;
+  host = undefined;
+  if (typeof localStorage?.clear === "function") localStorage.clear();
+});
+
+describe("轻记编辑器增强能力", () => {
+  it("支持文字高亮并可导出纯文本 Markdown", () => {
+    const e = new Editor({
+      extensions: [StarterKit, Markdown, Highlight],
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "重点内容" }],
+          },
+        ],
+      },
+    });
+    e.chain().setTextSelection({ from: 1, to: 5 }).setHighlightColor("#F5E900").run();
+    const textNode = e.getJSON().content?.[0].content?.[0];
+    expect(textNode?.marks?.find((m) => m.type === "highlight")?.attrs?.color).toBe(
+      "#F5E900",
+    );
+    expect(e.getMarkdown()).toContain("重点内容");
+    e.destroy();
+  });
+
+  it("支持块级对齐、缩进与说明样式", () => {
+    const e = new Editor({
+      extensions: [StarterKit, BlockStyle],
+      content: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "测试段落" }] },
+        ],
+      },
+    });
+    e.chain().setTextSelection(2).setTextAlign("center").indentBlock().setCaptionStyle(true).run();
+    const attrs = e.getJSON().content?.[0].attrs;
+    expect(attrs?.textAlign).toBe("center");
+    expect(attrs?.indent).toBe(1);
+    expect(attrs?.caption).toBe(true);
+    e.chain().setTextSelection(2).outdentBlock().setCaptionStyle(false).run();
+    const nextAttrs = e.getJSON().content?.[0].attrs;
+    expect(nextAttrs?.indent).toBe(0);
+    expect(nextAttrs?.caption).toBe(false);
+    e.destroy();
+  });
+
+  it("公式预览正确渲染常见 LaTeX 并导出为行内公式", () => {
+    expect(renderLatexPreview("E = mc^2")).toBe("E = mc²");
+    expect(renderLatexPreview("\\sqrt{x} + \\alpha_1")).toBe("√(x) + α₁");
+
+    const e = new Editor({
+      extensions: [StarterKit, Markdown, mathFormula()],
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "mathFormula", attrs: { latex: "E = mc^2" } }],
+          },
+        ],
+      },
+    });
+    expect(e.getMarkdown()).toContain("$E = mc^2$");
+    e.destroy();
+  });
+
+  it("代码块保留语言与行号属性并正确导出 Markdown", () => {
+    const e = new Editor({
+      extensions: [
+        StarterKit.configure({ codeBlock: false }),
+        Markdown,
+        QingjiCodeBlock,
+      ],
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "codeBlock",
+            attrs: { language: "go", showLineNumbers: true },
+            content: [{ type: "text", text: 'fmt.Println("轻记")' }],
+          },
+        ],
+      },
+    });
+    const block = e.getJSON().content?.[0];
+    expect(block?.attrs?.language).toBe("go");
+    expect(block?.attrs?.showLineNumbers).toBe(true);
+    expect(e.getMarkdown()).toContain("```go");
+    expect(e.getMarkdown()).toContain('fmt.Println("轻记")');
+    e.destroy();
+  });
+
+  it("支持阅读锁定切换和正文窄/标准宽度切换", async () => {
+    (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () =>
+      root!.render(
+        <EditorPane
+          root="/test"
+          note={{ path: "a.qingji", name: "测试", folder: "", format: "qingji" }}
+          initial={{
+            content: JSON.stringify(emptyDocument()),
+            revision: "rev-1",
+          }}
+          onStatus={() => {}}
+          onReload={async () => false}
+          readOnly={false}
+          defaultFormat="qingji"
+          onOpenPage={() => {}}
+          onLibraryChanged={async () => {}}
+          onDeleted={() => {}}
+          onSavedCopy={() => {}}
+          onRenamed={() => {}}
+        />,
+      ),
+    );
+
+    // Toggle format panel & switch content width to narrow
+    const formatBtn = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent === "格式",
+    )!;
+    await act(async () => formatBtn.click());
+    const narrowBtn = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent === "窄",
+    )!;
+    await act(async () => narrowBtn.click());
+    expect(host.querySelector(".paper-narrow")).not.toBeNull();
+    const wideBtn = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent === "宽",
+    )!;
+    await act(async () => wideBtn.click());
+    expect(host.querySelector(".paper-wide")).not.toBeNull();
+
+    // Default style has no Feishu class; switching to Feishu applies .paper-style-feishu
+    expect(host.querySelector(".paper-style-feishu")).toBeNull();
+    expect(
+      host.querySelector(".paper")?.getAttribute("data-editor-style"),
+    ).toBe("default");
+    const feishuBtn = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent === "飞书",
+    )!;
+    await act(async () => feishuBtn.click());
+    expect(host.querySelector(".paper-style-feishu")).not.toBeNull();
+    expect(
+      host.querySelector(".paper")?.getAttribute("data-editor-style"),
+    ).toBe("feishu");
+    const defaultStyleBtn = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent === "默认",
+    )!;
+    await act(async () => defaultStyleBtn.click());
+    expect(host.querySelector(".paper-style-feishu")).toBeNull();
+
+    // Toggle edit lock
+    const lockBtn = host.querySelector<HTMLButtonElement>(
+      '[aria-label="锁定阅读"]',
+    )!;
+    await act(async () => lockBtn.click());
+    expect(host.querySelector('[aria-label="解锁编辑"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="插入内容块"]')).toBeNull();
+  });
+});

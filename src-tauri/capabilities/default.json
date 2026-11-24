@@ -1,0 +1,1 @@
+{"identifier":"default","description":"轻记主窗口权限","windows":["main"],"permissions":["core:default","dialog:allow-open"]}

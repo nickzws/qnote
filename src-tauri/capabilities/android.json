@@ -1,0 +1,1 @@
+{"identifier":"android-files","description":"Read notes from the directory chosen by the user","windows":["main"],"platforms":["android"],"permissions":["notes-saf:default"]}

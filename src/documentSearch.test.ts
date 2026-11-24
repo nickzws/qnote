@@ -1,0 +1,71 @@
+// @vitest-environment jsdom
+import { Editor } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
+import { describe, expect, it } from "vitest";
+import {
+  DocumentSearch,
+  documentSearchKey,
+  findDocumentMatches,
+  findTextMatches,
+} from "./documentSearch";
+
+describe("当前笔记查找", () => {
+  it("按原文字符查找，支持大小写、正则字符和表情", () => {
+    expect(findTextMatches("A.b a.B 😀A.b", "a.b")).toEqual([
+      { from: 0, to: 3 },
+      { from: 4, to: 7 },
+      { from: 10, to: 13 },
+    ]);
+    expect(findTextMatches("abc", "")).toEqual([]);
+  });
+  it("跨文字样式查找并在编辑后更新结果，查找不会修改笔记", () => {
+    const e = new Editor({
+      extensions: [StarterKit, DocumentSearch],
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "轻" },
+              { type: "text", text: "记", marks: [{ type: "bold" }] },
+              { type: "text", text: " 轻记" },
+            ],
+          },
+        ],
+      },
+    });
+    expect(findDocumentMatches(e.state.doc, "轻记")).toEqual([
+      { from: 1, to: 3 },
+      { from: 4, to: 6 },
+    ]);
+    const before = e.getJSON();
+    e.view.dispatch(
+      e.state.tr.setMeta(documentSearchKey, { query: "轻记", index: 1 }),
+    );
+    expect(documentSearchKey.getState(e.state)?.active).toBe(1);
+    expect(e.getJSON()).toEqual(before);
+    e.commands.insertContentAt(1, "轻记");
+    expect(documentSearchKey.getState(e.state)?.matches).toHaveLength(3);
+    e.destroy();
+  });
+  it("限制高亮数量，避免非常长的笔记创建过多节点", () => {
+    expect(findTextMatches("a".repeat(3000), "a")).toHaveLength(1000);
+    const e = new Editor({
+      extensions: [StarterKit, DocumentSearch],
+      content: `<p>${"a ".repeat(250)}</p>`,
+    });
+    e.view.dispatch(
+      e.state.tr.setMeta(documentSearchKey, { query: "a", index: 175 }),
+    );
+    const state = documentSearchKey.getState(e.state)!;
+    expect(state.matches).toHaveLength(250);
+    expect(state.decorations.find()).toHaveLength(100);
+    expect(
+      state.decorations
+        .find()
+        .some((item) => item.from === state.matches[175].from),
+    ).toBe(true);
+    e.destroy();
+  });
+});

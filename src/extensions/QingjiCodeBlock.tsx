@@ -1,0 +1,197 @@
+import { useEffect, useRef, useState } from "react";
+import { Node, mergeAttributes, textblockTypeInputRule } from "@tiptap/core";
+import {
+  NodeViewContent,
+  NodeViewWrapper,
+  ReactNodeViewRenderer,
+  type NodeViewProps,
+} from "@tiptap/react";
+import { Check, ChevronDown, Copy } from "lucide-react";
+
+const LANGUAGES = [
+  { value: "plaintext", label: "纯文本" },
+  { value: "go", label: "Go" },
+  { value: "typescript", label: "TypeScript" },
+  { value: "javascript", label: "JavaScript" },
+  { value: "python", label: "Python" },
+  { value: "rust", label: "Rust" },
+  { value: "html", label: "HTML" },
+  { value: "css", label: "CSS" },
+  { value: "json", label: "JSON" },
+  { value: "sql", label: "SQL" },
+  { value: "bash", label: "Bash" },
+];
+
+function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps) {
+  const language = String(node.attrs.language || "plaintext");
+  const showLineNumbers = node.attrs.showLineNumbers !== false;
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => () => clearTimeout(timerRef.current), []);
+
+  const lineCount = Math.max(1, node.textContent.split("\n").length);
+
+  const handleCopy = () => {
+    const code = node.textContent;
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(code).catch(() => {});
+    }
+    setCopied(true);
+    clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <NodeViewWrapper className="qj-code-block" data-language={language}>
+      <div className="qj-code-toolbar" contentEditable={false}>
+        <label className="qj-code-lang">
+          <select
+            aria-label="代码语言"
+            value={language}
+            disabled={!editor.isEditable}
+            onChange={(e) => updateAttributes({ language: e.target.value })}
+          >
+            {LANGUAGES.map((lang) => (
+              <option key={lang.value} value={lang.value}>
+                {lang.label}
+              </option>
+            ))}
+          </select>
+          <ChevronDown size={12} className="qj-code-lang-arrow" />
+        </label>
+        <div className="qj-code-actions">
+          <button
+            type="button"
+            className="qj-code-action-btn"
+            disabled={!editor.isEditable}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() =>
+              updateAttributes({ showLineNumbers: !showLineNumbers })
+            }
+          >
+            行号 {showLineNumbers ? "开" : "关"}
+          </button>
+          <button
+            type="button"
+            className="qj-code-copy-btn"
+            aria-label={copied ? "已复制" : "复制代码"}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleCopy}
+          >
+            {copied ? (
+              <>
+                <Check size={14} />
+                <span>已复制</span>
+              </>
+            ) : (
+              <Copy size={14} />
+            )}
+          </button>
+        </div>
+      </div>
+      <div
+        className={
+          "qj-code-body " + (showLineNumbers ? "with-line-numbers" : "")
+        }
+      >
+        {showLineNumbers && (
+          <div className="qj-code-gutter" contentEditable={false} aria-hidden="true">
+            {Array.from({ length: lineCount }, (_, i) => (
+              <span key={i + 1}>{i + 1}</span>
+            ))}
+          </div>
+        )}
+        <pre className="qj-code-pre">
+          <NodeViewContent as={"code" as "div"} />
+        </pre>
+      </div>
+    </NodeViewWrapper>
+  );
+}
+
+export const QingjiCodeBlock = Node.create({
+  name: "codeBlock",
+  group: "block",
+  content: "text*",
+  marks: "",
+  code: true,
+  defining: true,
+
+  addAttributes() {
+    return {
+      language: { default: "plaintext" },
+      showLineNumbers: { default: true },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: "pre", preserveWhitespace: "full" }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      "pre",
+      mergeAttributes(HTMLAttributes),
+      ["code", {}, 0],
+    ];
+  },
+
+  renderMarkdown(node) {
+    const lang =
+      node.attrs?.language && node.attrs.language !== "plaintext"
+        ? String(node.attrs.language)
+        : "";
+    const text = (node.content || [])
+      .map((child) => (typeof child.text === "string" ? child.text : ""))
+      .join("");
+    return `\`\`\`${lang}\n${text}\n\`\`\``;
+  },
+
+  addCommands() {
+    return {
+      setCodeBlock:
+        (attributes?: { language?: string }) =>
+        ({ commands }) =>
+          commands.setNode(this.name, attributes),
+      toggleCodeBlock:
+        (attributes?: { language?: string }) =>
+        ({ commands }) =>
+          commands.toggleNode(this.name, "paragraph", attributes),
+    };
+  },
+
+  addKeyboardShortcuts() {
+    return {
+      "Mod-Alt-c": () => this.editor.commands.toggleCodeBlock(),
+      Backspace: () => {
+        const { empty, $anchor } = this.editor.state.selection;
+        if (!empty || $anchor.parent.type.name !== this.name) return false;
+        if ($anchor.parentOffset === 0 && $anchor.parent.textContent.length === 0) {
+          return this.editor.commands.clearNodes();
+        }
+        return false;
+      },
+      Tab: () => {
+        if (!this.editor.isActive(this.name)) return false;
+        return this.editor.commands.insertContent("  ");
+      },
+    };
+  },
+
+  addInputRules() {
+    return [
+      textblockTypeInputRule({
+        find: /^```([a-zA-Z0-9_-]*)\s$/,
+        type: this.type,
+        getAttributes: (match) => ({
+          language: match[1] || "plaintext",
+        }),
+      }),
+    ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(CodeBlockView);
+  },
+});
