@@ -1,0 +1,1460 @@
+/* ===== Dedicated Android Mobile UI (Pure White Theme, isolated from Mac desktop) ===== */
+
+.and-shell {
+  --and-fab-size: 52px;
+  --and-fab-offset: 22px;
+  --and-fab-safe-bottom: calc(
+    var(--and-fab-size) + var(--and-fab-offset) + 24px +
+      env(safe-area-inset-bottom, 0px)
+  );
+  --card: #ffffff;
+  --paper: #ffffff;
+  --panel: #ffffff;
+  --screen-bg: #f5f6f7;
+  --border: #eaeced;
+  --border-strong: #dcdfe2;
+  --green-tint: #f2f5f3;
+  --green-border: #dce4df;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100dvh;
+  background: #ffffff;
+  color: var(--ink);
+  overflow: hidden;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.and-top-bar {
+  flex-shrink: 0;
+  height: 48px;
+  padding: 0 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+}
+
+.and-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.and-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.and-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.and-icon-btn:active {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+/* 4-Tab Segmented Nav: 文件 · 随记 · 待办 · 日历 */
+.and-nav-wrap {
+  flex-shrink: 0;
+  padding: 12px 16px 8px;
+  background: var(--card);
+}
+
+.and-segmented-nav {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  height: 42px;
+  padding: 3px;
+  background: var(--green-tint);
+  border-radius: 10px;
+}
+
+.and-segmented-nav button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--faint);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.and-segmented-nav button.active {
+  background: var(--card);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(43, 51, 44, 0.08);
+}
+
+.and-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+/* Android Files View */
+.and-files-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 18px var(--and-fab-safe-bottom);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.and-page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.and-page-head h1 {
+  margin: 0;
+  font-family: "Noto Serif SC", "Songti SC", serif;
+  font-size: 26px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.and-page-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.and-tree-card {
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.and-tree-folder-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+}
+
+.and-tree-folder-row:last-child {
+  border-bottom: none;
+}
+
+.and-tree-folder-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 11px 12px;
+  text-align: left;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.and-tree-folder-btn:active {
+  background: rgba(92, 117, 98, 0.06);
+}
+
+.and-tree-badge {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--card);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.and-tree-badge.suiji {
+  background: var(--green-tint);
+  color: var(--accent);
+}
+
+.and-tree-badge.dialog {
+  background: #edf2f4;
+  color: var(--tide, #5e7888);
+}
+
+.and-tree-dir-chip {
+  flex-shrink: 0;
+  margin-right: 10px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--accent-deep);
+  background: var(--green-tint);
+  border: 1px solid var(--green-border);
+}
+
+.and-tree-note-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  font-size: 13.5px;
+  color: var(--ink-soft);
+}
+
+.and-tree-note-btn:last-child {
+  border-bottom: none;
+}
+
+.and-tree-note-btn:active {
+  background: var(--green-tint);
+}
+
+.and-tree-note-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.and-tree-note-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.and-tree-ext {
+  font-family: "Inter", sans-serif;
+  font-size: 10px;
+  color: var(--faint);
+  background: var(--paper);
+  padding: 1px 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.and-tree-empty {
+  padding: 10px 14px;
+  font-size: 12px;
+  color: var(--faint);
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+}
+
+/* Floating Action Button (bottom-right) */
+.and-fab {
+  position: fixed;
+  right: 20px;
+  bottom: calc(var(--and-fab-offset) + env(safe-area-inset-bottom, 0px));
+  width: var(--and-fab-size);
+  height: var(--and-fab-size);
+  border-radius: 26px;
+  background: var(--accent);
+  color: var(--card);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 6px 16px rgba(43, 51, 44, 0.22);
+  z-index: 45;
+  transition: transform 0.14s ease;
+}
+
+/* Unified FAB bottom positioning & scroll container safe bottom across all 4 mobile tabs */
+.and-shell .qj-suiji-fab {
+  bottom: calc(var(--and-fab-offset) + env(safe-area-inset-bottom, 0px));
+}
+.and-shell .qj-suiji-scroll {
+  padding-bottom: var(--and-fab-safe-bottom);
+}
+.and-shell .pen-page-body {
+  padding-bottom: var(--and-fab-safe-bottom);
+}
+
+.and-fab:active {
+  transform: scale(0.95);
+}
+
+/* Bottom Create Sheet (Frame 67) */
+.and-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(30, 36, 31, 0.4);
+  display: flex;
+  align-items: flex-end;
+  z-index: 90;
+}
+
+.and-sheet {
+  width: 100%;
+  background: var(--paper);
+  border-radius: 18px 18px 0 0;
+  padding: 0 0 calc(20px + env(safe-area-inset-bottom, 0px));
+  box-shadow: 0 -10px 30px rgba(43, 51, 44, 0.2);
+  display: flex;
+  flex-direction: column;
+}
+
+.and-sheet-handle {
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.and-sheet-handle span {
+  width: 38px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+
+.and-sheet-head {
+  padding: 2px 20px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.and-sheet-head strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.and-sheet-cancel {
+  font-size: 13px;
+  color: var(--muted);
+  padding: 4px 6px;
+}
+
+.and-sheet-list {
+  padding: 0 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.and-sheet-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  text-align: left;
+}
+
+.and-sheet-option:active {
+  background: var(--green-tint);
+}
+
+.and-sheet-opt-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: var(--screen-bg);
+  color: var(--ink-soft);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.and-sheet-opt-icon.suiji {
+  background: var(--green-tint);
+  color: var(--accent);
+}
+
+.and-sheet-opt-icon.dialog {
+  background: #edf2f4;
+  color: var(--tide, #5e7888);
+}
+
+.and-sheet-opt-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.and-sheet-opt-text strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.and-sheet-opt-text span {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+.and-sheet-form {
+  padding: 0 18px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.and-sheet-form p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.and-sheet-input {
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  font-size: 15px;
+  color: var(--ink);
+}
+
+.and-sheet-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.and-sheet-submit {
+  height: 44px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--card);
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.and-sheet-submit:disabled {
+  opacity: 0.5;
+}
+
+/* Sub-view back navigation bar */
+.and-sub-bar {
+  flex-shrink: 0;
+  height: 48px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  gap: 8px;
+}
+
+.and-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  padding: 6px 4px;
+}
+
+.and-sub-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Mobile Search View */
+.and-search-bar {
+  flex-shrink: 0;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+
+.and-search-input-wrap {
+  flex: 1;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.and-search-input-wrap input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  font-size: 14px;
+  color: var(--ink);
+  outline: none;
+}
+
+.and-search-results {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 16px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.and-search-item {
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 11px;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+}
+
+.and-search-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.and-search-item-info strong {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.and-search-item-info small {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+/* Empty library state on Android */
+.and-empty {
+  flex: 1;
+  padding: 40px 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.and-empty h2 {
+  margin: 0;
+  font-family: "Noto Serif SC", "Songti SC", serif;
+  font-size: 22px;
+  color: var(--ink);
+}
+
+.and-empty p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.and-primary-cta {
+  margin-top: 8px;
+  height: 44px;
+  padding: 0 24px;
+  border-radius: 11px;
+  background: var(--accent);
+  color: var(--card);
+  font-size: 14px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.and-error-banner {
+  margin: 8px 16px 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--red-tint, #f6ebe7);
+  color: var(--red-pen, #c25e4c);
+  font-size: 12.5px;
+}
+
+/* Keep reused panes full-bleed inside Android shell */
+.and-pane-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.and-pane-host > .workspace-card {
+  border-radius: 0;
+  border: none;
+  box-shadow: none;
+  height: 100%;
+}
+
+.and-pane-host .pen-sidebar-toggle {
+  display: none;
+}
+
+
+/* ===== Mobile Feishu-Style Editor Dock, On-Demand Outline & Pure White Canvas ===== */
+.and-note-shell,
+.and-note-pane-host {
+  background: var(--doc-bg, #ffffff);
+}
+.and-note-pane-host .document-bar {
+  display: none;
+}
+.and-note-pane-host .paper-sheet {
+  padding: 20px 18px max(84px, 50vh);
+}
+.and-outline-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  background: var(--paper);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.and-outline-trigger.active {
+  background: var(--green-tint);
+  border-color: var(--accent);
+  color: var(--accent-deep);
+}
+.and-outline-sheet {
+  max-height: 68vh;
+  background: var(--card);
+}
+.and-outline-list {
+  padding: 0 16px 12px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.and-outline-empty {
+  margin: 12px 4px;
+  font-size: 13px;
+  color: var(--faint);
+  text-align: center;
+}
+.and-outline-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  text-align: left;
+  font-size: 14px;
+  color: var(--ink);
+  background: transparent;
+}
+.and-outline-item:active {
+  background: var(--green-tint);
+  color: var(--accent-deep);
+}
+.and-outline-item.level-1 {
+  font-weight: 600;
+  padding-left: 12px;
+}
+.and-outline-item.level-2 {
+  padding-left: 24px;
+  font-size: 13.5px;
+}
+.and-outline-item.level-3 {
+  padding-left: 36px;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+.and-outline-item.level-4 {
+  padding-left: 48px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.and-outline-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.6;
+  flex-shrink: 0;
+}
+.and-outline-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Feishu-style Compact Mobile Bottom Formatting & Highlight Dock */
+.qj-mobile-feishu-dock {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+  background: var(--card);
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.qj-mobile-dock-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.qj-mobile-dock-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+.qj-mobile-dock-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-soft);
+  background: transparent;
+}
+.qj-mobile-dock-btn.active {
+  background: var(--green-tint);
+  color: var(--accent-deep);
+}
+.qj-mobile-dock-btn:active {
+  background: var(--paper);
+}
+.qj-mobile-dock-hl {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.qj-mobile-dock-hl-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+}
+
+/* Pure white overrides & mobile editor polish inside Android shell */
+.and-shell .workspace-card,
+.and-shell .editor-shell,
+.and-shell .editor-scroll,
+.and-shell .qj-suiji-workspace,
+.and-shell .qj-suiji-paper,
+.and-shell .qj-cal-workspace,
+.and-shell .qj-cal-main {
+  background: #ffffff;
+}
+
+.and-shell .qj-suiji-fab {
+  display: inline-flex !important;
+}
+
+/* Mobile reading/editing width switcher (窄 / 标准 / 宽) */
+.and-width-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--screen-bg);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.and-width-pill button {
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.3;
+}
+
+.and-width-pill button.active {
+  background: #ffffff;
+  color: var(--accent-deep);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+/* Distinct narrow / standard / wide reading margins on mobile */
+.and-shell .editor-page.narrow {
+  max-width: 560px;
+  padding-left: 28px !important;
+  padding-right: 28px !important;
+}
+
+.and-shell .editor-page.standard {
+  max-width: 720px;
+  padding-left: 16px !important;
+  padding-right: 16px !important;
+}
+
+.and-shell .editor-page.wide {
+  max-width: 100%;
+  padding-left: 8px !important;
+  padding-right: 8px !important;
+}
+
+
+/* ===== Dedicated Android Mobile Calendar (Single-Column Stacked) ===== */
+.and-cal-workspace {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--doc-bg, #ffffff);
+  overflow: hidden;
+}
+.and-cal-scroll {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px 12px var(--and-fab-safe-bottom);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* 1. Month Title Bar */
+.and-cal-month-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px;
+}
+.and-cal-month-title strong {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: 0.01em;
+}
+.and-cal-month-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.and-cal-nav-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-soft);
+  background: var(--paper);
+  border: 1px solid var(--border);
+}
+.and-cal-nav-btn:active {
+  background: var(--green-tint);
+  color: var(--accent-deep);
+}
+.and-cal-today-btn {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent-deep);
+  background: var(--green-tint);
+  border: 1px solid var(--green-border);
+  white-space: nowrap;
+}
+
+/* 2. 7-Column Month Grid (min 40x40 per cell, fits 360px & 390px without overflow) */
+.and-cal-grid-card {
+  width: 100%;
+  padding: 10px 8px 12px;
+  border-radius: 14px;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.and-cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+.and-cal-weekday {
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--faint);
+  padding: 2px 0;
+}
+.and-cal-days-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+.and-cal-day-spacer {
+  min-width: 40px;
+  min-height: 44px;
+}
+.and-cal-day-cell {
+  position: relative;
+  width: 100%;
+  min-width: 40px;
+  min-height: 44px;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: var(--ink);
+  background: transparent;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.and-cal-day-num {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.and-cal-day-cell.has-record {
+  background: var(--green-tint);
+  color: var(--accent-deep);
+}
+.and-cal-day-cell.is-today {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  font-weight: 600;
+}
+.and-cal-day-cell.is-selected {
+  background: var(--accent);
+  color: #ffffff;
+  box-shadow: none;
+}
+.and-cal-day-cell.is-selected.is-today {
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.7);
+}
+.and-cal-day-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.and-cal-day-cell.is-selected .and-cal-day-dot {
+  background: #ffffff;
+}
+
+/* 3. Selected Day Records Panel */
+.and-cal-day-panel {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.and-cal-day-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+.and-cal-day-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.and-cal-day-heading strong {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.and-cal-day-heading span {
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.and-cal-today-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px !important;
+  font-weight: 600;
+  background: var(--green-tint);
+  color: var(--accent-deep) !important;
+}
+.and-cal-day-count {
+  font-size: 12px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+/* Horizontal 3-button Action Row */
+.and-cal-actions-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+.and-cal-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 38px;
+  padding: 0 8px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--ink-soft);
+}
+.and-cal-action-btn.note {
+  background: #ebf3ff;
+  border-color: #c7ddfd;
+  color: #1d4ed8;
+}
+.and-cal-action-btn.suiji {
+  background: #f2eeff;
+  border-color: #d7ccfe;
+  color: #5b21b6;
+}
+.and-cal-action-btn.task {
+  background: #e6f7f0;
+  border-color: #b8ebd6;
+  color: #0f7652;
+}
+.and-cal-action-btn:active {
+  opacity: 0.85;
+}
+
+/* Records List (full width >= 120px, safe wrapping) */
+.and-cal-records {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+}
+.and-cal-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.and-cal-group-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  padding-left: 2px;
+}
+.and-cal-note-list,
+.and-cal-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.and-cal-note-item,
+.and-cal-task-item {
+  width: 100%;
+  min-width: 120px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  text-align: left;
+  color: var(--ink);
+}
+.and-cal-note-item:active,
+.and-cal-task-item:active,
+.and-cal-suiji-card:active {
+  background: var(--green-tint);
+}
+.and-cal-item-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--accent);
+}
+.and-cal-item-text {
+  flex: 1;
+  min-width: 120px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.and-cal-item-title {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--ink);
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.and-cal-item-sub {
+  font-size: 12px;
+  color: var(--faint);
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.and-cal-suiji-card {
+  width: 100%;
+  min-width: 120px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  text-align: left;
+}
+.and-cal-suiji-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+.and-cal-suiji-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent-deep);
+  white-space: nowrap;
+}
+.and-cal-suiji-file {
+  font-size: 12px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+.and-cal-suiji-snippet {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink-soft);
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.and-cal-suiji-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.and-cal-suiji-tag {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: var(--green-tint);
+  color: var(--accent-deep);
+  white-space: nowrap;
+}
+.and-cal-task-item.done .and-cal-task-text {
+  color: var(--faint);
+  text-decoration: line-through;
+}
+.and-cal-task-text {
+  flex: 1;
+  min-width: 120px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink);
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.and-cal-task-src {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--card);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.and-cal-empty-day {
+  padding: 28px 16px;
+  border-radius: 12px;
+  background: var(--paper);
+  border: 1px dashed var(--border-strong);
+  text-align: center;
+  font-size: 13px;
+  color: var(--faint);
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
+
+/* ===== Mobile Suiji Top Bar (Fixed 44px height, scrollable path, single-line batch button) ===== */
+.and-shell .qj-suiji-workspace .document-bar {
+  height: 44px;
+  min-height: 44px;
+  max-height: 44px;
+  padding: 0 14px;
+  gap: 10px;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+}
+.and-suiji-path-strip {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  line-height: 1;
+}
+.and-suiji-path-strip::-webkit-scrollbar {
+  display: none;
+}
+.and-shell .qj-suiji-topbar-right {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.and-shell .qj-suiji-batch-toggle {
+  white-space: nowrap;
+  flex-shrink: 0;
+  height: 30px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  line-height: 1;
+}
+
+
+/* ===== Mobile Tasks Tab (Stacked header, 3-col equal stats bar, bordered group cards) ===== */
+.and-shell .pen-page-body {
+  padding-left: 16px;
+  padding-right: 16px;
+}
+.and-shell .pen-section-head {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+.and-shell .pen-section-head > div:first-child {
+  min-width: 0;
+  width: 100%;
+}
+.and-shell .pen-section-head .dir-meta {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.and-shell .pen-seg-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+  gap: 4px;
+  padding: 3px;
+}
+.and-shell .pen-seg-tabs button {
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  white-space: nowrap;
+  padding: 0 6px;
+}
+.and-shell .pen-task-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.and-shell .pen-task-group {
+  background: var(--screen-bg, #f7f8fa);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.and-shell .pen-task-group-head {
+  padding: 0;
+  border-bottom: 0;
+}
+.and-shell .pen-task-group .pen-task-row {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 0;
+}
+
+
+/* ===== Mobile Note Header (2-part top bar + scroll-reveal title + deduplicated first H1) ===== */
+.and-sub-title-scroll {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.16s ease, visibility 0.16s ease;
+}
+.and-sub-title-scroll.visible {
+  opacity: 1;
+  visibility: visible;
+}
+.and-note-pane-host .paper-sheet {
+  padding: 14px 18px 84px;
+}
+.and-note-pane-host .paper-title {
+  font-size: 22px;
+  line-height: 1.3;
+  margin: 0 0 8px;
+}
+.and-note-pane-host .paper-divider {
+  margin: 0 0 12px;
+}
+/* Hide redundant leading H1 in mobile view when it duplicates the note title (data untouched) */
+.and-note-pane-host .paper.mobile-dedup-h1 .ProseMirror > h1:first-child {
+  display: none;
+}
+
+
+/* ===== Mobile Polish: Hide Tasks top nav (no SAF URI garble), Working Narrow/Standard/Wide, Lock & Save Flash ===== */
+.and-shell .pen-top-nav {
+  display: none;
+}
+.and-note-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.and-save-btn {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--paper);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+.and-save-btn.flash {
+  background: #e6f7f0;
+  border-color: #34d399;
+  color: #047857;
+  animation: andSaveFlashPulse 0.45s ease;
+}
+@keyframes andSaveFlashPulse {
+  0% { transform: scale(0.95); }
+  50% { transform: scale(1.06); }
+  100% { transform: scale(1); }
+}
+.and-lock-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  background: var(--paper);
+  border: 1px solid var(--border);
+}
+.and-lock-btn.locked {
+  background: #fef3c7;
+  border-color: #f59e0b;
+  color: #b45309;
+}
+.qj-mobile-dock-lock-hint {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  padding: 0 6px;
+}
+
+/* Effective Mobile Narrow / Standard / Wide Reading Widths */
+.and-note-pane-host .paper-sheet {
+  padding: 14px 18px 84px;
+}
+.and-note-pane-host .paper.paper-narrow {
+  padding-left: 24px;
+  padding-right: 24px;
+}
+.and-note-pane-host .paper.paper-standard {
+  padding-left: 4px;
+  padding-right: 4px;
+}
+.and-note-pane-host .paper.paper-wide {
+  margin-left: -10px;
+  margin-right: -10px;
+  width: calc(100% + 20px);
+  padding-left: 0;
+  padding-right: 0;
+}

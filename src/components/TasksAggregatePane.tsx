@@ -102,6 +102,25 @@ export function TasksAggregatePane({
     }
   };
 
+  const stats = useMemo(() => {
+    const total = tasks.length;
+    const done = tasks.filter((t) => t.checked).length;
+    const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+    return { total, done, todo: total - done, pct };
+  }, [tasks]);
+
+  const noteProgressMap = useMemo(() => {
+    const map = new Map<string, { done: number; total: number; pct: number }>();
+    for (const item of tasks) {
+      const cur = map.get(item.note.path) || { done: 0, total: 0, pct: 0 };
+      cur.total += 1;
+      if (item.checked) cur.done += 1;
+      cur.pct = cur.total > 0 ? Math.round((cur.done / cur.total) * 100) : 0;
+      map.set(item.note.path, cur);
+    }
+    return map;
+  }, [tasks]);
+
   const visible = useMemo(() => {
     if (filter === "todo") return tasks.filter((t) => !t.checked);
     if (filter === "done") return tasks.filter((t) => t.checked);
@@ -121,26 +140,25 @@ export function TasksAggregatePane({
     return Array.from(map.values());
   }, [visible]);
 
-  const libName = root.split("/").pop() || "我的笔记";
+  const isMockRoot = !root || root.startsWith("mock://");
+  const libName = isMockRoot ? "我的笔记" : root.split("/").pop() || "我的笔记";
 
   return (
     <main className="workspace-card">
       <div className="pen-top-nav">
         <div className="pen-nav-left">
-          <button
-            type="button"
-            className="pen-sidebar-toggle"
-            title={sidebarCollapsed ? "展开侧栏" : "收起侧栏"}
-            aria-label={sidebarCollapsed ? "展开侧栏" : "收起侧栏"}
-            onClick={onToggleSidebar}
-          >
-            {sidebarCollapsed ? (
+          {sidebarCollapsed && (
+            <button
+              type="button"
+              className="pen-sidebar-toggle"
+              title="展开侧栏"
+              aria-label="展开侧栏"
+              onClick={onToggleSidebar}
+            >
               <PanelLeftOpen size={16} />
-            ) : (
-              <PanelLeftClose size={16} />
-            )}
-          </button>
-          <span className="pen-nav-title">任务</span>
+            </button>
+          )}
+          <span className="pen-nav-title">待办</span>
         </div>
         <span className="pen-nav-lib">{libName} · 本地文件夹</span>
       </div>
@@ -148,33 +166,57 @@ export function TasksAggregatePane({
       <div className="pen-page-body">
         <header className="pen-section-head">
           <div>
-            <h1>任务</h1>
+            <h1>待办</h1>
             <p className="dir-meta">来自笔记中的待办事项</p>
           </div>
-          <div className="pen-seg-tabs" role="tablist" aria-label="任务筛选">
+          <div className="pen-seg-tabs" role="tablist" aria-label="待办筛选">
             <button
               type="button"
               className={filter === "all" ? "active" : ""}
               onClick={() => setFilter("all")}
             >
-              全部
+              全部{stats.total > 0 ? ` ${stats.total}` : ""}
             </button>
             <button
               type="button"
               className={filter === "todo" ? "active" : ""}
               onClick={() => setFilter("todo")}
             >
-              未完成
+              未完成{stats.todo > 0 ? ` ${stats.todo}` : ""}
             </button>
             <button
               type="button"
               className={filter === "done" ? "active" : ""}
               onClick={() => setFilter("done")}
             >
-              已完成
+              已完成{stats.done > 0 ? ` ${stats.done}` : ""}
             </button>
           </div>
         </header>
+
+        {stats.total > 0 && (
+          <div
+            className={
+              "qj-tasks-progress-card" +
+              (stats.pct === 100 ? " is-complete" : "")
+            }
+          >
+            <div className="qj-tasks-progress-head">
+              <span className="qj-tasks-progress-title">全部待办进度</span>
+              <span className="qj-tasks-progress-num">
+                {stats.pct === 100
+                  ? `✓ 全部完成 · ${stats.done} / ${stats.total}`
+                  : `${stats.done} / ${stats.total} · ${stats.pct}%`}
+              </span>
+            </div>
+            <div className="qj-tasks-progress-track">
+              <div
+                className="qj-tasks-progress-fill"
+                style={{ width: `${stats.pct}%` }}
+              />
+            </div>
+          </div>
+        )}
 
         {error && <p className="error">{error}</p>}
 
@@ -190,6 +232,7 @@ export function TasksAggregatePane({
           <div className="pen-task-groups">
             {groups.map(({ note, items }) => {
               const collapsed = Boolean(collapsedGroups[note.path]);
+              const noteProg = noteProgressMap.get(note.path);
               return (
                 <section key={note.path} className="pen-task-group">
                   <div className="pen-task-group-head">
@@ -218,10 +261,28 @@ export function TasksAggregatePane({
                     >
                       {note.name}
                     </button>
+                    {noteProg && (
+                      <span
+                        className={
+                          "qj-note-task-ratio" +
+                          (noteProg.pct === 100 ? " is-complete" : "")
+                        }
+                      >
+                        {noteProg.done} / {noteProg.total}
+                      </span>
+                    )}
                     <span className="pen-task-group-folder">
                       {note.folder || "根目录"}
                     </span>
                   </div>
+                  {noteProg && (
+                    <div className="qj-note-task-bar">
+                      <div
+                        className="qj-note-task-bar-fill"
+                        style={{ width: `${noteProg.pct}%` }}
+                      />
+                    </div>
+                  )}
                   {!collapsed &&
                     items.map((item) => (
                       <div

@@ -24,13 +24,16 @@ import {
   FolderTree,
   ListTree,
   MessageSquare,
+  PanelLeftClose,
   PanelLeftOpen,
+  PanelRightOpen,
   Plus,
   RefreshCw,
   Search,
   Settings2,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   decodeDocument,
@@ -52,6 +55,8 @@ import { RecitationPane } from "./RecitationPane";
 import { HomePane } from "./components/HomePane";
 import { TasksAggregatePane } from "./components/TasksAggregatePane";
 import { CalendarPane } from "./components/CalendarPane";
+import { RightNotePane } from "./components/RightNotePane";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { SidebarTaskOverview } from "./components/SidebarTaskOverview";
 import {
   SuijiPane,
@@ -59,17 +64,35 @@ import {
   type SuijiFilterState,
 } from "./components/SuijiPane";
 import {
+  APP_THEMES,
+  applyAppTheme,
+  loadAppTheme,
+  saveAppTheme,
+  type AppThemeId,
+} from "./theme";
+import {
   isSuijiPath,
   loadSuijiTagCollection,
+  loadSuijiTagLevels,
   normalizeSuijiTag,
   saveSuijiTagCollection,
+  saveSuijiTagLevels,
   type SuijiDayGroup,
   type SuijiEntry,
+  type SuijiTagLevel,
 } from "./suiji";
 import { formatDailyNoteTarget } from "./libraryViews";
 import { matchNoteQuery, type FullTextMatch } from "./fullTextSearch";
-import type { QAItem } from "./folderDirectory";
+import {
+  DIALOG_FOLDER_NAME,
+  isDialogPath,
+  type QAItem,
+} from "./folderDirectory";
 const EditorPane = lazy(() => import("./EditorPane"));
+const AndroidApp = lazy(() =>
+  import("./android/AndroidApp").then((m) => ({ default: m.AndroidApp })),
+);
+import { isAndroidWebPreview } from "./android/mockStorage";
 import "./style.css";
 
 const key = "qingji.default-format";
@@ -80,7 +103,7 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export function App() {
   const [root, setRoot] = useState(localStorage.getItem("qingji.root") || "");
   const [android, setAndroid] = useState<boolean | null>(
-    isTauri() ? null : false,
+    isAndroidWebPreview() ? true : isTauri() ? null : false,
   );
   const [notes, setNotes] = useState<Note[]>([]);
   const [folders, setFolders] = useState<string[]>([]);
@@ -114,6 +137,15 @@ export function App() {
   const [editorStyle, setEditorStyle] = useState<EditorStyle>(
     readEditorStyle(localStorage.getItem(editorStyleKey)),
   );
+  const [appTheme, setAppTheme] = useState<AppThemeId>(() => loadAppTheme());
+  useEffect(() => {
+    applyAppTheme(appTheme);
+  }, [appTheme]);
+  const handleAppThemeChange = useCallback((next: AppThemeId) => {
+    setAppTheme(next);
+    saveAppTheme(next);
+    applyAppTheme(next);
+  }, []);
   const handleEditorStyleChange = (next: EditorStyle) => {
     setEditorStyle(next);
     try {
@@ -139,9 +171,11 @@ export function App() {
     }
   };
   const [creating, setCreating] = useState(false);
+  const [createTargetFolder, setCreateTargetFolder] = useState("");
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [creationError, setCreationError] = useState("");
   const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
+  const [renamingNote, setRenamingNote] = useState<Note | null>(null);
   const [trashingFolder, setTrashingFolder] = useState<string | null>(null);
   const [trashingNote, setTrashingNote] = useState<Note | null>(null);
   const [folderContextMenu, setFolderContextMenu] = useState<{
@@ -151,6 +185,12 @@ export function App() {
   } | null>(null);
   const [noteContextMenu, setNoteContextMenu] = useState<{
     note: Note;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [tabContextMenu, setTabContextMenu] = useState<{
+    tab: Note;
+    index: number;
     x: number;
     y: number;
   } | null>(null);
@@ -165,6 +205,48 @@ export function App() {
     "files" | "suiji" | "tasks" | "calendar"
   >("files");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [writingMode, setWritingMode] = useState(false);
+  const [presentationMode, setPresentationMode] = useState(false);
+  const applyFullscreen = useCallback((next: boolean) => {
+    if (isTauri()) {
+      void getCurrentWindow()
+        .setFullscreen(next)
+        .catch(() => {});
+    } else if (typeof document !== "undefined") {
+      if (next && document.documentElement.requestFullscreen) {
+        void document.documentElement.requestFullscreen().catch(() => {});
+      } else if (!next && document.fullscreenElement && document.exitFullscreen) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    }
+  }, []);
+  const toggleWritingMode = useCallback(
+    (next: boolean) => {
+      setWritingMode(next);
+      if (next) setPresentationMode(false);
+      applyFullscreen(next);
+    },
+    [applyFullscreen],
+  );
+  const togglePresentationMode = useCallback(
+    (next: boolean) => {
+      setPresentationMode(next);
+      if (next) setWritingMode(false);
+      applyFullscreen(next);
+    },
+    [applyFullscreen],
+  );
+  useEffect(() => {
+    if (!writingMode && !presentationMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (presentationMode) togglePresentationMode(false);
+        if (writingMode) toggleWritingMode(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [writingMode, presentationMode, toggleWritingMode, togglePresentationMode]);
   const autoCollapsedBySplitRef = useRef(false);
   const handleHighlightSplitChange = useCallback((splitOpen: boolean) => {
     if (splitOpen) {
@@ -193,6 +275,9 @@ export function App() {
   const [suijiSavedTags, setSuijiSavedTags] = useState<string[]>(() =>
     loadSuijiTagCollection(localStorage.getItem("qingji.root") || ""),
   );
+  const [suijiTagLevels, setSuijiTagLevels] = useState<
+    Record<string, SuijiTagLevel>
+  >(() => loadSuijiTagLevels(localStorage.getItem("qingji.root") || ""));
   const [suijiFilter, setSuijiFilter] = useState<SuijiFilterState>({
     quick: "all",
     tag: null,
@@ -201,7 +286,19 @@ export function App() {
 
   useEffect(() => {
     setSuijiSavedTags(loadSuijiTagCollection(root));
+    setSuijiTagLevels(loadSuijiTagLevels(root));
   }, [root]);
+
+  const handleChangeSuijiTagLevel = useCallback(
+    (tag: string, level: SuijiTagLevel) => {
+      setSuijiTagLevels((prev) => {
+        const next = { ...prev, [tag]: level };
+        saveSuijiTagLevels(root, next);
+        return next;
+      });
+    },
+    [root],
+  );
 
   const handleAddSuijiTag = useCallback(
     (rawTag: string) => {
@@ -245,6 +342,35 @@ export function App() {
   const [pendingHeading, setPendingHeading] = useState<string | undefined>(
     undefined,
   );
+  const [openTabs, setOpenTabs] = useState<Note[]>([]);
+  const openTabsRef = useRef<Note[]>([]);
+  openTabsRef.current = openTabs;
+  const [rightPaneNote, setRightPaneNote] = useState<{
+    note: Note;
+    data: Data;
+  } | null>(null);
+  const openInRightPane = useCallback(
+    async (note: Note) => {
+      if (!root) return;
+      try {
+        const d = await readNote(android === true, root, note.path);
+        setRightPaneNote({ note, data: d });
+      } catch (e) {
+        setError(errorText(e));
+      }
+    },
+    [root, android],
+  );
+  useEffect(() => {
+    if (!selected) return;
+    setOpenTabs((prev) => {
+      const exists = prev.some((t) => t.path === selected.path);
+      if (exists) {
+        return prev.map((t) => (t.path === selected.path ? selected : t));
+      }
+      return [...prev.slice(-11), selected];
+    });
+  }, [selected]);
   const [bodyMatches, setBodyMatches] = useState<Record<string, FullTextMatch>>(
     {},
   );
@@ -362,9 +488,13 @@ export function App() {
       } else if (k === ",") {
         event.preventDefault();
         setSettings((v) => !v);
+      } else if (k === "w" && selected && statusRef.current === "已保存" && !busy) {
+        event.preventDefault();
+        closeTab(selected.path);
       } else if (k === "n" && root && android === false && statusRef.current === "已保存" && !busy) {
         event.preventDefault();
         selectionRequest.current++;
+        setCreateTargetFolder(folder);
         setCreationError("");
         setNewName("");
         setCreating(true);
@@ -386,7 +516,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [root, android, busy]);
+  }, [root, android, busy, selected]);
   useEffect(() => {
     if (isTauri())
       void invoke<string>("platform")
@@ -480,6 +610,9 @@ export function App() {
     (dir: string) => {
       selectionRequest.current++;
       setFolder(dir);
+      setSelected(null);
+      setData(null);
+      setViewMode("directory");
       const nextOpen = !expandedFoldersRef.current[dir];
       const nextMap = { ...expandedFoldersRef.current, [dir]: nextOpen };
       expandedFoldersRef.current = nextMap;
@@ -491,17 +624,19 @@ export function App() {
     [root, loadFolderChildren],
   );
   useEffect(() => {
-    if (!folderContextMenu && !noteContextMenu) return;
+    if (!folderContextMenu && !noteContextMenu && !tabContextMenu) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest(".qj-folder-context-menu")) return;
       setFolderContextMenu(null);
       setNoteContextMenu(null);
+      setTabContextMenu(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setFolderContextMenu(null);
         setNoteContextMenu(null);
+        setTabContextMenu(null);
       }
     };
     window.addEventListener("mousedown", onPointerDown);
@@ -510,7 +645,7 @@ export function App() {
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [folderContextMenu, noteContextMenu]);
+  }, [folderContextMenu, noteContextMenu, tabContextMenu]);
   useEffect(() => {
     expandedFoldersRef.current = {};
     setExpandedFolders({});
@@ -702,6 +837,46 @@ export function App() {
       return false;
     } finally {
       setBusy(false);
+    }
+  };
+  const closeTab = (path: string) => {
+    if (statusRef.current !== "已保存" || busy) return;
+    const current = openTabsRef.current;
+    const idx = current.findIndex((t) => t.path === path);
+    const nextTabs = current.filter((t) => t.path !== path);
+    setOpenTabs(nextTabs);
+    if (selected?.path === path) {
+      if (nextTabs.length > 0) {
+        const nextTarget = nextTabs[Math.min(idx >= 0 ? idx : 0, nextTabs.length - 1)];
+        setPendingHeading(undefined);
+        void select(nextTarget);
+      } else {
+        setSelected(null);
+        setData(null);
+        setViewMode(root ? "home" : "note");
+      }
+    }
+  };
+  const closeTabsLeft = (index: number) => {
+    if (statusRef.current !== "已保存" || busy) return;
+    const current = openTabsRef.current;
+    if (index <= 0 || index >= current.length) return;
+    const kept = current.slice(index);
+    setOpenTabs(kept);
+    if (selected && !kept.some((t) => t.path === selected.path)) {
+      setPendingHeading(undefined);
+      void select(kept[0]);
+    }
+  };
+  const closeTabsRight = (index: number) => {
+    if (statusRef.current !== "已保存" || busy) return;
+    const current = openTabsRef.current;
+    if (index < 0 || index >= current.length - 1) return;
+    const kept = current.slice(0, index + 1);
+    setOpenTabs(kept);
+    if (selected && !kept.some((t) => t.path === selected.path)) {
+      setPendingHeading(undefined);
+      void select(kept[kept.length - 1]);
     }
   };
   const reload = async () => {
@@ -902,6 +1077,57 @@ export function App() {
       setBusy(false);
     }
   };
+  const renameSidebarNote = async () => {
+    const target = renamingNote;
+    const name = newName.trim();
+    if (!target || !name || writePending.current || statusRef.current !== "已保存")
+      return;
+    if (name === target.name) {
+      setRenamingNote(null);
+      setNewName("");
+      return;
+    }
+    selectionRequest.current++;
+    writePending.current = true;
+    setBusy(true);
+    try {
+      const currentData = await invoke<Data>("read_note", {
+        root,
+        path: target.path,
+      });
+      const nextPath = await invoke<string>("rename_note", {
+        root,
+        path: target.path,
+        name,
+        expectedRevision: currentData.revision,
+      });
+      const filename = nextPath.split("/").pop() || nextPath;
+      const nextName = filename.replace(/\.(qingji|md)$/, "");
+      if (selected?.path === target.path) {
+        setSelected({
+          ...selected,
+          path: nextPath,
+          name: nextName,
+        });
+      }
+      setPageReturnStack((stack) =>
+        stack.map((item) =>
+          item.note.path === target.path
+            ? { ...item, note: { ...item.note, path: nextPath, name: nextName } }
+            : item,
+        ),
+      );
+      await refresh(root, target.folder);
+      setRenamingNote(null);
+      setNewName("");
+      setFolderError("");
+    } catch (e) {
+      setFolderError(errorText(e));
+    } finally {
+      writePending.current = false;
+      setBusy(false);
+    }
+  };
   const create = async () => {
     const name = newName.trim();
     if (!name || writePending.current || statusRef.current !== "已保存") return;
@@ -912,9 +1138,32 @@ export function App() {
     try {
       const targetFormat: NoteFormat =
         newNoteKind === "qa" ? "qingji" : format;
+      let targetFolder = createTargetFolder;
+      if (newNoteKind === "qa" && !targetFolder) {
+        targetFolder = DIALOG_FOLDER_NAME;
+        try {
+          await invoke("create_directory", {
+            root,
+            folder: "",
+            name: DIALOG_FOLDER_NAME,
+          });
+        } catch {
+          // Folder may already exist; ignore and proceed to create note inside it.
+        }
+      }
+      if (targetFolder) {
+        const parts = targetFolder.split("/").filter(Boolean);
+        const nextExpanded = { ...expandedFoldersRef.current };
+        for (let i = 0; i < parts.length; i++) {
+          nextExpanded[parts.slice(0, i + 1).join("/")] = true;
+        }
+        expandedFoldersRef.current = nextExpanded;
+        setExpandedFolders(nextExpanded);
+        setFolder(targetFolder);
+      }
       const path = await invoke<string>("create_note", {
         root,
-        folder,
+        folder: targetFolder,
         name,
         format: targetFormat,
       });
@@ -929,6 +1178,7 @@ export function App() {
               attrs: { question: "", collapsed: false },
               content: [{ type: "paragraph" }],
             },
+            { type: "paragraph" },
           ],
         });
         const nextRev = await invoke<string>("save_note", {
@@ -939,11 +1189,11 @@ export function App() {
         });
         d = { content: qaContent, revision: nextRev };
       }
-      await refresh(root, folder);
+      await refresh(root, targetFolder);
       const n: Note = {
         path,
         name: name.trim(),
-        folder,
+        folder: targetFolder,
         format: targetFormat === "markdown" ? "md" : "qingji",
       };
       if (statusRef.current !== "已保存") {
@@ -955,6 +1205,7 @@ export function App() {
       setSelected(n);
       setData(d);
       setViewMode("note");
+      setSidebarMode("doc");
       setInitialScrollTop(0);
       setPageReturnStack([]);
       setCreating(false);
@@ -1070,6 +1321,8 @@ export function App() {
                   </span>
                   {isSuijiPath(f) ? (
                     <Sparkles size={15} className="tree-suiji-icon" />
+                  ) : isDialogPath(f) ? (
+                    <MessageSquare size={15} className="tree-dialog-icon" />
                   ) : isOpen ? (
                     <FolderOpen size={15} />
                   ) : (
@@ -1094,46 +1347,67 @@ export function App() {
           );
         })}
         {visibleNotes.map((n) => (
-          <button
-            key={n.path}
-            type="button"
-            className={
-              "note tree-note-btn " + (selected?.path === n.path ? "active" : "")
-            }
-            style={{ paddingLeft: indentPx + (depth > 0 ? 14 : 0) }}
-            onClick={() => {
-              setPendingHeading(undefined);
-              if (n.folder !== folder) setFolder(n.folder);
-              void select(n).then((opened) => {
-                if (opened && selected?.path !== n.path) setPageReturnStack([]);
-              });
-            }}
-            onContextMenu={(e) => {
-              if (android !== false || status !== "已保存" || busy) return;
-              e.preventDefault();
-              setFolderContextMenu(null);
-              setNoteContextMenu({
-                note: n,
-                x: Math.min(e.clientX, Math.max(12, window.innerWidth - 172)),
-                y: Math.min(e.clientY, Math.max(12, window.innerHeight - 72)),
-              });
-            }}
-            disabled={status !== "已保存" || busy}
-          >
-            {isSuijiPath(n.path) ? (
-              <Sparkles size={15} className="tree-suiji-icon" />
-            ) : (
-              <FileText size={15} />
-            )}
-            <span className="tree-label">{n.name}</span>
-          </button>
+          <div key={n.path} className="tree-note-row">
+            <button
+              type="button"
+              className={
+                "note tree-note-btn " + (selected?.path === n.path ? "active" : "")
+              }
+              style={{ paddingLeft: indentPx + (depth > 0 ? 14 : 0) }}
+              onClick={() => {
+                setPendingHeading(undefined);
+                if (n.folder !== folder) setFolder(n.folder);
+                void select(n).then((opened) => {
+                  if (opened && selected?.path !== n.path) setPageReturnStack([]);
+                });
+              }}
+              onContextMenu={(e) => {
+                if (android !== false || status !== "已保存" || busy) return;
+                e.preventDefault();
+                setFolderContextMenu(null);
+                setNoteContextMenu({
+                  note: n,
+                  x: Math.min(e.clientX, Math.max(12, window.innerWidth - 172)),
+                  y: Math.min(e.clientY, Math.max(12, window.innerHeight - 108)),
+                });
+              }}
+              disabled={status !== "已保存" || busy}
+            >
+              {isSuijiPath(n.path) ? (
+                <Sparkles size={15} className="tree-suiji-icon" />
+              ) : isDialogPath(n.path) ? (
+                <MessageSquare size={15} className="tree-dialog-icon" />
+              ) : (
+                <FileText size={15} />
+              )}
+              <span className="tree-label">{n.name}</span>
+            </button>
+            <button
+              type="button"
+              className="tree-note-right-open"
+              title="在右侧边栏打开"
+              aria-label={`在右侧边栏打开 ${n.name}`}
+              onClick={() => void openInRightPane(n)}
+            >
+              <PanelRightOpen size={13} />
+            </button>
+          </div>
         ))}
       </>
     );
   };
+  const shouldRenderAndroid: boolean = android === true;
+  if (shouldRenderAndroid) {
+    return (
+      <Suspense fallback={null}>
+        <AndroidApp />
+      </Suspense>
+    );
+  }
+  const isFocusFullscreen = writingMode || presentationMode;
   return (
-    <div className="app">
-      {sidebarCollapsed ? (
+    <div className={"app " + (isFocusFullscreen ? "is-writing-mode" : "")}>
+      {isFocusFullscreen ? null : sidebarCollapsed ? (
         <div className="qj-sidebar-collapsed-rail">
           <button
             type="button"
@@ -1149,54 +1423,64 @@ export function App() {
         <aside className={"sidebar " + (selected ? "has-selection" : "")}>
         <div className="brand">
           <BookOpen size={19} /> <strong>轻记</strong>
-          {android !== true && (
-            <button aria-label="设置" onClick={() => setSettings(true)}>
-              <Settings2 size={18} />
-            </button>
-          )}
+          <button
+            type="button"
+            className="qj-brand-collapse-btn"
+            title="收起左侧栏（⌘\）"
+            aria-label="收起左侧栏"
+            onClick={() => setSidebarCollapsed(true)}
+          >
+            <PanelLeftClose size={17} />
+          </button>
         </div>
-        <button
-          className="library"
-          disabled={status !== "已保存" || android === null || busy}
-          onClick={() => void pickRoot()}
+        <div
+          className={
+            "qj-sidebar-top-zone " + (query.trim() ? "is-pinned" : "")
+          }
         >
-          <FolderOpen size={17} />
-          <span>
-            {root
-              ? android
-                ? "我的笔记"
-                : root.split("/").filter(Boolean).pop()
-              : "选择笔记文件夹"}
-          </span>
-        </button>
-        <div className="search">
-          <Search size={16} />
-          <input
-            ref={searchInput}
-            placeholder={
-              sidebarTab === "suiji"
-                ? "搜索笔记或随记"
-                : sidebarTab === "tasks"
-                  ? "搜索任务或笔记..."
-                  : "搜索笔记标题"
-            }
-            aria-label="搜索笔记标题"
-            value={query}
-            onChange={(e) => {
-              selectionRequest.current++;
-              if (sidebarMode === "doc") setSidebarMode("files");
-              setQuery(e.target.value);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                setQuery("");
-                e.currentTarget.blur();
-              }
-            }}
-          />
-          {android === false && <kbd>⌘ K</kbd>}
-        </div>
-        <div className="qj-primary-nav" role="tablist" aria-label="一级导航">
+          <button
+            className="library"
+            disabled={status !== "已保存" || android === null || busy}
+            onClick={() => void pickRoot()}
+          >
+            <FolderOpen size={17} />
+            <span>
+              {root
+                ? android
+                  ? "我的笔记"
+                  : root.split("/").filter(Boolean).pop()
+                : "选择笔记文件夹"}
+            </span>
+          </button>
+          <div className="qj-sidebar-top-reveal">
+            <div className="search">
+              <Search size={16} />
+              <input
+                ref={searchInput}
+                placeholder={
+                  sidebarTab === "suiji"
+                    ? "搜索笔记或随记"
+                    : sidebarTab === "tasks"
+                      ? "搜索任务或笔记..."
+                      : "搜索笔记标题"
+                }
+                aria-label="搜索笔记标题"
+                value={query}
+                onChange={(e) => {
+                  selectionRequest.current++;
+                  if (sidebarMode === "doc") setSidebarMode("files");
+                  setQuery(e.target.value);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setQuery("");
+                    e.currentTarget.blur();
+                  }
+                }}
+              />
+              {android === false && <kbd>⌘ K</kbd>}
+            </div>
+            <div className="qj-primary-nav" role="tablist" aria-label="一级导航">
           <button
             type="button"
             role="tab"
@@ -1263,6 +1547,8 @@ export function App() {
             <CalendarDays size={13} />
             <span>日历</span>
           </button>
+        </div>
+        </div>
         </div>
         {sidebarTab === "files" && (
           <div
@@ -1335,14 +1621,33 @@ export function App() {
                   <FolderPlus size={15} />
                 </button>
                 <button
+                  title="新建对话笔记"
+                  aria-label="新建对话笔记"
+                  disabled={
+                    !root || android !== false || status !== "已保存" || busy
+                  }
+                  onClick={() => {
+                    selectionRequest.current++;
+                    setCreateTargetFolder(folder);
+                    setCreationError("");
+                    setNewName("");
+                    setNewNoteKind("qa");
+                    setCreating(true);
+                  }}
+                >
+                  <MessageSquare size={14} />
+                </button>
+                <button
                   title="新建笔记"
                   disabled={
                     !root || android !== false || status !== "已保存" || busy
                   }
                   onClick={() => {
                     selectionRequest.current++;
+                    setCreateTargetFolder(folder);
                     setCreationError("");
                     setNewName("");
+                    setNewNoteKind(isDialogPath(folder) ? "qa" : "normal");
                     setCreating(true);
                   }}
                 >
@@ -1357,9 +1662,13 @@ export function App() {
             <SuijiSidebarIndex
               days={suijiDays}
               savedTags={suijiSavedTags}
+              tagLevels={suijiTagLevels}
               filter={suijiFilter}
               activeDate={suijiActiveDate}
               onChangeFilter={setSuijiFilter}
+              onChangeTagLevel={
+                android === true ? undefined : handleChangeSuijiTagLevel
+              }
               onJumpToDate={(date) =>
                 setSuijiJumpDate((prev) => ({ date, seq: (prev?.seq || 0) + 1 }))
               }
@@ -1438,25 +1747,6 @@ export function App() {
                 <Files size={15} />
                 <span>所有笔记</span>
               </button>
-              <button
-                type="button"
-                className={
-                  "note " +
-                  (viewMode === "directory" || viewMode === "recite"
-                    ? "active"
-                    : "")
-                }
-                disabled={status !== "已保存" || busy}
-                onClick={() => {
-                  selectionRequest.current++;
-                  setSelected(null);
-                  setData(null);
-                  setViewMode("directory");
-                }}
-              >
-                <BookOpen size={15} />
-                <span>{folder ? `${folder.split("/").pop()} · 目录` : "目录"}</span>
-              </button>
               <div className="sidebar-divider" />
             </>
           )}
@@ -1472,19 +1762,21 @@ export function App() {
             !searchFailed &&
             !searchNotes.some(
               (n) =>
-                n.name
+                (showSuijiInFiles || !isSuijiPath(n.path)) &&
+                (n.name
                   .toLocaleLowerCase()
                   .includes(query.trim().toLocaleLowerCase()) ||
-                Boolean(bodyMatches[n.path]),
+                  Boolean(bodyMatches[n.path])),
             ) && <p className="search-message">没有找到相关笔记</p>}
           {query.trim() &&
             (searchLoading ? [] : searchNotes)
               .filter(
                 (n) =>
-                  n.name
+                  (showSuijiInFiles || !isSuijiPath(n.path)) &&
+                  (n.name
                     .toLocaleLowerCase()
                     .includes(query.trim().toLocaleLowerCase()) ||
-                  Boolean(bodyMatches[n.path]),
+                    Boolean(bodyMatches[n.path])),
               )
               .map((n) => (
                 <button
@@ -1530,9 +1822,13 @@ export function App() {
           sidebarCollapsed={sidebarCollapsed}
           filter={suijiFilter}
           savedTags={suijiSavedTags}
+          tagLevels={suijiTagLevels}
           jumpDateSignal={suijiJumpDate}
           deleteTagSignal={suijiDeleteTag}
           onChangeFilter={setSuijiFilter}
+          onChangeTagLevel={
+            android === true ? undefined : handleChangeSuijiTagLevel
+          }
           onDaysLoaded={setSuijiDays}
           onAddSavedTag={handleAddSuijiTag}
           onRemoveSavedTag={handleRemoveSuijiTag}
@@ -1551,6 +1847,7 @@ export function App() {
           }
           items={reciteSession.items}
           initialIndex={reciteSession.startIndex}
+          onHighlightSplitChange={handleHighlightSplitChange}
           onExit={() => setViewMode(reciteSession.returnTo || "directory")}
         />
       ) : viewMode === "home" && root ? (
@@ -1636,6 +1933,7 @@ export function App() {
               if (opened) setPageReturnStack([]);
             });
           }}
+          onOpenInRightPane={(note: Note) => void openInRightPane(note)}
           onExportDirectory={exportFolderDirectory}
           onStartRecitation={(items, startIndex = 0) => {
             setReciteSession({ items, startIndex });
@@ -1643,7 +1941,67 @@ export function App() {
           }}
         />
       ) : selected && data ? (
-        <>
+        <div className="qj-editor-column">
+          {!isFocusFullscreen && openTabs.length > 0 && (
+            <div className="qj-tabs-bar" role="tablist" aria-label="已打开文件切换">
+              {openTabs.map((tab, index) => {
+                const isActive = selected.path === tab.path;
+                return (
+                  <div
+                    key={tab.path}
+                    className={"qj-tab-item " + (isActive ? "active" : "")}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setFolderContextMenu(null);
+                      setNoteContextMenu(null);
+                      setTabContextMenu({
+                        tab,
+                        index,
+                        x: Math.min(e.clientX, window.innerWidth - 190),
+                        y: Math.min(e.clientY, window.innerHeight - 150),
+                      });
+                    }}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      className="qj-tab-btn"
+                      disabled={status !== "已保存" || busy}
+                      onClick={() => {
+                        if (isActive) return;
+                        setPendingHeading(undefined);
+                        void select(tab);
+                      }}
+                    >
+                      <FileText size={12} />
+                      <span>{tab.name}</span>
+                    </button>
+                    {!isActive && (
+                      <button
+                        type="button"
+                        className="qj-tab-split"
+                        title="在右侧打开"
+                        aria-label={`在右侧打开 ${tab.name}`}
+                        onClick={() => void openInRightPane(tab)}
+                      >
+                        <PanelRightOpen size={12} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="qj-tab-close"
+                      title="关闭当前文件（⌘W）"
+                      aria-label={`关闭标签 ${tab.name}`}
+                      onClick={() => closeTab(tab.path)}
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           <button
             className="mobile-back"
             onClick={() => {
@@ -1655,6 +2013,7 @@ export function App() {
           >
             <ChevronLeft size={17} /> 笔记
           </button>
+          <ErrorBoundary fallbackTitle="编辑器渲染异常">
           <Suspense fallback={<main className="empty">正在打开…</main>}>
             <EditorPane
               key={`${selected.path}:${data.revision}:${reloadGeneration}`}
@@ -1674,6 +2033,10 @@ export function App() {
               backDisabled={status !== "已保存" || busy}
               onBack={() => void returnToPage()}
               onLibraryChanged={() => refresh(root, folder)}
+              writingMode={writingMode}
+              onToggleWritingMode={toggleWritingMode}
+              presentationMode={presentationMode}
+              onTogglePresentationMode={togglePresentationMode}
               onDocBridge={setDocBridge}
               onHighlightSplitChange={handleHighlightSplitChange}
               initialHeading={pendingHeading}
@@ -1683,6 +2046,12 @@ export function App() {
               }}
               onDeleted={() => {
                 localStorage.removeItem("qingji.last-open");
+                setOpenTabs((prev) =>
+                  prev.filter((t) => t.path !== selected.path),
+                );
+                if (rightPaneNote?.note.path === selected.path) {
+                  setRightPaneNote(null);
+                }
                 setSelected(null);
                 setData(null);
                 setPageReturnStack([]);
@@ -1734,7 +2103,8 @@ export function App() {
               }}
             />
           </Suspense>
-        </>
+          </ErrorBoundary>
+        </div>
       ) : (
         <main className="empty">
           <BookOpen size={34} />
@@ -1750,6 +2120,63 @@ export function App() {
             </button>
           )}
         </main>
+      )}
+      {rightPaneNote && !isFocusFullscreen && (
+        <RightNotePane
+          root={root}
+          note={rightPaneNote.note}
+          data={rightPaneNote.data}
+          readOnly={android === true}
+          defaultFormat={format}
+          editorStyle={editorStyle}
+          onEditorStyleChange={handleEditorStyleChange}
+          onReload={async () => {
+            try {
+              const latest = await readNote(
+                android === true,
+                root,
+                rightPaneNote.note.path,
+              );
+              setRightPaneNote({ note: rightPaneNote.note, data: latest });
+              return true;
+            } catch {
+              return false;
+            }
+          }}
+          onLibraryChanged={() => refresh(root, folder)}
+          onOpenPage={openPage}
+          onDeleted={() => {
+            setRightPaneNote(null);
+            void refresh(root, folder);
+          }}
+          onSavedCopy={(copy) => {
+            const filename = copy.path.split("/").pop() || copy.path;
+            setRightPaneNote({
+              note: {
+                path: copy.path,
+                name: filename.replace(/\.(qingji|md)$/, ""),
+                folder: rightPaneNote.note.folder,
+                format: rightPaneNote.note.format,
+              },
+              data: { content: copy.content, revision: copy.revision },
+            });
+            void refresh(root, folder);
+          }}
+          onRenamed={(renamed) => {
+            const filename = renamed.path.split("/").pop() || renamed.path;
+            setRightPaneNote({
+              note: {
+                path: renamed.path,
+                name: filename.replace(/\.(qingji|md)$/, ""),
+                folder: rightPaneNote.note.folder,
+                format: rightPaneNote.note.format,
+              },
+              data: { content: renamed.content, revision: renamed.revision },
+            });
+            void refresh(root, folder);
+          }}
+          onClose={() => setRightPaneNote(null)}
+        />
       )}
       {creatingFolder && (
         <div
@@ -1902,6 +2329,48 @@ export function App() {
           </form>
         </div>
       )}
+      {renamingNote && (
+        <div
+          className="overlay"
+          onMouseDown={() => !busy && setRenamingNote(null)}
+        >
+          <form
+            className="settings"
+            onMouseDown={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void renameSidebarNote();
+            }}
+          >
+            <h2>重命名文件</h2>
+            <label htmlFor="rename-sidebar-note">文件名称</label>
+            <input
+              id="rename-sidebar-note"
+              className="new-name"
+              autoFocus
+              value={newName}
+              onChange={(e) => {
+                setNewName(e.target.value);
+                setFolderError("");
+              }}
+              disabled={busy}
+            />
+            {folderError && <p role="alert">{folderError}</p>}
+            <div className="dialog-actions">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setRenamingNote(null)}
+              >
+                取消
+              </button>
+              <button type="submit" disabled={busy || !newName.trim()}>
+                {busy ? "正在重命名…" : "重命名"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
       {creating && (
         <div
           className="overlay"
@@ -1915,42 +2384,18 @@ export function App() {
               void create();
             }}
           >
-            <h2>新建笔记</h2>
-            <div className="qj-note-kind-grid" role="radiogroup" aria-label="笔记类型">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={newNoteKind === "normal"}
-                className={
-                  "qj-note-kind-card " + (newNoteKind === "normal" ? "active" : "")
-                }
-                onClick={() => setNewNoteKind("normal")}
-              >
-                <FileText size={16} />
-                <div>
-                  <strong>普通笔记</strong>
-                  <span>自由排版、标题、待办与图片</span>
-                </div>
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={newNoteKind === "qa"}
-                className={
-                  "qj-note-kind-card " + (newNoteKind === "qa" ? "active" : "")
-                }
-                onClick={() => setNewNoteKind("qa")}
-              >
-                <MessageSquare size={16} />
-                <div>
-                  <strong>对话 / 问答笔记</strong>
-                  <span>问答折叠块，支持一键收起与背诵</span>
-                </div>
-              </button>
-            </div>
-            <label htmlFor="new-name">笔记名称</label>
+            <h2>{newNoteKind === "qa" ? "新建对话笔记" : "新建笔记"}</h2>
+            <label htmlFor="new-name">
+              {newNoteKind === "qa" ? "对话主题" : "笔记名称"}
+            </label>
             <p>
-              {folder ? `将保存在「${folder}」中。` : "将保存在根目录中。"}
+              {newNoteKind === "qa"
+                ? createTargetFolder
+                  ? `将保存在「${createTargetFolder}」中，使用问答折叠块，支持一键背诵。`
+                  : `将自动保存在「${DIALOG_FOLDER_NAME}」文件夹中，支持问答折叠与背诵。`
+                : createTargetFolder
+                  ? `将保存在「${createTargetFolder}」中。`
+                  : "将保存在根目录中。"}
             </p>
             <input
               id="new-name"
@@ -1961,7 +2406,9 @@ export function App() {
                 setNewName(e.target.value);
                 setCreationError("");
               }}
-              placeholder="输入笔记名称"
+              placeholder={
+                newNoteKind === "qa" ? "输入对话或背诵主题" : "输入笔记名称"
+              }
             />
             {creationError && <p role="alert">{creationError}</p>}
             <div className="dialog-actions">
@@ -1994,10 +2441,10 @@ export function App() {
               const target = folderContextMenu.folder;
               setFolderContextMenu(null);
               selectionRequest.current++;
-              setFolder(target);
+              setCreateTargetFolder(target);
               setCreationError("");
               setNewName("");
-              setNewNoteKind("normal");
+              setNewNoteKind(isDialogPath(target) ? "qa" : "normal");
               setCreating(true);
             }}
           >
@@ -2047,6 +2494,35 @@ export function App() {
           <button
             type="button"
             role="menuitem"
+            onClick={() => {
+              const target = noteContextMenu.note;
+              setNoteContextMenu(null);
+              void openInRightPane(target);
+            }}
+          >
+            <PanelRightOpen size={14} />
+            <span>在右侧边栏打开</span>
+          </button>
+          {android === false && (
+            <button
+              type="button"
+              role="menuitem"
+              aria-label={`重命名文件 ${noteContextMenu.note.name}`}
+              onClick={() => {
+                const target = noteContextMenu.note;
+                setNoteContextMenu(null);
+                selectionRequest.current++;
+                setFolderError("");
+                setNewName(target.name);
+                setRenamingNote(target);
+              }}
+            >
+              <span>重命名</span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
             className="danger"
             aria-label={`将文件 ${noteContextMenu.note.name} 移入废纸篓`}
             onClick={() => {
@@ -2066,6 +2542,50 @@ export function App() {
           </button>
         </div>
       )}
+      {tabContextMenu && (
+        <div
+          className="qj-folder-context-menu"
+          role="menu"
+          aria-label="标签页操作菜单"
+          style={{ left: tabContextMenu.x, top: tabContextMenu.y }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const targetPath = tabContextMenu.tab.path;
+              setTabContextMenu(null);
+              closeTab(targetPath);
+            }}
+          >
+            关闭当前文件（⌘W）
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={tabContextMenu.index === 0}
+            onClick={() => {
+              const idx = tabContextMenu.index;
+              setTabContextMenu(null);
+              closeTabsLeft(idx);
+            }}
+          >
+            关闭左侧其他文件
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={tabContextMenu.index >= openTabs.length - 1}
+            onClick={() => {
+              const idx = tabContextMenu.index;
+              setTabContextMenu(null);
+              closeTabsRight(idx);
+            }}
+          >
+            关闭右侧其他文件
+          </button>
+        </div>
+      )}
       {settings && (
         <div className="overlay" onMouseDown={() => setSettings(false)}>
           <section
@@ -2073,6 +2593,62 @@ export function App() {
             onMouseDown={(e) => e.stopPropagation()}
           >
             <h2>设置</h2>
+            <div className="settings-group">
+              <label>外观主题</label>
+              <p>选择更符合个人审美的画布与强调色，默认采用全白纯净编辑与阅读画布。</p>
+              <div className="qj-theme-grid" role="radiogroup" aria-label="外观主题">
+                {APP_THEMES.map((theme) => {
+                  const active = appTheme === theme.id;
+                  return (
+                    <button
+                      key={theme.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className={"qj-theme-card " + (active ? "active" : "")}
+                      onClick={() => handleAppThemeChange(theme.id)}
+                    >
+                      <div
+                        className="qj-theme-preview"
+                        style={{ background: theme.preview.canvas }}
+                      >
+                        <div
+                          className="qj-theme-preview-side"
+                          style={{ background: theme.preview.sidebar }}
+                        >
+                          <span
+                            className="qj-theme-preview-dot"
+                            style={{ background: theme.preview.accent }}
+                          />
+                          <span
+                            className="qj-theme-preview-pill"
+                            style={{ background: theme.preview.tint }}
+                          />
+                        </div>
+                        <div className="qj-theme-preview-body">
+                          <span
+                            className="qj-theme-preview-bar title"
+                            style={{ background: theme.preview.ink }}
+                          />
+                          <span
+                            className="qj-theme-preview-bar"
+                            style={{ background: theme.preview.accent }}
+                          />
+                          <span
+                            className="qj-theme-preview-bar short"
+                            style={{ background: theme.preview.ink }}
+                          />
+                        </div>
+                      </div>
+                      <div className="qj-theme-meta">
+                        <strong>{theme.name}</strong>
+                        <span>{theme.desc}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             <div className="settings-group">
               <label htmlFor="default-format">新建笔记的默认格式</label>
               <p>只影响之后新建的笔记，不改变已有文件。</p>
@@ -2128,6 +2704,7 @@ export function App() {
                 <li><span>全局搜索</span><kbd>⌘ K</kbd></li>
                 <li><span>当前笔记查找</span><kbd>⌘ F</kbd></li>
                 <li><span>新建笔记</span><kbd>⌘ N</kbd></li>
+                <li><span>关闭当前文件</span><kbd>⌘ W</kbd></li>
                 <li><span>收起 / 展开侧栏</span><kbd>⌘ \</kbd></li>
                 <li><span>切换首页 / 目录 / 任务 / 日历</span><kbd>⌘ 1~4</kbd></li>
                 <li><span>打开设置</span><kbd>⌘ ,</kbd></li>
@@ -2144,7 +2721,9 @@ const rootElement = document.getElementById("root");
 if (rootElement) {
   createRoot(rootElement).render(
     <React.StrictMode>
-      <App />
+      <ErrorBoundary fallbackTitle="轻记遇到未预期异常">
+        <App />
+      </ErrorBoundary>
     </React.StrictMode>,
   );
 }

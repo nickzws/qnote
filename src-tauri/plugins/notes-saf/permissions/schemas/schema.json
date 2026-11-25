@@ -295,6 +295,18 @@
       "type": "string",
       "oneOf": [
         {
+          "description": "Enables the create_directory command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-create-directory",
+          "markdownDescription": "Enables the create_directory command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the create_directory command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-create-directory",
+          "markdownDescription": "Denies the create_directory command without any pre-configured scope."
+        },
+        {
           "description": "Enables the list_directory command without any pre-configured scope.",
           "type": "string",
           "const": "allow-list-directory",
@@ -355,10 +367,22 @@
           "markdownDescription": "Denies the read_note command without any pre-configured scope."
         },
         {
-          "description": "Read-only access to a user-selected Android document tree\n#### This default permission set includes:\n\n- `allow-pick`\n- `allow-list-directory`\n- `allow-list-notes`\n- `allow-read-note`\n- `allow-read-asset`",
+          "description": "Enables the write_note command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-write-note",
+          "markdownDescription": "Enables the write_note command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the write_note command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-write-note",
+          "markdownDescription": "Denies the write_note command without any pre-configured scope."
+        },
+        {
+          "description": "Read and write access to a user-selected Android document tree\n#### This default permission set includes:\n\n- `allow-pick`\n- `allow-list-directory`\n- `allow-list-notes`\n- `allow-read-note`\n- `allow-read-asset`\n- `allow-write-note`\n- `allow-create-directory`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Read-only access to a user-selected Android document tree\n#### This default permission set includes:\n\n- `allow-pick`\n- `allow-list-directory`\n- `allow-list-notes`\n- `allow-read-note`\n- `allow-read-asset`"
+          "markdownDescription": "Read and write access to a user-selected Android document tree\n#### This default permission set includes:\n\n- `allow-pick`\n- `allow-list-directory`\n- `allow-list-notes`\n- `allow-read-note`\n- `allow-read-asset`\n- `allow-write-note`\n- `allow-create-directory`"
         }
       ]
     }

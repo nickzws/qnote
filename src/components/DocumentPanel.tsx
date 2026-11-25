@@ -152,10 +152,6 @@ export function DocumentPanel({
       <div className="qj-doc-panel-body">
         {tab === "outline" && (
           <>
-            <div className="qj-doc-meta">
-              <strong>{noteName}</strong>
-              <span>{highlightOnly ? "高亮目录" : "本文目录"}</span>
-            </div>
             {highlightOnly ? (
               <div className="qj-doc-list">
                 <div className="qj-highlight-filter-pill">

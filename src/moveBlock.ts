@@ -2,6 +2,48 @@ import type { Editor } from "@tiptap/core";
 import { Fragment } from "@tiptap/pm/model";
 import { NodeSelection, TextSelection } from "@tiptap/pm/state";
 
+/** Move a top-level block from `fromIndex` to `toIndex` without splitting children. */
+export function moveBlockByIndex(
+  editor: Editor,
+  fromIndex: number,
+  toIndex: number,
+): boolean {
+  const { doc, tr } = editor.state;
+  if (
+    fromIndex < 0 ||
+    fromIndex >= doc.childCount ||
+    toIndex < 0 ||
+    toIndex >= doc.childCount ||
+    fromIndex === toIndex
+  ) {
+    return false;
+  }
+
+  const children = [];
+  for (let i = 0; i < doc.childCount; i++) {
+    children.push(doc.child(i));
+  }
+  const [moved] = children.splice(fromIndex, 1);
+  children.splice(toIndex, 0, moved);
+
+  let newPos = 0;
+  for (let i = 0; i < toIndex; i++) {
+    newPos += children[i].nodeSize;
+  }
+
+  try {
+    tr.replaceWith(0, doc.content.size, Fragment.fromArray(children));
+    const safeInside = Math.min(newPos + 1, tr.doc.content.size);
+    tr.setSelection(TextSelection.near(tr.doc.resolve(safeInside)));
+  } catch {
+    return false;
+  }
+
+  editor.view.dispatch(tr.scrollIntoView());
+  editor.commands.focus(undefined, { scrollIntoView: false });
+  return true;
+}
+
 /** Move the selected top-level block as a whole without splitting its children. */
 export function moveCurrentBlock(editor: Editor, direction: -1 | 1): boolean {
   const { doc, selection, tr } = editor.state;
@@ -44,4 +86,16 @@ export function moveCurrentBlock(editor: Editor, direction: -1 | 1): boolean {
   editor.view.dispatch(tr.scrollIntoView());
   editor.commands.focus(undefined, { scrollIntoView: false });
   return true;
+}
+
+/** Move the selected top-level block to the very top or very bottom of the document. */
+export function moveBlockToEdge(
+  editor: Editor,
+  edge: "top" | "bottom",
+): boolean {
+  const { doc, selection } = editor.state;
+  const index = selection.$from.index(0);
+  if (index < 0 || index >= doc.childCount) return false;
+  const target = edge === "top" ? 0 : doc.childCount - 1;
+  return moveBlockByIndex(editor, index, target);
 }

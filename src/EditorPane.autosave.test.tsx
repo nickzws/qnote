@@ -129,8 +129,13 @@ describe("编辑器自动保存", () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
     });
     await act(async () => {
+      host!
+        .querySelector<HTMLButtonElement>('[aria-label="更多操作"]')!
+        .click();
+    });
+    await act(async () => {
       Array.from(host!.querySelectorAll("button"))
-        .find((b) => b.textContent === "查找")!
+        .find((b) => b.textContent?.includes("查找"))!
         .click();
     });
     const input = host!.querySelector<HTMLInputElement>(
@@ -173,8 +178,13 @@ describe("编辑器自动保存", () => {
         .click();
     });
     await act(async () => {
+      host!
+        .querySelector<HTMLButtonElement>('[aria-label="更多操作"]')!
+        .click();
+    });
+    await act(async () => {
       Array.from(host!.querySelectorAll("button"))
-        .find((b) => b.textContent === "查找")!
+        .find((b) => b.textContent?.includes("查找"))!
         .click();
     });
     const input = host!.querySelector<HTMLInputElement>(
@@ -292,7 +302,7 @@ describe("编辑器自动保存", () => {
     await mountPane(vi.fn());
     await act(async () => {
       Array.from(host!.querySelectorAll("button"))
-        .find((item) => item.getAttribute("aria-label") === "插入内容块")!
+        .find((item) => item.getAttribute("aria-label") === "继续写")!
         .click();
     });
     await act(async () => {
@@ -326,7 +336,7 @@ describe("编辑器自动保存", () => {
     await mountPane(vi.fn());
     await act(async () => {
       Array.from(host!.querySelectorAll("button"))
-        .find((item) => item.getAttribute("aria-label") === "插入内容块")!
+        .find((item) => item.getAttribute("aria-label") === "继续写")!
         .click();
     });
     await act(async () => {
@@ -355,7 +365,7 @@ describe("编辑器自动保存", () => {
     await mountPane(vi.fn());
     await act(async () => {
       Array.from(host!.querySelectorAll("button"))
-        .find((item) => item.getAttribute("aria-label") === "插入内容块")!
+        .find((item) => item.getAttribute("aria-label") === "继续写")!
         .click();
     });
     await act(async () => {
@@ -390,7 +400,7 @@ describe("编辑器自动保存", () => {
     await mountPane(onStatus);
     await act(async () => {
       Array.from(host!.querySelectorAll("button"))
-        .find((item) => item.getAttribute("aria-label") === "插入内容块")!
+        .find((item) => item.getAttribute("aria-label") === "继续写")!
         .click();
     });
     await act(async () => {
@@ -439,7 +449,7 @@ describe("编辑器自动保存", () => {
     await mountPane(onStatus);
     await act(async () => {
       Array.from(host!.querySelectorAll("button"))
-        .find((item) => item.getAttribute("aria-label") === "插入内容块")!
+        .find((item) => item.getAttribute("aria-label") === "继续写")!
         .click();
     });
     await act(async () => {
@@ -545,6 +555,11 @@ describe("编辑器自动保存", () => {
     });
     const onStatus = vi.fn();
     await mountPane(onStatus);
+    await act(async () => {
+      host!
+        .querySelector<HTMLButtonElement>('button[aria-label="更多操作"]')!
+        .click();
+    });
     await act(async () => {
       Array.from(host!.querySelectorAll("button"))
         .find((item) => item.textContent === "导出 Markdown")!

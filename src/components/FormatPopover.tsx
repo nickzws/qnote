@@ -55,8 +55,10 @@ export function FormatPopover({
   onInsertFormula,
   onInsertCallout,
   onInsertQA,
+  onInsertToggle,
   onInsertProgressBar,
   onMoveBlock,
+  onMoveBlockToEdge,
   onOpenLink,
 }: {
   editor: Editor;
@@ -74,8 +76,10 @@ export function FormatPopover({
   onInsertFormula?: () => void;
   onInsertCallout?: () => void;
   onInsertQA?: () => void;
+  onInsertToggle?: () => void;
   onInsertProgressBar?: () => void;
   onMoveBlock: (direction: -1 | 1) => void;
+  onMoveBlockToEdge?: (edge: "top" | "bottom") => void;
   onOpenLink: () => void;
 }) {
   const isCaption =
@@ -472,6 +476,11 @@ export function FormatPopover({
               <span>进度条</span>
             </button>
           )}
+          {onInsertToggle && (
+            <button type="button" onClick={onInsertToggle}>
+              <span>折叠块</span>
+            </button>
+          )}
           {onInsertQA && (
             <button type="button" onClick={onInsertQA}>
               <span>问答块</span>
@@ -480,11 +489,21 @@ export function FormatPopover({
         </div>
         <div className="qj-format-row-quick">
           <button type="button" onClick={() => onMoveBlock(-1)}>
-            上移块
+            上移
           </button>
           <button type="button" onClick={() => onMoveBlock(1)}>
-            下移块
+            下移
           </button>
+          {onMoveBlockToEdge && (
+            <>
+              <button type="button" onClick={() => onMoveBlockToEdge("top")}>
+                移到顶部
+              </button>
+              <button type="button" onClick={() => onMoveBlockToEdge("bottom")}>
+                移到底部
+              </button>
+            </>
+          )}
           {isQingji && isInTable && (
             <>
               <button

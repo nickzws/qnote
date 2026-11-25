@@ -13,14 +13,17 @@ import { Markdown } from "@tiptap/markdown";
 import {
   ArrowLeft,
   Check,
+  Columns2,
   Eye,
   Filter,
   Highlighter,
   ListTree,
   RotateCcw,
   Sparkles,
+  X,
 } from "lucide-react";
 import { Callout } from "./Callout";
+import { scrollElementToTop } from "./scrollToTop";
 import { BlockStyle } from "./extensions/BlockStyle";
 import { Highlight } from "./extensions/Highlight";
 import { mathFormula } from "./extensions/MathFormula";
@@ -41,6 +44,7 @@ type Props = {
   folderTitle: string;
   items: QAItem[];
   initialIndex?: number;
+  onHighlightSplitChange?: (splitOpen: boolean) => void;
   onExit: () => void;
 };
 
@@ -157,10 +161,15 @@ export function RecitationPane({
   folderTitle,
   items,
   initialIndex = 0,
+  onHighlightSplitChange,
   onExit,
 }: Props) {
   const [onlyUnmastered, setOnlyUnmastered] = useState(false);
-  const [highlightOnly, setHighlightOnly] = useState(false);
+  const [highlightViewMode, setHighlightViewMode] = useState<
+    "full" | "split" | "only"
+  >("full");
+  const highlightOnly = highlightViewMode === "only";
+  const highlightSplit = highlightViewMode === "split";
   const [mastered, setMastered] = useState<Set<string>>(() => {
     const saved = loadRecitationProgress(root, folder);
     return new Set(saved.masteredIds);
@@ -196,6 +205,26 @@ export function RecitationPane({
           },
     [current],
   );
+
+  const highlightColorStats = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const g of highlightSummary.groups) {
+      for (const item of g.items) {
+        map.set(item.color, (map.get(item.color) || 0) + 1);
+      }
+    }
+    return Array.from(map.entries()).map(([color, count]) => ({
+      color,
+      count,
+    }));
+  }, [highlightSummary]);
+
+  useEffect(() => {
+    onHighlightSplitChange?.(highlightSplit && revealed);
+    return () => {
+      onHighlightSplitChange?.(false);
+    };
+  }, [highlightSplit, revealed, onHighlightSplitChange]);
 
   const persist = useCallback(
     (nextMastered: Set<string>, nextIndex: number) => {
@@ -271,7 +300,7 @@ export function RecitationPane({
             (el.getAttribute("data-section-title") || "").trim() ===
             headingText.trim()
           ) {
-            el.scrollIntoView({ behavior: "smooth", block: "center" });
+            scrollElementToTop(el, 16);
             break;
           }
         }
@@ -283,14 +312,14 @@ export function RecitationPane({
     const els = rootEl.querySelectorAll("h1, h2, h3, h4");
     for (const el of Array.from(els)) {
       if ((el.textContent || "").trim() === headingText.trim()) {
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        scrollElementToTop(el, 16);
         break;
       }
     }
   };
 
   const locateInFullAnswer = (sectionTitle: string) => {
-    setHighlightOnly(false);
+    setHighlightViewMode("full");
     setActiveHeading(sectionTitle);
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
@@ -299,7 +328,7 @@ export function RecitationPane({
         const els = rootEl.querySelectorAll("h1, h2, h3, h4");
         for (const el of Array.from(els)) {
           if ((el.textContent || "").trim() === sectionTitle.trim()) {
-            el.scrollIntoView({ behavior: "smooth", block: "center" });
+            scrollElementToTop(el, 16);
             break;
           }
         }
@@ -364,16 +393,31 @@ export function RecitationPane({
             >
               <button
                 type="button"
-                className={!highlightOnly ? "active" : ""}
-                onClick={() => setHighlightOnly(false)}
+                className={highlightViewMode === "full" ? "active" : ""}
+                onClick={() => setHighlightViewMode("full")}
               >
                 全文
               </button>
               <button
                 type="button"
+                className={
+                  "qj-highlight-split-btn " +
+                  (highlightSplit ? "active highlight-active" : "")
+                }
+                title="左全文 + 右高亮对照边栏（自动收起左侧文件树）"
+                onClick={() => {
+                  setHighlightViewMode((m) => (m === "split" ? "full" : "split"));
+                  if (!revealed) setRevealed(true);
+                }}
+              >
+                <Columns2 size={12} />
+                <span>对照</span>
+              </button>
+              <button
+                type="button"
                 className={highlightOnly ? "active highlight-active" : ""}
                 onClick={() => {
-                  setHighlightOnly(true);
+                  setHighlightViewMode("only");
                   if (!revealed) setRevealed(true);
                 }}
               >
@@ -560,7 +604,7 @@ export function RecitationPane({
                         <button
                           type="button"
                           className="qj-highlight-banner-action"
-                          onClick={() => setHighlightOnly(false)}
+                          onClick={() => setHighlightViewMode("full")}
                         >
                           展开全文
                         </button>
@@ -693,6 +737,90 @@ export function RecitationPane({
             <p className="hint">当前没有可背诵的知识点。</p>
           )}
         </div>
+        {highlightSplit && revealed && current && (
+          <aside className="qj-highlight-margin" aria-label="背诵高亮对照边栏">
+            <div className="qj-highlight-margin-head">
+              <div className="qj-highlight-margin-title">
+                <Highlighter size={14} />
+                <span>高亮摘录</span>
+                <span className="qj-highlight-margin-count">
+                  共 {highlightSummary.totalCount} 处
+                </span>
+              </div>
+              <button
+                type="button"
+                className="qj-highlight-margin-close"
+                title="关闭高亮对照边栏"
+                aria-label="关闭高亮对照边栏"
+                onClick={() => setHighlightViewMode("full")}
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            {highlightColorStats.length > 0 && (
+              <div className="qj-highlight-margin-stats">
+                <div className="qj-highlight-color-dots">
+                  {highlightColorStats.map(({ color, count }) => (
+                    <span key={color} className="qj-highlight-color-stat">
+                      <span
+                        className="qj-highlight-color-dot"
+                        style={{ backgroundColor: color }}
+                      />
+                      <span>{count}</span>
+                    </span>
+                  ))}
+                </div>
+                <span className="qj-highlight-sync-badge">实时同步</span>
+              </div>
+            )}
+
+            <div className="qj-highlight-margin-list">
+              {highlightSummary.groups.length > 0 ? (
+                highlightSummary.groups.map((group) => (
+                  <section
+                    key={group.sectionKey}
+                    className="qj-highlight-margin-group"
+                  >
+                    <div className="qj-highlight-margin-group-head">
+                      <span>{group.sectionPath}</span>
+                    </div>
+                    <div className="qj-highlight-margin-cards">
+                      {group.items.map((hl) => (
+                        <button
+                          key={hl.id}
+                          type="button"
+                          className="qj-highlight-margin-card"
+                          onClick={() =>
+                            scrollToAnswerHeading(group.sectionTitle)
+                          }
+                        >
+                          <div
+                            className="qj-highlight-margin-excerpt"
+                            style={{ backgroundColor: hl.color }}
+                          >
+                            {hl.text}
+                          </div>
+                          <span className="qj-highlight-margin-locate">
+                            定位
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                ))
+              ) : (
+                <p className="qj-highlight-margin-empty">
+                  当前答案暂无高亮重点；在笔记中划词标亮后可在此对照复盘。
+                </p>
+              )}
+            </div>
+
+            <div className="qj-highlight-margin-foot">
+              点击任意条目定位到对应章节
+            </div>
+          </aside>
+        )}
       </div>
     </main>
   );

@@ -3,10 +3,15 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   composeSuijiContentWithTags,
   computeSuijiTagSummary,
+  extractSuijiTags,
+  getSuijiTagLevel,
   loadSuijiTagCollection,
+  loadSuijiTagLevels,
   mergeSuijiTagStats,
+  normalizeFeishuMarkdownLine,
   normalizeSuijiTag,
   saveSuijiTagCollection,
+  saveSuijiTagLevels,
   type SuijiDayGroup,
 } from "./suiji";
 
@@ -137,5 +142,34 @@ describe("Suiji tag collection and aggregation summary", () => {
     expect(
       composeSuijiContentWithTags("刚把碗放水池里没马上洗", ["妈妈今天打我了"]),
     ).toBe("刚把碗放水池里没马上洗\n#妈妈今天打我了");
+  });
+
+  it("persists tag color levels (frequent/normal/rare) per root", () => {
+    expect(getSuijiTagLevel(loadSuijiTagLevels("/vault"), "工作")).toBe("normal");
+    saveSuijiTagLevels("/vault", { 工作: "frequent", 归档: "rare" });
+    const loaded = loadSuijiTagLevels("/vault");
+    expect(getSuijiTagLevel(loaded, "工作")).toBe("frequent");
+    expect(getSuijiTagLevel(loaded, "归档")).toBe("rare");
+    expect(getSuijiTagLevel(loaded, "其他")).toBe("normal");
+    expect(loadSuijiTagLevels("/other")).toEqual({});
+  });
+
+  it("normalizes Feishu-style full-width Markdown prefixes", () => {
+    expect(normalizeFeishuMarkdownLine("》 这是一段引用")).toBe("> 这是一段引用");
+    expect(normalizeFeishuMarkdownLine("》紧贴引用")).toBe("> 紧贴引用");
+    expect(normalizeFeishuMarkdownLine("＃＃ 二级标题")).toBe("## 二级标题");
+    expect(normalizeFeishuMarkdownLine("【】 完成随记优化")).toBe("- [ ] 完成随记优化");
+  });
+
+  it("ignores headings and fenced code blocks when extracting tags", () => {
+    const md = [
+      "# 这是标题",
+      "## 二级标题",
+      "```python",
+      "#not_a_tag",
+      "```",
+      "正文内容 #灵感",
+    ].join("\n");
+    expect(extractSuijiTags(md)).toEqual(["灵感"]);
   });
 });

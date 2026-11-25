@@ -4,6 +4,8 @@ const COMMANDS: &[&str] = &[
     "list_notes",
     "read_note",
     "read_asset",
+    "write_note",
+    "create_directory",
 ];
 fn main() {
     tauri_plugin::Builder::new(COMMANDS)

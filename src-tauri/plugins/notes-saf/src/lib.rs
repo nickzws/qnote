@@ -53,6 +53,30 @@ async fn read_asset<R: Runtime>(
         .run_mobile_plugin("readAsset", json!({"root":root,"path":path,"asset":asset}))
         .map_err(|e| e.to_string())
 }
+#[tauri::command]
+async fn write_note<R: Runtime>(
+    app: AppHandle<R>,
+    root: String,
+    path: String,
+    content: String,
+) -> Result<Value, String> {
+    app.state::<Saf<R>>()
+        .0
+        .run_mobile_plugin("writeNote", json!({"root":root,"path":path,"content":content}))
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn create_directory<R: Runtime>(
+    app: AppHandle<R>,
+    root: String,
+    folder: String,
+    name: String,
+) -> Result<Value, String> {
+    app.state::<Saf<R>>()
+        .0
+        .run_mobile_plugin("createDirectory", json!({"root":root,"folder":folder,"name":name}))
+        .map_err(|e| e.to_string())
+}
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("notes-saf")
         .invoke_handler(tauri::generate_handler![
@@ -60,7 +84,9 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             list_directory,
             list_notes,
             read_note,
-            read_asset
+            read_asset,
+            write_note,
+            create_directory
         ])
         .setup(|app: &AppHandle<R>, api: PluginApi<R, ()>| {
             let handle = api.register_android_plugin("app.qingji.notessaf", "NotesSafPlugin")?;

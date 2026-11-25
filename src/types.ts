@@ -3,6 +3,7 @@ export type Note = {
   name: string;
   folder: string;
   format: "md" | "qingji";
+  modifiedMs?: number;
 };
 export type Data = { content: string; revision: string };
 export type SaveState =

@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listNotes, readNote } from "./storage";
+import { isAndroidWebPreview } from "./android/mockStorage";
+import { listNotes, readNote, writeAndroidNote } from "./storage";
 
 export type SuijiEntry = {
   id: string;
@@ -20,6 +21,130 @@ export type SuijiDayGroup = {
 };
 
 export const MAX_SUIJI_TAGS = 10;
+
+export type SuijiTagColorId =
+  | "blue"
+  | "mint"
+  | "iris"
+  | "rose"
+  | "amber"
+  | "cyan"
+  | "coral"
+  | "slate";
+
+export type SuijiTagLevel = "frequent" | "normal" | "rare" | SuijiTagColorId;
+
+export const SUIJI_TAG_LEVELS: ReadonlyArray<{
+  id: "frequent" | "normal" | "rare";
+  label: string;
+  desc: string;
+  color: SuijiTagColorId;
+}> = [
+  { id: "frequent", label: "常用", desc: "高频核心标签", color: "blue" },
+  { id: "normal", label: "一般", desc: "常规分类标签", color: "amber" },
+  { id: "rare", label: "不常用", desc: "低频归档标签", color: "slate" },
+];
+
+export const SUIJI_TAG_PALETTE: ReadonlyArray<{
+  id: SuijiTagColorId;
+  label: string;
+  swatch: string;
+}> = [
+  { id: "blue", label: "清透蓝", swatch: "#3B82F6" },
+  { id: "mint", label: "薄荷绿", swatch: "#10B981" },
+  { id: "iris", label: "薰衣草", swatch: "#7C3AED" },
+  { id: "rose", label: "蜜桃粉", swatch: "#EC4899" },
+  { id: "amber", label: "柔暖橙", swatch: "#F59E0B" },
+  { id: "cyan", label: "冰湖青", swatch: "#06B6D4" },
+  { id: "coral", label: "珊瑚红", swatch: "#EF4444" },
+  { id: "slate", label: "极简灰", swatch: "#94A3B8" },
+];
+
+const VALID_TAG_LEVELS = new Set<string>([
+  "frequent",
+  "normal",
+  "rare",
+  "blue",
+  "mint",
+  "iris",
+  "rose",
+  "amber",
+  "cyan",
+  "coral",
+  "slate",
+]);
+
+const LOCAL_SUIJI_TAG_LEVELS_PREFIX = "qingji.suiji.tagLevels.v1:";
+
+export function resolveSuijiTagColor(level: SuijiTagLevel | undefined): SuijiTagColorId {
+  if (!level || level === "normal") return "amber";
+  if (level === "frequent") return "blue";
+  if (level === "rare") return "slate";
+  return level;
+}
+
+export function loadSuijiTagLevels(root: string): Record<string, SuijiTagLevel> {
+  try {
+    const raw = localStorage.getItem(
+      `${LOCAL_SUIJI_TAG_LEVELS_PREFIX}${root || "default"}`,
+    );
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    const result: Record<string, SuijiTagLevel> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "string" && VALID_TAG_LEVELS.has(v)) {
+        result[k] = v as SuijiTagLevel;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function saveSuijiTagLevels(
+  root: string,
+  levels: Record<string, SuijiTagLevel>,
+): void {
+  try {
+    localStorage.setItem(
+      `${LOCAL_SUIJI_TAG_LEVELS_PREFIX}${root || "default"}`,
+      JSON.stringify(levels),
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getSuijiTagLevel(
+  levels: Record<string, SuijiTagLevel> | undefined,
+  tag: string,
+): SuijiTagLevel {
+  return levels?.[tag] || "normal";
+}
+
+/**
+ * Normalizes Feishu-style full-width Markdown prefixes (e.g. `》`, `＃`, `【】`)
+ * to standard Markdown syntax so rendered output stays consistent.
+ */
+export function normalizeFeishuMarkdownLine(line: string): string {
+  // Full-width quote: `》 text` or `》text` -> `> text`
+  if (/^\s*》/.test(line)) {
+    return line.replace(/^(\s*)》\s*/, "$1> ");
+  }
+  // Full-width headings: `＃ 标题`, `＃＃ 标题` -> `# 标题`, `## 标题`
+  if (/^\s*＃{1,6}\s+/.test(line)) {
+    return line.replace(/^(\s*)(＃{1,6})(\s+)/, (_m, indent: string, hashes: string, sp: string) => {
+      return `${indent}${"#".repeat(hashes.length)}${sp}`;
+    });
+  }
+  // Full-width todo: `- 【】 任务` or `【】 任务` -> `- [ ] 任务`
+  if (/^\s*(?:[-*+]\s+)?【\s*】\s+/.test(line)) {
+    return line.replace(/^(\s*)(?:[-*+]\s+)?【\s*】\s+/, "$1- [ ] ");
+  }
+  return line;
+}
 
 export type SuijiTimelineDay = {
   date: string;
@@ -95,12 +220,22 @@ export function getSuijiDayPath(date: string): {
 export function extractSuijiTags(content: string): string[] {
   const tags = new Set<string>();
   const lines = content.split(/\r?\n/);
+  let inFence = false;
   for (const line of lines) {
-    // Skip markdown heading lines (e.g. "## 14:52" or "# 标题")
-    if (/^\s*#{1,6}\s/.test(line)) continue;
-    const regex = /(?:^|[\s，。；、])#([^\s#`[\]()<>，。；、！？：:"']+)/g;
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    // Skip markdown heading lines (e.g. "## 14:52", "# 标题", "＃ 标题")
+    if (/^\s*[#＃]{1,6}\s/.test(line)) continue;
+    // Strip inline code and URLs so `#` inside code/URLs are not treated as tags
+    const cleaned = line
+      .replace(/`[^`]*`/g, " ")
+      .replace(/https?:\/\/\S+/g, " ");
+    const regex = /(?:^|[^A-Za-z0-9_#])#([^\s#`[\]()<>，。；、！？：:"']+)/g;
     let m: RegExpExecArray | null;
-    while ((m = regex.exec(line)) !== null) {
+    while ((m = regex.exec(cleaned)) !== null) {
       const tag = m[1].trim();
       if (tag) tags.add(tag);
     }
@@ -112,7 +247,7 @@ export function extractSuijiTags(content: string): string[] {
 export function stripInlineSuijiTags(line: string): string {
   if (/^\s*#{1,6}\s/.test(line)) return line;
   return line
-    .replace(/(^|[\s，。；、])#([^\s#`[\]()<>，。；、！？：:"']+)/g, "$1")
+    .replace(/(^|[^A-Za-z0-9_#])#([^\s#`[\]()<>，。；、！？：:"']+)/g, "$1")
     .replace(/\s{2,}/g, " ")
     .trim();
 }
@@ -402,7 +537,7 @@ export async function loadAllSuijiDays(
   android: boolean,
   root: string,
 ): Promise<SuijiDayGroup[]> {
-  if (!isTauri() || !root) {
+  if ((!isTauri() && !isAndroidWebPreview()) || !root) {
     const map = readLocalSuijiMap(root);
     const groups: SuijiDayGroup[] = [];
     for (const [date, raw] of Object.entries(map)) {
@@ -464,7 +599,7 @@ export async function saveSuijiDay(
 ): Promise<void> {
   const markdown = serializeSuijiDay(date, entries);
 
-  if (!isTauri() || !root) {
+  if ((!isTauri() && !isAndroidWebPreview()) || !root) {
     const map = readLocalSuijiMap(root);
     if (entries.length === 0) {
       delete map[date];
@@ -476,7 +611,9 @@ export async function saveSuijiDay(
   }
 
   if (android) {
-    throw new Error("当前移动端为只读模式，暂不支持写入随记。");
+    const { filePath } = getSuijiDayPath(date);
+    await writeAndroidNote(root, filePath, markdown);
+    return;
   }
 
   const [y = "2026", m = "01"] = date.split("-");

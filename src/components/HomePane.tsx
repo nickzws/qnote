@@ -5,12 +5,13 @@ import {
   ChevronUp,
   FileText,
   Home as HomeIcon,
+  MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
   Sparkles,
 } from "lucide-react";
-import { sortDirectoryNotes } from "../folderDirectory";
+import { isDialogPath, sortDirectoryNotes } from "../folderDirectory";
 import { isSuijiPath } from "../suiji";
 import { listNotes } from "../storage";
 import type { Note } from "../types";
@@ -115,19 +116,17 @@ export function HomePane({
     <main className="workspace-card">
       <div className="pen-top-nav">
         <div className="pen-nav-left">
-          <button
-            type="button"
-            className="pen-sidebar-toggle"
-            title={sidebarCollapsed ? "展开侧栏" : "收起侧栏"}
-            aria-label={sidebarCollapsed ? "展开侧栏" : "收起侧栏"}
-            onClick={onToggleSidebar}
-          >
-            {sidebarCollapsed ? (
+          {sidebarCollapsed && (
+            <button
+              type="button"
+              className="pen-sidebar-toggle"
+              title="展开侧栏"
+              aria-label="展开侧栏"
+              onClick={onToggleSidebar}
+            >
               <PanelLeftOpen size={16} />
-            ) : (
-              <PanelLeftClose size={16} />
-            )}
-          </button>
+            </button>
+          )}
           <HomeIcon size={15} className="pen-nav-icon" />
           <span className="pen-nav-title">首页</span>
         </div>
@@ -233,6 +232,11 @@ export function HomePane({
                                     <Sparkles
                                       size={14}
                                       className="home-chapter-row-icon tree-suiji-icon"
+                                    />
+                                  ) : isDialogPath(note.path) ? (
+                                    <MessageSquare
+                                      size={14}
+                                      className="home-chapter-row-icon tree-dialog-icon"
                                     />
                                   ) : (
                                     <FileText

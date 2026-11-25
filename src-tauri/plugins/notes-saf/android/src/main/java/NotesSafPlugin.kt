@@ -16,22 +16,44 @@ import app.tauri.plugin.Plugin
 import org.json.JSONArray
 import kotlin.concurrent.thread
 
-@InvokeArg class PathArgs { var root: String = ""; var folder: String = ""; var path: String = ""; var asset: String = "" }
+@InvokeArg class PathArgs { var root: String = ""; var folder: String = ""; var path: String = ""; var asset: String = ""; var content: String = ""; var name: String = "" }
 
 @TauriPlugin
 class NotesSafPlugin(private val activity: Activity) : Plugin(activity) {
     @Command fun pick(invoke: Invoke) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         startActivityForResult(invoke, intent, "directoryResult")
     }
     @ActivityCallback fun directoryResult(invoke: Invoke, result: ActivityResult) {
         val uri = result.data?.data
         if (result.resultCode != Activity.RESULT_OK || uri == null) { invoke.resolve(JSObject().put("uri", "")); return }
         try {
-            activity.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val rwFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            try {
+                activity.contentResolver.takePersistableUriPermission(uri, rwFlags)
+            } catch (_: SecurityException) {
+                activity.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             invoke.resolve(JSObject().put("uri", uri.toString()))
         } catch (e: Exception) { invoke.reject("无法保存文件夹访问权限：${e.message}") }
+    }
+    private fun ensureDirectory(root: String, relativeDir: String): DocumentFile {
+        var current = DocumentFile.fromTreeUri(activity, Uri.parse(root)) ?: throw Exception("文件夹权限已失效")
+        if (relativeDir.isNotEmpty()) {
+            for (part in relativeDir.split('/')) {
+                if (part.isEmpty() || part == "." || part == "..") throw Exception("无效的文件夹路径")
+                val existing = current.findFile(part)
+                current = when {
+                    existing != null && existing.isDirectory -> existing
+                    existing != null -> throw Exception("同名文件已存在：$part")
+                    else -> current.createDirectory(part) ?: throw Exception("无法创建文件夹：$part")
+                }
+            }
+        }
+        return current
     }
     private fun document(root: String, relative: String): DocumentFile {
         var current = DocumentFile.fromTreeUri(activity, Uri.parse(root)) ?: throw Exception("文件夹权限已失效")
@@ -107,6 +129,37 @@ class NotesSafPlugin(private val activity: Activity) : Plugin(activity) {
                 while (true) { val n = stream.read(buffer); if (n < 0) break; if (output.size() + n > 16 * 1024 * 1024) throw Exception("图片超过 16 MB"); output.write(buffer, 0, n) }
             } ?: throw Exception("无法打开图片")
             JSObject().put("data", "data:$mime;base64,${Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)}")
+        }
+    }
+    @Command fun createDirectory(invoke: Invoke) {
+        val args = invoke.parseArgs(PathArgs::class.java)
+        execute(invoke) {
+            val target = if (args.folder.isEmpty()) args.name else "${args.folder}/${args.name}"
+            ensureDirectory(args.root, target)
+            JSObject().put("path", target)
+        }
+    }
+    @Command fun writeNote(invoke: Invoke) {
+        val args = invoke.parseArgs(PathArgs::class.java)
+        execute(invoke) {
+            val cleanPath = args.path.trimStart('/')
+            val parts = cleanPath.split('/').filter { it.isNotEmpty() }
+            if (parts.isEmpty() || parts.any { it == "." || it == ".." }) throw Exception("无效的文件路径")
+            val fileName = parts.last()
+            val parentDir = parts.dropLast(1).joinToString("/")
+            val dir = ensureDirectory(args.root, parentDir)
+            val mime = if (fileName.endsWith(".qingji")) "application/json" else "text/markdown"
+            val existing = dir.findFile(fileName)
+            val targetFile = when {
+                existing != null && existing.isFile -> existing
+                existing != null -> throw Exception("同名文件夹已存在：$fileName")
+                else -> dir.createFile(mime, fileName) ?: throw Exception("无法创建文件（请确认目录有写入权限）：$fileName")
+            }
+            activity.contentResolver.openOutputStream(targetFile.uri, "wt")?.use { stream ->
+                stream.write(args.content.toByteArray(Charsets.UTF_8))
+                stream.flush()
+            } ?: throw Exception("无法写入文件：$fileName")
+            JSObject().put("path", cleanPath).put("revision", "android-${System.currentTimeMillis()}")
         }
     }
 }

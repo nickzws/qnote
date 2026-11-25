@@ -17,6 +17,16 @@ struct Note {
     name: String,
     folder: String,
     format: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modified_ms: Option<u64>,
+}
+
+fn file_modified_ms(path: &Path) -> Option<u64> {
+    fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
 }
 #[derive(Serialize)]
 struct NoteData {
@@ -116,6 +126,7 @@ fn collect_notes(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Result<(), S
                     .to_string_lossy()
                     .into_owned(),
                 format: ext.into(),
+                modified_ms: file_modified_ms(&path),
             });
         }
     }
@@ -171,6 +182,7 @@ fn list_directory_blocking(root: String, folder: String) -> Result<DirectoryList
                         .into_owned(),
                     folder: folder.clone(),
                     format: ext.into(),
+                    modified_ms: file_modified_ms(&path),
                 });
             }
         }

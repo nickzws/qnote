@@ -95,6 +95,7 @@ export function CalendarPane({
   onOpenNote,
   onOpenSuijiDate,
   onOpenOrCreateDaily,
+  onQuickCreateTask,
 }: {
   root: string;
   android: boolean;
@@ -103,6 +104,7 @@ export function CalendarPane({
   onOpenNote: (note: Note) => void;
   onOpenSuijiDate?: (dateKey: string) => void;
   onOpenOrCreateDaily: (date: Date, existing?: Note) => Promise<void>;
+  onQuickCreateTask?: (dateKey: string) => void;
 }) {
   const today = useMemo(() => new Date(), []);
   const todayKey = useMemo(() => formatDailyNoteTarget(today).dateKey, [today]);
@@ -122,8 +124,16 @@ export function CalendarPane({
   >({});
 
   const [highlightedDate, setHighlightedDate] = useState<string | null>(null);
+  const [expandedNoteDays, setExpandedNoteDays] = useState<
+    Record<string, boolean>
+  >({});
   const [backfillOpen, setBackfillOpen] = useState(false);
   const [backfillDate, setBackfillDate] = useState(todayKey);
+  const [mobileMonth, setMobileMonth] = useState(() => ({
+    year: today.getFullYear(),
+    month: today.getMonth() + 1,
+  }));
+  const [mobileSelectedKey, setMobileSelectedKey] = useState(todayKey);
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
 
@@ -171,7 +181,12 @@ export function CalendarPane({
         for (const n of notes) {
           // Exclude Suiji files from plain daily notes (they are shown with Suiji logo)
           if (n.folder === "随记" || n.folder.startsWith("随记/")) continue;
-          const key = extractDailyNoteDateKey(n);
+          // Prefer explicit YYYY-MM-DD filename date; otherwise group normal notes by their file modified date
+          const key =
+            extractDailyNoteDateKey(n) ||
+            (typeof n.modifiedMs === "number" && n.modifiedMs > 0
+              ? formatDailyNoteTarget(new Date(n.modifiedMs)).dateKey
+              : null);
           if (key) {
             if (!map[key]) map[key] = [];
             map[key].push(n);
@@ -326,7 +341,7 @@ export function CalendarPane({
   };
 
   const handleCreateForDate = async (date: Date) => {
-    if (android || opening || !root) return;
+    if (opening || !root) return;
     setOpening(true);
     setError("");
     try {
@@ -339,25 +354,336 @@ export function CalendarPane({
     }
   };
 
-  const libName = root ? root.split("/").pop() || "我的笔记" : "本地预览";
+  const isMockRoot = !root || root.startsWith("mock://");
+  const libName = isMockRoot ? "我的笔记" : root.split("/").pop() || "我的笔记";
+
+  // Dedicated mobile stacked calendar view (desktop layout below remains untouched)
+  if (android) {
+    const { year: mYear, month: mMonth } = mobileMonth;
+    const firstDayOfMonth = new Date(mYear, mMonth - 1, 1);
+    const leadingBlanks = (firstDayOfMonth.getDay() + 6) % 7; // Monday-first
+    const daysInMonth = new Date(mYear, mMonth, 0).getDate();
+    const monthCells: Array<{ day: number; dateKey: string } | null> = [];
+    for (let i = 0; i < leadingBlanks; i++) monthCells.push(null);
+    for (let d = 1; d <= daysInMonth; d++) {
+      const mm = String(mMonth).padStart(2, "0");
+      const dd = String(d).padStart(2, "0");
+      monthCells.push({ day: d, dateKey: `${mYear}-${mm}-${dd}` });
+    }
+
+    const selectedDateObj = parseDateKey(mobileSelectedKey);
+    const selectedIsToday = mobileSelectedKey === todayKey;
+    const selectedNotes = dailyMap[mobileSelectedKey] || [];
+    const selectedSuiji = suijiMap[mobileSelectedKey];
+    const selectedNoteTasks = dailyTasks[mobileSelectedKey] || [];
+    const selectedSuijiTasks = suijiTaskMap[mobileSelectedKey] || [];
+    const selectedTotal =
+      selectedNotes.length +
+      (selectedSuiji ? selectedSuiji.entries.length : 0) +
+      selectedNoteTasks.length +
+      selectedSuijiTasks.length;
+    const selectedDateLabel = `${selectedDateObj.getMonth() + 1}月${selectedDateObj.getDate()}日`;
+    const selectedWeekday = WEEKDAY_NAMES[selectedDateObj.getDay()];
+    const selectedSuijiTags = selectedSuiji
+      ? Array.from(
+          new Set(selectedSuiji.entries.flatMap((e) => e.tags)),
+        ).slice(0, 4)
+      : [];
+
+    const shiftMobileMonth = (delta: number) => {
+      const d = new Date(mYear, mMonth - 1 + delta, 1);
+      setMobileMonth({ year: d.getFullYear(), month: d.getMonth() + 1 });
+    };
+
+    const goMobileToday = () => {
+      setMobileMonth({
+        year: today.getFullYear(),
+        month: today.getMonth() + 1,
+      });
+      setMobileSelectedKey(todayKey);
+    };
+
+    const isCurrentMonth =
+      mYear === today.getFullYear() && mMonth === today.getMonth() + 1;
+
+    return (
+      <main className="and-cal-workspace" aria-label="移动端日历">
+        <div className="and-cal-scroll">
+          {/* 1. Month Title Bar */}
+          <div className="and-cal-month-bar">
+            <button
+              type="button"
+              className="and-cal-nav-btn"
+              aria-label="上个月"
+              onClick={() => shiftMobileMonth(-1)}
+            >
+              <ChevronLeft size={18} />
+            </button>
+            <div className="and-cal-month-title">
+              <strong>
+                {mYear}年 {mMonth}月
+              </strong>
+            </div>
+            <div className="and-cal-month-right">
+              {(!isCurrentMonth || !selectedIsToday) && (
+                <button
+                  type="button"
+                  className="and-cal-today-btn"
+                  onClick={goMobileToday}
+                >
+                  今天
+                </button>
+              )}
+              <button
+                type="button"
+                className="and-cal-nav-btn"
+                aria-label="下个月"
+                onClick={() => shiftMobileMonth(1)}
+              >
+                <ChevronRight size={18} />
+              </button>
+            </div>
+          </div>
+
+          {/* 2. 7-Column Month Grid (min 40x40 per cell) */}
+          <section className="and-cal-grid-card" aria-label="月历网格">
+            <div className="and-cal-weekdays" aria-hidden="true">
+              {["一", "二", "三", "四", "五", "六", "日"].map((w) => (
+                <span key={w} className="and-cal-weekday">
+                  {w}
+                </span>
+              ))}
+            </div>
+            <div className="and-cal-days-grid">
+              {monthCells.map((cell, idx) => {
+                if (!cell) {
+                  return (
+                    <span
+                      key={`blank-${idx}`}
+                      className="and-cal-day-spacer"
+                      aria-hidden="true"
+                    />
+                  );
+                }
+                const act = activityMap[cell.dateKey];
+                const hasRecord = Boolean(act && act.totalCount > 0);
+                const isTodayCell = cell.dateKey === todayKey;
+                const isSelected = cell.dateKey === mobileSelectedKey;
+                return (
+                  <button
+                    key={cell.dateKey}
+                    type="button"
+                    className={
+                      "and-cal-day-cell" +
+                      (hasRecord ? " has-record" : "") +
+                      (isTodayCell ? " is-today" : "") +
+                      (isSelected ? " is-selected" : "")
+                    }
+                    aria-pressed={isSelected}
+                    aria-label={`${cell.dateKey}${isTodayCell ? " 今天" : ""}${hasRecord ? `，${act.totalCount}条记录` : ""}`}
+                    onClick={() => setMobileSelectedKey(cell.dateKey)}
+                  >
+                    <span className="and-cal-day-num">{cell.day}</span>
+                    {hasRecord && <span className="and-cal-day-dot" />}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {error && <p className="and-error-banner">{error}</p>}
+
+          {/* 3. Selected Day Records Panel */}
+          <section className="and-cal-day-panel" aria-label="当日记录">
+            <div className="and-cal-day-head">
+              <div className="and-cal-day-heading">
+                <strong>{selectedDateLabel}</strong>
+                <span>{selectedWeekday}</span>
+                {selectedIsToday && (
+                  <span className="and-cal-today-chip">今天</span>
+                )}
+              </div>
+              <span className="and-cal-day-count">
+                {selectedTotal > 0 ? `${selectedTotal} 条记录` : "暂无记录"}
+              </span>
+            </div>
+
+            {/* Horizontal 3-button Quick Actions Row */}
+            <div
+              className="and-cal-actions-row"
+              role="group"
+              aria-label="当日快捷操作"
+            >
+              {root && (
+                <button
+                  type="button"
+                  className="and-cal-action-btn note"
+                  disabled={opening}
+                  onClick={() => void handleCreateForDate(selectedDateObj)}
+                >
+                  <FileText size={14} />
+                  <span>记笔记</span>
+                </button>
+              )}
+              {onOpenSuijiDate && (
+                <button
+                  type="button"
+                  className="and-cal-action-btn suiji"
+                  onClick={() => onOpenSuijiDate(mobileSelectedKey)}
+                >
+                  <Sparkles size={14} />
+                  <span>记随记</span>
+                </button>
+              )}
+              {(onQuickCreateTask || onOpenSuijiDate) && (
+                <button
+                  type="button"
+                  className="and-cal-action-btn task"
+                  onClick={() =>
+                    onQuickCreateTask
+                      ? onQuickCreateTask(mobileSelectedKey)
+                      : onOpenSuijiDate?.(mobileSelectedKey)
+                  }
+                >
+                  <CheckSquare size={14} />
+                  <span>建待办</span>
+                </button>
+              )}
+            </div>
+
+            {/* Records List */}
+            {selectedTotal > 0 ? (
+              <div className="and-cal-records">
+                {selectedNotes.length > 0 && (
+                  <div className="and-cal-group">
+                    <div className="and-cal-group-label">
+                      笔记（{selectedNotes.length}）
+                    </div>
+                    <div className="and-cal-note-list">
+                      {selectedNotes.map((n) => (
+                        <button
+                          key={n.path}
+                          type="button"
+                          className="and-cal-note-item"
+                          onClick={() => onOpenNote(n)}
+                        >
+                          <FileText size={15} className="and-cal-item-icon" />
+                          <div className="and-cal-item-text">
+                            <span className="and-cal-item-title">{n.name}</span>
+                            <span className="and-cal-item-sub">
+                              {n.folder || "根目录"} ·{" "}
+                              {n.format === "md" ? "Markdown" : "轻记"}
+                            </span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {selectedSuiji && (
+                  <div className="and-cal-group">
+                    <div className="and-cal-group-label">
+                      随记（{selectedSuiji.entries.length} 条）
+                    </div>
+                    <button
+                      type="button"
+                      className="and-cal-suiji-card"
+                      onClick={() => onOpenSuijiDate?.(mobileSelectedKey)}
+                    >
+                      <div className="and-cal-suiji-meta">
+                        <span className="and-cal-suiji-badge">
+                          <Sparkles size={13} />
+                          <span>随记</span>
+                        </span>
+                        <span className="and-cal-suiji-file">
+                          {selectedSuiji.entries.length} 条
+                        </span>
+                      </div>
+                      {getSuijiPreviewSnippet(selectedSuiji) && (
+                        <p className="and-cal-suiji-snippet">
+                          {getSuijiPreviewSnippet(selectedSuiji)}
+                        </p>
+                      )}
+                      {selectedSuijiTags.length > 0 && (
+                        <div className="and-cal-suiji-tags">
+                          {selectedSuijiTags.map((tag) => (
+                            <span key={tag} className="and-cal-suiji-tag">
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </button>
+                  </div>
+                )}
+
+                {(selectedNoteTasks.length > 0 ||
+                  selectedSuijiTasks.length > 0) && (
+                  <div className="and-cal-group">
+                    <div className="and-cal-group-label">
+                      待办（
+                      {selectedNoteTasks.length + selectedSuijiTasks.length}）
+                    </div>
+                    <div className="and-cal-task-list">
+                      {selectedNoteTasks.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          className={
+                            "and-cal-task-item" + (t.checked ? " done" : "")
+                          }
+                          onClick={() => onOpenNote(t.note)}
+                        >
+                          <CheckSquare size={15} className="and-cal-item-icon" />
+                          <span className="and-cal-task-text">{t.text}</span>
+                          <span className="and-cal-task-src">笔记</span>
+                        </button>
+                      ))}
+                      {selectedSuijiTasks.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          className={
+                            "and-cal-task-item" + (t.checked ? " done" : "")
+                          }
+                          onClick={() => onOpenSuijiDate?.(t.dateKey)}
+                        >
+                          <CheckSquare size={15} className="and-cal-item-icon" />
+                          <span className="and-cal-task-text">{t.text}</span>
+                          <span className="and-cal-task-src">随记</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="and-cal-empty-day">
+                这一天还没有记录，点击上方按钮快速开始。
+              </div>
+            )}
+          </section>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <main className="workspace-card qj-cal-workspace">
       <div className="pen-top-nav">
         <div className="pen-nav-left">
-          <button
-            type="button"
-            className="pen-sidebar-toggle"
-            title={sidebarCollapsed ? "展开侧栏" : "收起侧栏"}
-            aria-label={sidebarCollapsed ? "展开侧栏" : "收起侧栏"}
-            onClick={onToggleSidebar}
-          >
-            {sidebarCollapsed ? (
+          {sidebarCollapsed && (
+            <button
+              type="button"
+              className="pen-sidebar-toggle"
+              title="展开侧栏"
+              aria-label="展开侧栏"
+              onClick={onToggleSidebar}
+            >
               <PanelLeftOpen size={16} />
-            ) : (
-              <PanelLeftClose size={16} />
-            )}
-          </button>
+            </button>
+          )}
           <span className="pen-nav-title">日历</span>
         </div>
         <div className="qj-cal-top-right">
@@ -410,11 +736,11 @@ export function CalendarPane({
                   onClick={() => setShowTasks((v) => !v)}
                 >
                   <CheckSquare size={13} />
-                  <span>任务</span>
+                  <span>待办</span>
                 </button>
               </div>
 
-              {!android && root && (
+              {root && (
                 <div className="qj-cal-backfill-wrap">
                   <button
                     type="button"
@@ -518,20 +844,109 @@ export function CalendarPane({
                         </div>
 
                         <div className="pen-day-content">
+                          {isToday && (
+                            <div
+                              className="qj-cal-quick-entry-bar"
+                              role="group"
+                              aria-label="今日快捷记录入口"
+                            >
+                              {root && (
+                                <button
+                                  type="button"
+                                  className="qj-cal-quick-btn note"
+                                  disabled={opening}
+                                  onClick={() => void handleCreateForDate(date)}
+                                >
+                                  <FileText size={13} />
+                                  <span>记笔记</span>
+                                </button>
+                              )}
+                              {onOpenSuijiDate && (
+                                <button
+                                  type="button"
+                                  className="qj-cal-quick-btn suiji"
+                                  onClick={() => onOpenSuijiDate(dateKey)}
+                                >
+                                  <Sparkles size={13} />
+                                  <span>记随记</span>
+                                </button>
+                              )}
+                              {(onQuickCreateTask || onOpenSuijiDate) && (
+                                <button
+                                  type="button"
+                                  className="qj-cal-quick-btn task"
+                                  onClick={() =>
+                                    onQuickCreateTask
+                                      ? onQuickCreateTask(dateKey)
+                                      : onOpenSuijiDate?.(dateKey)
+                                  }
+                                >
+                                  <CheckSquare size={13} />
+                                  <span>建待办</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
                           {hasItems ? (
                             <>
-                              {notesForDay.map((n) => (
-                                <button
-                                  key={n.path}
-                                  type="button"
-                                  className="pen-day-note-card"
-                                  onClick={() => onOpenNote(n)}
-                                >
-                                  <FileText size={15} />
-                                  <span>{n.name}</span>
-                                  <small>{n.folder || "Diary"}</small>
-                                </button>
-                              ))}
+                              {notesForDay.length > 0 && (() => {
+                                const total = notesForDay.length;
+                                const cols =
+                                  total <= 2 ? 1 : total <= 6 ? 2 : total <= 12 ? 3 : 4;
+                                const maxCollapsed = 12;
+                                const isExpanded = Boolean(expandedNoteDays[dateKey]);
+                                const visibleList =
+                                  !isExpanded && total > maxCollapsed
+                                    ? notesForDay.slice(0, maxCollapsed)
+                                    : notesForDay;
+                                const hiddenCount = total - visibleList.length;
+                                return (
+                                  <div className="pen-day-notes-wrap">
+                                    <div
+                                      className={`pen-day-notes-grid cols-${cols}`}
+                                    >
+                                      {visibleList.map((n) => (
+                                        <button
+                                          key={n.path}
+                                          type="button"
+                                          className={
+                                            "pen-day-note-card" +
+                                            (cols >= 3 ? " compact" : "")
+                                          }
+                                          title={`${n.name}${n.folder ? ` · ${n.folder}` : ""}`}
+                                          onClick={() => onOpenNote(n)}
+                                        >
+                                          <FileText size={14} className="pen-day-note-icon" />
+                                          <span className="pen-day-note-title">
+                                            {n.name}
+                                          </span>
+                                          {cols <= 2 && (
+                                            <small className="pen-day-note-folder">
+                                              {n.folder || "根目录"}
+                                            </small>
+                                          )}
+                                        </button>
+                                      ))}
+                                    </div>
+                                    {total > maxCollapsed && (
+                                      <button
+                                        type="button"
+                                        className="pen-day-notes-more"
+                                        onClick={() =>
+                                          setExpandedNoteDays((prev) => ({
+                                            ...prev,
+                                            [dateKey]: !prev[dateKey],
+                                          }))
+                                        }
+                                      >
+                                        {isExpanded
+                                          ? "收起列表"
+                                          : `展开其余 ${hiddenCount} 篇笔记（共 ${total} 篇）`}
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })()}
 
                               {suijiForDay && (
                                 <button
@@ -547,7 +962,7 @@ export function CalendarPane({
                                         {suijiForDay.entries.length} 条
                                       </span>
                                     </span>
-                                    <small>{suijiForDay.fileName}</small>
+                                    <small>{dateKey}</small>
                                   </div>
                                   {getSuijiPreviewSnippet(suijiForDay) && (
                                     <p className="qj-cal-suiji-snippet">
@@ -603,30 +1018,32 @@ export function CalendarPane({
                             </>
                           ) : (
                             <div className="pen-day-empty">
-                              <span>今天还没有记录</span>
-                              <div className="qj-cal-today-actions">
-                                {!android && root && (
-                                  <button
-                                    type="button"
-                                    className="pen-day-create-btn"
-                                    disabled={opening}
-                                    onClick={() => void handleCreateForDate(date)}
-                                  >
-                                    <Plus size={13} />
-                                    <span>写今日笔记</span>
-                                  </button>
-                                )}
-                                {onOpenSuijiDate && (
-                                  <button
-                                    type="button"
-                                    className="pen-day-create-btn"
-                                    onClick={() => onOpenSuijiDate(dateKey)}
-                                  >
-                                    <Sparkles size={13} />
-                                    <span>记一条随记</span>
-                                  </button>
-                                )}
-                              </div>
+                              <span>今天还没有记录，从上方快速开始吧</span>
+                              {!isToday && (
+                                <div className="qj-cal-today-actions">
+                                  {root && (
+                                    <button
+                                      type="button"
+                                      className="pen-day-create-btn"
+                                      disabled={opening}
+                                      onClick={() => void handleCreateForDate(date)}
+                                    >
+                                      <Plus size={13} />
+                                      <span>写当日笔记</span>
+                                    </button>
+                                  )}
+                                  {onOpenSuijiDate && (
+                                    <button
+                                      type="button"
+                                      className="pen-day-create-btn"
+                                      onClick={() => onOpenSuijiDate(dateKey)}
+                                    >
+                                      <Sparkles size={13} />
+                                      <span>记一条随记</span>
+                                    </button>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           )}
                         </div>

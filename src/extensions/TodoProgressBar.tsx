@@ -141,14 +141,12 @@ function TodoProgressBarView({
   updateAttributes,
   selected,
 }: NodeViewProps) {
-  const title = String(node.attrs.title || "待办进度");
-  const scope: ProgressScope =
-    node.attrs.scope === "section" ? "section" : "document";
+  const title = String(node.attrs.title || "本节待办进度");
   const editable = editor.isEditable;
 
   const compute = () => {
     const pos = typeof getPos === "function" ? getPos() : undefined;
-    return countTasksForScope(editor.state.doc, pos, scope);
+    return countTasksForScope(editor.state.doc, pos, "section");
   };
 
   const [stats, setStats] = useState<TaskStats>(compute);
@@ -160,7 +158,7 @@ function TodoProgressBarView({
     return () => {
       editor.off("update", refresh);
     };
-  }, [editor, scope, getPos]);
+  }, [editor, getPos]);
 
   const pct =
     stats.total > 0 ? Math.round((stats.done / stats.total) * 100) : 0;
@@ -191,28 +189,6 @@ function TodoProgressBarView({
           <span className="qj-progress-title">{title}</span>
         )}
         <div className="qj-progress-right">
-          <div
-            className="qj-progress-scope"
-            role="group"
-            aria-label="进度统计范围"
-          >
-            <button
-              type="button"
-              className={scope === "document" ? "active" : ""}
-              disabled={!editable}
-              onClick={() => updateAttributes({ scope: "document" })}
-            >
-              本文
-            </button>
-            <button
-              type="button"
-              className={scope === "section" ? "active" : ""}
-              disabled={!editable}
-              onClick={() => updateAttributes({ scope: "section" })}
-            >
-              本节
-            </button>
-          </div>
           <span className="qj-progress-stat">
             {allDone ? (
               <>
@@ -224,7 +200,7 @@ function TodoProgressBarView({
             ) : stats.total > 0 ? (
               `${stats.done} / ${stats.total} · ${pct}%`
             ) : (
-              "暂无待办"
+              "本节暂无待办"
             )}
           </span>
         </div>
@@ -249,17 +225,14 @@ export const TodoProgressBar = Node.create({
   addAttributes() {
     return {
       title: {
-        default: "待办进度",
-        parseHTML: (el) => el.getAttribute("data-title") || "待办进度",
-        renderHTML: (attrs) => ({ "data-title": attrs.title || "待办进度" }),
+        default: "本节待办进度",
+        parseHTML: (el) => el.getAttribute("data-title") || "本节待办进度",
+        renderHTML: (attrs) => ({ "data-title": attrs.title || "本节待办进度" }),
       },
       scope: {
-        default: "document",
-        parseHTML: (el) =>
-          el.getAttribute("data-scope") === "section" ? "section" : "document",
-        renderHTML: (attrs) => ({
-          "data-scope": attrs.scope === "section" ? "section" : "document",
-        }),
+        default: "section",
+        parseHTML: () => "section",
+        renderHTML: () => ({ "data-scope": "section" }),
       },
     };
   },

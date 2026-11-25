@@ -75,11 +75,34 @@ export function preservesOriginal(
     )
       return false;
     const current = normalized as Record<string, unknown>;
-    return Object.entries(original).every(
-      ([key, value]) =>
+    return Object.entries(original).every(([key, value]) => {
+      // Allow ProseMirror to omit harmless empty arrays/objects or null defaults
+      if (value === null || value === undefined) {
+        return !Object.prototype.hasOwnProperty.call(current, key) || current[key] == null;
+      }
+      if (
+        (key === "content" || key === "marks") &&
+        Array.isArray(value) &&
+        value.length === 0
+      ) {
+        return (
+          !Object.prototype.hasOwnProperty.call(current, key) ||
+          (Array.isArray(current[key]) && (current[key] as unknown[]).length === 0)
+        );
+      }
+      if (
+        key === "attrs" &&
+        typeof value === "object" &&
+        !Array.isArray(value) &&
+        Object.keys(value as Record<string, unknown>).length === 0
+      ) {
+        return true;
+      }
+      return (
         Object.prototype.hasOwnProperty.call(current, key) &&
-        preservesOriginal(value, current[key]),
-    );
+        preservesOriginal(value, current[key])
+      );
+    });
   }
   return original === normalized;
 }
