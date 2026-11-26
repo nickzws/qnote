@@ -1,18 +1,26 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/core";
 import {
   Baseline,
   Bold,
   ChevronDown,
   Code,
+  Eraser,
   Italic,
   Link2,
   Plus,
   RemoveFormatting,
   Strikethrough,
+  Underline as UnderlineIcon,
 } from "lucide-react";
 import { renderLatexPreview } from "../extensions/MathFormula";
 import { HIGHLIGHT_TIERS } from "../highlights";
+import {
+  UNDERLINE_TIERS,
+  UNDERLINE_COLOR_SWATCHES,
+} from "../underlines";
+import type { UnderlineStyle, UnderlineThickness } from "../extensions/Underline";
 
 export type RecentFormatPreset = {
   kind: "highlight" | "text";
@@ -72,7 +80,7 @@ const FLUORESCENT_BG_SWATCHES = [
   { label: "荧光淡蓝紫高亮", value: "#C7D2FE" },
 ];
 
-export function loadRecentPresets(): RecentFormatPreset[] {
+function loadRecentPresets(): RecentFormatPreset[] {
   try {
     const raw = localStorage.getItem(RECENT_STORAGE_KEY);
     if (!raw) return DEFAULT_RECENT_PRESETS;
@@ -108,6 +116,7 @@ export function SelectionToolbar({
   editor,
   isQingji,
   editable,
+  highlightOnly = false,
   onOpenLink,
   formulaOpen,
   formulaLatex,
@@ -119,6 +128,8 @@ export function SelectionToolbar({
   editor: Editor;
   isQingji: boolean;
   editable: boolean;
+  /** 锁定时只保留高亮标记能力，不打开完整格式工具栏 */
+  highlightOnly?: boolean;
   onOpenLink: () => void;
   formulaOpen: boolean;
   formulaLatex: string;
@@ -127,14 +138,68 @@ export function SelectionToolbar({
   onCloseFormula: () => void;
   onApplyFormula: () => void;
 }) {
-  const [coords, setCoords] = useState<{ top: number; left: number } | null>(
-    null,
-  );
+  const [coords, setCoords] = useState<{
+    top: number;
+    centerX: number;
+    boundLeft: number;
+    boundRight: number;
+  } | null>(null);
+  const [toolbarWidth, setToolbarWidth] = useState(0);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const rangeRef = useRef<{ from: number; to: number } | null>(null);
+  const [lockedHighlight, setLockedHighlight] = useState("");
   const [colorExpanded, setColorExpanded] = useState(false);
+  const [underlineExpanded, setUnderlineExpanded] = useState(false);
   const [recentPresets, setRecentPresets] =
     useState<RecentFormatPreset[]>(loadRecentPresets);
   const [hoveredPresetLabel, setHoveredPresetLabel] = useState<string | null>(
     null,
+  );
+
+  // --- Underline recent presets ---
+  const UNDERLINE_RECENT_KEY = "qingji.recent-underlines.v1";
+  const MAX_UNDERLINE_RECENT = 2;
+  type UnderlineRecent = {
+    color: string;
+    style: UnderlineStyle;
+    thickness: UnderlineThickness;
+  };
+  const loadUnderlineRecent = useCallback((): UnderlineRecent[] => {
+    try {
+      const raw = localStorage.getItem(UNDERLINE_RECENT_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (r: any) => r?.color && typeof r.color === "string",
+      ).slice(0, MAX_UNDERLINE_RECENT);
+    } catch {
+      return [];
+    }
+  }, []);
+  const underlineRecentRef = useRef<UnderlineRecent[]>(
+    loadUnderlineRecent(),
+  );
+  const recordUnderlineRecent = useCallback(
+    (next: UnderlineRecent) => {
+      const current = underlineRecentRef.current;
+      const deduped = current.filter(
+        (r) =>
+          !(
+            r.color.toLowerCase() === next.color.toLowerCase() &&
+            r.style === next.style &&
+            r.thickness === next.thickness
+          ),
+      );
+      const updated = [next, ...deduped].slice(0, MAX_UNDERLINE_RECENT);
+      underlineRecentRef.current = updated;
+      try {
+        localStorage.setItem(UNDERLINE_RECENT_KEY, JSON.stringify(updated));
+      } catch {
+        // ignore
+      }
+    },
+    [UNDERLINE_RECENT_KEY, MAX_UNDERLINE_RECENT],
   );
 
   const recordRecent = useCallback((preset: RecentFormatPreset) => {
@@ -149,8 +214,212 @@ export function SelectionToolbar({
     });
   }, []);
 
+  // 锁定状态下也允许给选区加下划线（与高亮一致，直接派发事务）
+  const [lockedUnderline, setLockedUnderline] = useState<
+    UnderlineRecent & { active: boolean }
+  >({ active: false, color: "", style: "solid", thickness: "normal" });
+
+  const resolveRange = useCallback((): { from: number; to: number } | null => {
+    const { selection } = editor.state;
+    if (!highlightOnly) {
+      return selection.empty
+        ? null
+        : { from: selection.from, to: selection.to };
+    }
+    // 锁定状态下以浏览器原生选区为准，ProseMirror 的选区可能不同步
+    try {
+      const domSelection = window.getSelection();
+      if (
+        domSelection &&
+        domSelection.rangeCount > 0 &&
+        !domSelection.isCollapsed
+      ) {
+        const range = domSelection.getRangeAt(0);
+        const view = editor.view;
+        if (
+          view.dom.contains(range.startContainer) &&
+          view.dom.contains(range.endContainer)
+        ) {
+          const start = view.posAtDOM(range.startContainer, range.startOffset);
+          const end = view.posAtDOM(range.endContainer, range.endOffset);
+          if (start !== end) {
+            return { from: Math.min(start, end), to: Math.max(start, end) };
+          }
+        }
+      }
+    } catch {
+      // 选区跨节点时 posAtDOM 可能失败，直接忽略
+    }
+    return selection.empty
+      ? null
+      : { from: selection.from, to: selection.to };
+  }, [editor, highlightOnly]);
+
+  const colorAtRange = useCallback(
+    (from: number, to: number) => {
+      const markType = editor.state.schema.marks.highlight;
+      if (!markType) return "";
+      let color = "";
+      editor.state.doc.nodesBetween(from, to, (node) => {
+        if (!node.isText) return true;
+        const mark = markType.isInSet(node.marks);
+        if (mark?.attrs.color) {
+          color = String(mark.attrs.color).toLowerCase();
+          return false;
+        }
+        return true;
+      });
+      return color;
+    },
+    [editor],
+  );
+
+  const applyLockedHighlight = useCallback(
+    (range: { from: number; to: number }, value: string | null) => {
+      const markType = editor.state.schema.marks.highlight;
+      if (!markType) return;
+      const tr = editor.state.tr;
+      if (value === null) {
+        tr.removeMark(range.from, range.to, markType);
+      } else {
+        tr.addMark(range.from, range.to, markType.create({ color: value }));
+      }
+      editor.view.dispatch(tr);
+    },
+    [editor],
+  );
+
+  const underlineAtRange = useCallback(
+    (from: number, to: number): UnderlineRecent & { active: boolean } => {
+      const empty: UnderlineRecent & { active: boolean } = {
+        active: false,
+        color: "",
+        style: "solid",
+        thickness: "normal",
+      };
+      const markType = editor.state.schema.marks.underline;
+      if (!markType) return empty;
+      let found = empty;
+      editor.state.doc.nodesBetween(from, to, (node) => {
+        if (!node.isText) return true;
+        const mark = markType.isInSet(node.marks);
+        if (mark) {
+          found = {
+            active: true,
+            color: String(mark.attrs.color || ""),
+            style: mark.attrs.style === "wavy" ? "wavy" : "solid",
+            thickness: mark.attrs.thickness === "bold" ? "bold" : "normal",
+          };
+          return false;
+        }
+        return true;
+      });
+      return found;
+    },
+    [editor],
+  );
+
+  const applyLockedUnderline = useCallback(
+    (
+      range: { from: number; to: number } | null,
+      attrs: UnderlineRecent | null,
+    ) => {
+      if (!range) return;
+      const markType = editor.state.schema.marks.underline;
+      if (!markType) return;
+      const tr = editor.state.tr;
+      if (attrs === null) {
+        tr.removeMark(range.from, range.to, markType);
+      } else {
+        tr.addMark(
+          range.from,
+          range.to,
+          markType.create({
+            color: attrs.color || null,
+            style: attrs.style,
+            thickness: attrs.thickness,
+          }),
+        );
+      }
+      editor.view.dispatch(tr);
+      setLockedUnderline(
+        attrs
+          ? { active: true, ...attrs }
+          : { active: false, color: "", style: "solid", thickness: "normal" },
+      );
+    },
+    [editor],
+  );
+
+  const applyUnderline = useCallback(
+    (attrs: UnderlineRecent) => {
+      if (highlightOnly) {
+        applyLockedUnderline(rangeRef.current, attrs);
+      } else {
+        editor
+          .chain()
+          .focus()
+          .setMark("underline", {
+            color: attrs.color || null,
+            style: attrs.style,
+            thickness: attrs.thickness,
+          })
+          .run();
+      }
+      recordUnderlineRecent(attrs);
+    },
+    [editor, highlightOnly, applyLockedUnderline, recordUnderlineRecent],
+  );
+
+  const clearUnderline = useCallback(() => {
+    if (highlightOnly) {
+      applyLockedUnderline(rangeRef.current, null);
+    } else {
+      editor.chain().focus().unsetMark("underline").run();
+    }
+  }, [editor, highlightOnly, applyLockedUnderline]);
+
+  const toggleUnderline = useCallback(() => {
+    const preset = underlineRecentRef.current[0];
+    const fallback: UnderlineRecent = {
+      color: preset?.color ?? "#161922",
+      style: preset?.style ?? "solid",
+      thickness: preset?.thickness ?? "normal",
+    };
+    if (highlightOnly) {
+      if (lockedUnderline.active) clearUnderline();
+      else applyUnderline(fallback);
+      return;
+    }
+    if (editor.isActive("underline")) clearUnderline();
+    else applyUnderline(fallback);
+  }, [
+    editor,
+    highlightOnly,
+    lockedUnderline.active,
+    applyUnderline,
+    clearUnderline,
+  ]);
+
   const applyPreset = useCallback(
     (preset: RecentFormatPreset, closePanel = false) => {
+      if (highlightOnly) {
+        if (preset.kind !== "highlight") return;
+        const range = rangeRef.current;
+        if (!range) return;
+        applyLockedHighlight(
+          range,
+          lockedHighlight === preset.value.toLowerCase() ? null : preset.value,
+        );
+        setLockedHighlight(
+          lockedHighlight === preset.value.toLowerCase()
+            ? ""
+            : preset.value.toLowerCase(),
+        );
+        recordRecent(preset);
+        if (closePanel) setColorExpanded(false);
+        return;
+      }
       if (preset.kind === "highlight") {
         const currentHl = String(
           editor.getAttributes("highlight").color || "",
@@ -173,7 +442,13 @@ export function SelectionToolbar({
       recordRecent(preset);
       if (closePanel) setColorExpanded(false);
     },
-    [editor, recordRecent],
+    [
+      editor,
+      recordRecent,
+      highlightOnly,
+      lockedHighlight,
+      applyLockedHighlight,
+    ],
   );
 
   // Cmd/Ctrl + Shift + H applies the most recently used highlight/color format
@@ -198,68 +473,195 @@ export function SelectionToolbar({
   useEffect(() => {
     if (!editable) {
       setCoords(null);
+      rangeRef.current = null;
       setColorExpanded(false);
+      setUnderlineExpanded(false);
       return;
     }
 
+    const clear = () => {
+      if (formulaOpen) return;
+      setCoords(null);
+      rangeRef.current = null;
+      setColorExpanded(false);
+      setUnderlineExpanded(false);
+      setHoveredPresetLabel(null);
+      if (highlightOnly) setLockedHighlight("");
+    };
+
     const update = () => {
-      const { selection } = editor.state;
-      if (selection.empty || !editor.isFocused) {
-        if (!formulaOpen) {
-          setCoords(null);
-          setColorExpanded(false);
-          setHoveredPresetLabel(null);
-        }
+      const range = resolveRange();
+      // 锁定模式没有输入焦点，只要求存在高亮选区
+      if (!range || (!highlightOnly && !editor.isFocused)) {
+        clear();
         return;
       }
       try {
-        const from = editor.view.coordsAtPos(selection.from);
-        const to = editor.view.coordsAtPos(selection.to);
+        const from = editor.view.coordsAtPos(range.from);
+        const to = editor.view.coordsAtPos(range.to);
         if (
           !from ||
           !to ||
           (from.top === 0 && from.left === 0 && to.top === 0)
         )
           return;
-        const centerX = (from.left + to.right) / 2;
-        const top = Math.max(56, Math.min(from.top, to.top) - 54);
-        const left = Math.max(220, Math.min(window.innerWidth - 220, centerX));
-        setCoords({ top, left });
+        // 优先用原生选区首行的字形矩形，避免 line-height 留白把工具栏顶得太高
+        let anchorTop = Math.min(from.top, to.top);
+        let anchorBottom = Math.max(from.bottom, to.bottom);
+        let centerX = (from.left + to.right) / 2;
+        try {
+          const domSelection = window.getSelection();
+          if (domSelection && domSelection.rangeCount > 0 && !domSelection.isCollapsed) {
+            const domRange = domSelection.getRangeAt(0);
+            if (editor.view.dom.contains(domRange.startContainer)) {
+              const rects = domRange.getClientRects();
+              let first: DOMRect | null = null;
+              for (let i = 0; i < rects.length; i += 1) {
+                if (rects[i].width > 0 && rects[i].height > 0) {
+                  first = rects[i];
+                  break;
+                }
+              }
+              if (!first) {
+                const bound = domRange.getBoundingClientRect();
+                if (bound.width > 0 && bound.height > 0) first = bound;
+              }
+              if (first) {
+                anchorTop = first.top;
+                anchorBottom = first.bottom;
+                centerX = first.left + first.width / 2;
+              }
+            }
+          }
+        } catch {
+          // 原生选区不可用时退回 ProseMirror 坐标
+        }
+        // 紧贴选区上方 4px；上方空间不够时翻到选区下方
+        const above = anchorTop - 44;
+        const below = anchorBottom + 6;
+        const top = above >= 56 ? above : below;
+        // 工具栏不能越过当前编辑区的左边界（侧栏 / 分屏目录的分隔线）
+        const boundEl = (editor.view.dom.closest(".document") ||
+          editor.view.dom.closest(".paper-sheet") ||
+          editor.view.dom.parentElement) as HTMLElement | null;
+        const bounds = boundEl?.getBoundingClientRect();
+        const boundLeft = bounds?.left ?? 0;
+        const boundRight = bounds?.right ?? window.innerWidth;
+        rangeRef.current = range;
+        setCoords((prev) =>
+          prev &&
+          prev.top === top &&
+          prev.centerX === centerX &&
+          prev.boundLeft === boundLeft &&
+          prev.boundRight === boundRight
+            ? prev
+            : { top, centerX, boundLeft, boundRight },
+        );
+        if (highlightOnly) {
+          setLockedHighlight(colorAtRange(range.from, range.to));
+          setLockedUnderline(underlineAtRange(range.from, range.to));
+        }
       } catch {
-        setCoords(null);
+        clear();
       }
     };
 
     const handleBlur = () => {
-      if (!formulaOpen && !colorExpanded) {
-        setCoords(null);
-        setHoveredPresetLabel(null);
-      }
+      if (formulaOpen || colorExpanded || underlineExpanded || highlightOnly) return;
+      setCoords(null);
+      rangeRef.current = null;
+      setHoveredPresetLabel(null);
+    };
+
+    // 滚动或窗口尺寸变化时让浮层继续贴着选区
+    let raf = 0;
+    const scheduleUpdate = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        update();
+      });
     };
 
     editor.on("selectionUpdate", update);
     editor.on("blur", handleBlur);
+    window.addEventListener("scroll", scheduleUpdate, true);
+    window.addEventListener("resize", scheduleUpdate);
+    if (highlightOnly) {
+      document.addEventListener("selectionchange", update);
+      document.addEventListener("mouseup", update);
+      document.addEventListener("keyup", update);
+    }
     return () => {
+      if (raf) cancelAnimationFrame(raf);
       editor.off("selectionUpdate", update);
       editor.off("blur", handleBlur);
+      window.removeEventListener("scroll", scheduleUpdate, true);
+      window.removeEventListener("resize", scheduleUpdate);
+      document.removeEventListener("selectionchange", update);
+      document.removeEventListener("mouseup", update);
+      document.removeEventListener("keyup", update);
     };
-  }, [editor, editable, formulaOpen, colorExpanded]);
+  }, [
+    editor,
+    editable,
+    formulaOpen,
+    colorExpanded,
+    highlightOnly,
+    resolveRange,
+    colorAtRange,
+    underlineAtRange,
+  ]);
+
+  // 工具栏实际宽度随按钮数量变化，测量后用于贴边夹紧
+  useLayoutEffect(() => {
+    if (!coords) return;
+    const width = toolbarRef.current?.offsetWidth ?? 0;
+    if (width > 0 && width !== toolbarWidth) setToolbarWidth(width);
+  }, [coords, toolbarWidth]);
 
   if (!editable || (!coords && !formulaOpen)) return null;
 
   const anchorTop = coords?.top ?? 180;
-  const anchorLeft = coords?.left ?? window.innerWidth / 2;
-  const currentHighlight = String(
-    editor.getAttributes("highlight").color || "",
-  ).toLowerCase();
+  // 左边界优先：宽度超出编辑区时仍保证不越过左侧分隔线
+  const toolbarHalf = (toolbarWidth > 0 ? toolbarWidth : 240) / 2;
+  const edgeGap = 8;
+  const minCenter = (coords?.boundLeft ?? 0) + edgeGap + toolbarHalf;
+  const maxCenter = Math.min(
+    window.innerWidth - edgeGap - toolbarHalf,
+    (coords?.boundRight ?? window.innerWidth) - edgeGap - toolbarHalf,
+  );
+  const anchorLeft = coords
+    ? Math.min(Math.max(coords.centerX, minCenter), Math.max(minCenter, maxCenter))
+    : window.innerWidth / 2;
+  const currentHighlight = highlightOnly
+    ? lockedHighlight
+    : String(editor.getAttributes("highlight").color || "").toLowerCase();
   const currentTextColor = String(
     editor.getAttributes("textStyle").color || "",
   ).toLowerCase();
+  const ulAttrs = highlightOnly
+    ? lockedUnderline
+    : editor.getAttributes("underline");
+  const currentUlColor = String(ulAttrs.color || "").toLowerCase();
+  const currentUlStyle: UnderlineStyle =
+    ulAttrs.style === "wavy" ? "wavy" : "solid";
+  const currentUlThickness: UnderlineThickness =
+    ulAttrs.thickness === "bold" ? "bold" : "normal";
+  const ulActive = highlightOnly
+    ? lockedUnderline.active
+    : editor.isActive("underline");
+  const visibleRecentPresets = highlightOnly
+    ? recentPresets.filter((preset) => preset.kind === "highlight")
+    : recentPresets;
 
-  return (
+  // 编辑器容器带 contain: layout，会让 position: fixed 相对容器定位；
+  // 用 portal 挂到 body，浮层才真正贴着视口里的选区。
+  const overlay = (
     <>
       {coords && (
         <div
+          ref={toolbarRef}
           className="qj-bubble-toolbar"
           style={{ top: anchorTop, left: anchorLeft }}
           role="toolbar"
@@ -279,7 +681,7 @@ export function SelectionToolbar({
                   role="group"
                   aria-label="最近使用的 3 种高亮格式"
                 >
-                  {recentPresets.map((preset) => {
+                  {visibleRecentPresets.map((preset) => {
                     const isActive =
                       preset.kind === "highlight"
                         ? currentHighlight === preset.value.toLowerCase()
@@ -318,88 +720,210 @@ export function SelectionToolbar({
                   title="更多文字颜色与高亮"
                   aria-label="展开颜色与高亮面板"
                   aria-expanded={colorExpanded}
-                  onClick={() => setColorExpanded((v) => !v)}
+                  onClick={() => {
+                    setUnderlineExpanded(false);
+                    setColorExpanded((v) => !v);
+                  }}
                 >
                   <Baseline size={16} />
                   <ChevronDown size={11} />
                 </button>
+                {highlightOnly && (
+                  <button
+                    type="button"
+                    title="清除高亮"
+                    aria-label="清除高亮"
+                    disabled={!lockedHighlight}
+                    onClick={() => {
+                      const range = rangeRef.current;
+                      if (!range) return;
+                      applyLockedHighlight(range, null);
+                      setLockedHighlight("");
+                    }}
+                  >
+                    <Eraser size={16} />
+                  </button>
+                )}
+                {isQingji && (
+                  <>
+                    {UNDERLINE_TIERS.map((tier) => (
+                      <button
+                        key={tier.id}
+                        type="button"
+                        title={`${tier.label} · ${tier.desc}`}
+                        aria-label={`下划线：${tier.label}`}
+                        aria-pressed={
+                          ulActive && currentUlColor === tier.color.toLowerCase()
+                        }
+                        className="qj-bubble-ul-tier"
+                        onClick={() => {
+                          editor
+                            .chain()
+                            .focus()
+                            .setMark("underline", {
+                              color: tier.color,
+                              style: "solid",
+                              thickness: "normal",
+                            })
+                            .run();
+                          recordUnderlineRecent({
+                            color: tier.color,
+                            style: "solid",
+                            thickness: "normal",
+                          });
+                        }}
+                      >
+                        <span
+                          className="qj-bubble-ul-tier-a"
+                          style={{
+                            color: tier.color,
+                            textDecoration: `underline ${tier.color}`,
+                            textDecorationThickness: "2px",
+                          }}
+                        >
+                          A
+                        </span>
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      title="下划线"
+                      aria-label="下划线"
+                      aria-pressed={ulActive}
+                      className={ulActive ? "active" : ""}
+                      onClick={toggleUnderline}
+                    >
+                      <UnderlineIcon size={17} />
+                    </button>
+                    <button
+                      type="button"
+                      className={
+                        "qj-bubble-color-trigger " +
+                        (underlineExpanded ? "active" : "")
+                      }
+                      title="更多下划线设置"
+                      aria-label="展开下划线设置面板"
+                      aria-expanded={underlineExpanded}
+                      onClick={() => {
+                        setColorExpanded(false);
+                        setUnderlineExpanded((v) => !v);
+                      }}
+                    >
+                      <ChevronDown size={11} />
+                    </button>
+                  </>
+                )}
                 <span className="qj-bubble-sep" aria-hidden="true" />
               </>
             )}
 
-            <button
-              type="button"
-              title="加粗"
-              aria-label="加粗"
-              className={editor.isActive("bold") ? "active" : ""}
-              onClick={() => editor.chain().focus().toggleBold().run()}
-            >
-              <Bold size={17} />
-            </button>
-            <button
-              type="button"
-              title="斜体"
-              aria-label="斜体"
-              className={editor.isActive("italic") ? "active" : ""}
-              onClick={() => editor.chain().focus().toggleItalic().run()}
-            >
-              <Italic size={17} />
-            </button>
-            <button
-              type="button"
-              title="删除线"
-              aria-label="删除线"
-              className={editor.isActive("strike") ? "active" : ""}
-              onClick={() => editor.chain().focus().toggleStrike().run()}
-            >
-              <Strikethrough size={17} />
-            </button>
-            <button
-              type="button"
-              title="行内代码"
-              aria-label="行内代码"
-              className={editor.isActive("code") ? "active" : ""}
-              onClick={() => editor.chain().focus().toggleCode().run()}
-            >
-              <Code size={17} />
-            </button>
-            <button
-              type="button"
-              title="链接"
-              aria-label="添加链接"
-              className={editor.isActive("link") ? "active" : ""}
-              onClick={onOpenLink}
-            >
-              <Link2 size={17} />
-            </button>
-            {isQingji && (
-              <button
-                type="button"
-                title="插入公式"
-                aria-label="插入公式"
-                className="qj-bubble-formula-btn"
-                onClick={onOpenFormula}
-              >
-                √x
-              </button>
+            {!highlightOnly && (
+              <>
+                <button
+                  type="button"
+                  title="加粗"
+                  aria-label="加粗"
+                  className={editor.isActive("bold") ? "active" : ""}
+                  onClick={() => editor.chain().focus().toggleBold().run()}
+                >
+                  <Bold size={17} />
+                </button>
+                <button
+                  type="button"
+                  title="斜体"
+                  aria-label="斜体"
+                  className={editor.isActive("italic") ? "active" : ""}
+                  onClick={() => editor.chain().focus().toggleItalic().run()}
+                >
+                  <Italic size={17} />
+                </button>
+                <button
+                  type="button"
+                  title="删除线"
+                  aria-label="删除线"
+                  className={editor.isActive("strike") ? "active" : ""}
+                  onClick={() => editor.chain().focus().toggleStrike().run()}
+                >
+                  <Strikethrough size={17} />
+                </button>
+                {isQingji && !highlightOnly && (
+                  <>
+                    <button
+                      type="button"
+                      title="下划线"
+                      aria-label="下划线"
+                      aria-pressed={ulActive}
+                      className={ulActive ? "active" : ""}
+                      onClick={toggleUnderline}
+                    >
+                      <UnderlineIcon size={17} />
+                    </button>
+                    <button
+                      type="button"
+                      className={
+                        "qj-bubble-color-trigger " +
+                        (underlineExpanded ? "active" : "")
+                      }
+                      title="更多下划线设置"
+                      aria-label="展开下划线设置面板"
+                      aria-expanded={underlineExpanded}
+                      onClick={() => {
+                        setColorExpanded(false);
+                        setUnderlineExpanded((v) => !v);
+                      }}
+                    >
+                      <ChevronDown size={11} />
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  title="行内代码"
+                  aria-label="行内代码"
+                  className={editor.isActive("code") ? "active" : ""}
+                  onClick={() => editor.chain().focus().toggleCode().run()}
+                >
+                  <Code size={17} />
+                </button>
+                <button
+                  type="button"
+                  title="链接"
+                  aria-label="添加链接"
+                  className={editor.isActive("link") ? "active" : ""}
+                  onClick={onOpenLink}
+                >
+                  <Link2 size={17} />
+                </button>
+                {isQingji && (
+                  <button
+                    type="button"
+                    title="插入公式"
+                    aria-label="插入公式"
+                    className="qj-bubble-formula-btn"
+                    onClick={onOpenFormula}
+                  >
+                    √x
+                  </button>
+                )}
+                <button
+                  type="button"
+                  title="清除文字格式"
+                  aria-label="清除文字格式"
+                  onClick={() => {
+                    editor
+                      .chain()
+                      .focus()
+                      .unsetAllMarks()
+                      .unsetColor()
+                      .unsetHighlightColor()
+                      .run();
+                    setColorExpanded(false);
+                  }}
+                >
+                  <RemoveFormatting size={16} />
+                </button>
+              </>
             )}
-            <button
-              type="button"
-              title="清除文字格式"
-              aria-label="清除文字格式"
-              onClick={() => {
-                editor
-                  .chain()
-                  .focus()
-                  .unsetAllMarks()
-                  .unsetColor()
-                  .unsetHighlightColor()
-                  .run();
-                setColorExpanded(false);
-              }}
-            >
-              <RemoveFormatting size={16} />
-            </button>
           </div>
 
           {hoveredPresetLabel && !colorExpanded && (
@@ -463,7 +987,7 @@ export function SelectionToolbar({
                   <span>最近使用</span>
                 </div>
                 <div className="qj-cp-recent-row">
-                  {recentPresets.map((preset) => (
+                  {visibleRecentPresets.map((preset) => (
                     <button
                       key={`panel-${preset.kind}-${preset.value}`}
                       type="button"
@@ -485,6 +1009,7 @@ export function SelectionToolbar({
                 </div>
               </div>
 
+              {!highlightOnly && (
               <div className="qj-cp-section">
                 <div className="qj-cp-head">
                   <span>文字颜色</span>
@@ -515,6 +1040,7 @@ export function SelectionToolbar({
                   ))}
                 </div>
               </div>
+              )}
 
               <div className="qj-cp-section">
                 <div className="qj-cp-head">
@@ -528,7 +1054,13 @@ export function SelectionToolbar({
                     }
                     title="清除背景高亮"
                     onClick={() => {
-                      editor.chain().focus().unsetHighlightColor().run();
+                      if (highlightOnly) {
+                        const range = rangeRef.current;
+                        if (range) applyLockedHighlight(range, null);
+                        setLockedHighlight("");
+                      } else {
+                        editor.chain().focus().unsetHighlightColor().run();
+                      }
                       setColorExpanded(false);
                     }}
                   >
@@ -588,6 +1120,7 @@ export function SelectionToolbar({
               </div>
 
               <div className="qj-cp-custom-row">
+                {!highlightOnly && (
                 <label className="qj-cp-custom-picker" title="自定义文字颜色">
                   <span>自定义文字色</span>
                   <span className="qj-cp-plus">
@@ -608,6 +1141,7 @@ export function SelectionToolbar({
                     }
                   />
                 </label>
+                )}
                 <label className="qj-cp-custom-picker" title="自定义背景高亮色">
                   <span>自定义背景色</span>
                   <span className="qj-cp-plus">
@@ -628,6 +1162,227 @@ export function SelectionToolbar({
                     }
                   />
                 </label>
+              </div>
+            </div>
+          )}
+
+          {/* Underline Settings Dropdown Panel */}
+          {underlineExpanded && isQingji && (
+            <div
+              className="qj-color-panel"
+              role="dialog"
+              aria-label="下划线设置面板"
+              style={{ minWidth: 260 }}
+            >
+              <div className="qj-cp-section">
+                <div className="qj-cp-head">
+                  <span>推荐层级</span>
+                </div>
+                <div className="qj-cp-tier-list">
+                  {UNDERLINE_TIERS.map((tier) => {
+                    const isActive =
+                      currentUlColor === tier.color.toLowerCase() &&
+                      currentUlStyle === "solid" &&
+                      currentUlThickness === "normal";
+                    return (
+                      <button
+                        key={tier.id}
+                        type="button"
+                        className={
+                          "qj-cp-tier-pill " + (isActive ? "active" : "")
+                        }
+                        style={{
+                          backgroundColor: `${tier.color}1A`,
+                          color: tier.color,
+                        }}
+                        title={`${tier.label} · ${tier.desc}`}
+                        onClick={() =>
+                          applyUnderline({
+                            color: tier.color,
+                            style: "solid",
+                            thickness: "normal",
+                          })
+                        }
+                      >
+                        <span
+                          className="qj-cp-tier-dot"
+                          style={{ backgroundColor: tier.color }}
+                        />
+                        <span>{tier.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="qj-cp-section">
+                <div className="qj-cp-head">
+                  <span>线条样式</span>
+                </div>
+                <div
+                  style={{
+                    display: "flex",
+                    gap: 6,
+                    padding: 4,
+                    background: "var(--bg-panel, #f0f2f5)",
+                    borderRadius: 8,
+                  }}
+                >
+                  {(
+                    [
+                      { key: "solid-normal" as const, label: "细实线", preview: "— — —" },
+                      { key: "solid-bold" as const, label: "粗实线", preview: "———" },
+                      { key: "wavy-normal" as const, label: "波浪线", preview: "～～～" },
+                    ]
+                  ).map((opt) => {
+                    const [style, thickness] = opt.key.split("-") as [
+                      UnderlineStyle,
+                      UnderlineThickness,
+                    ];
+                    const isActive =
+                      currentUlStyle === style && currentUlThickness === thickness;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        title={opt.label}
+                        aria-label={opt.label}
+                        className={isActive ? "active" : ""}
+                        style={{
+                          flex: 1,
+                          padding: "6px 8px",
+                          border: "1px solid",
+                          borderColor: isActive
+                            ? "var(--ink)"
+                            : "transparent",
+                          borderRadius: 6,
+                          background: isActive ? "#fff" : "transparent",
+                          cursor: "pointer",
+                          fontSize: 13,
+                          color: "var(--ink)",
+                          fontWeight: 500,
+                        }}
+                        onClick={() =>
+                          applyUnderline({
+                            color: String(ulAttrs.color || "#161922"),
+                            style,
+                            thickness,
+                          })
+                        }
+                      >
+                        {opt.preview}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="qj-cp-section">
+                <div className="qj-cp-head">
+                  <span>颜色</span>
+                </div>
+                <div className="qj-cp-grid">
+                  <button
+                    type="button"
+                    className={
+                      "qj-cp-default-btn " +
+                      (!currentUlColor ? "active" : "")
+                    }
+                    title="清除下划线颜色"
+                    onClick={() =>
+                      applyUnderline({
+                        color: "",
+                        style: currentUlStyle,
+                        thickness: currentUlThickness,
+                      })
+                    }
+                  >
+                    默认
+                  </button>
+                  {UNDERLINE_COLOR_SWATCHES.map((s) => (
+                    <button
+                      key={s.value}
+                      type="button"
+                      className={
+                        "qj-cp-swatch is-text " +
+                        (currentUlColor === s.value.toLowerCase()
+                          ? "active"
+                          : "")
+                      }
+                      title={s.label}
+                      aria-label={s.label}
+                      style={{ color: s.value }}
+                      onClick={() =>
+                        applyUnderline({
+                          color: s.value,
+                          style: currentUlStyle,
+                          thickness: currentUlThickness,
+                        })
+                      }
+                    >
+                      <span
+                        style={{
+                          textDecoration: `underline ${s.value}`,
+                          textDecorationThickness: "2px",
+                          color: s.value,
+                          fontWeight: 500,
+                        }}
+                      >
+                        A
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="qj-cp-custom-row">
+                <label
+                  className="qj-cp-custom-picker"
+                  title="自定义下划线颜色"
+                >
+                  <span>自定义下划线色</span>
+                  <span className="qj-cp-plus">
+                    <Plus size={12} />
+                  </span>
+                  <input
+                    type="color"
+                    defaultValue={UNDERLINE_TIERS[0].color}
+                    onChange={(e) =>
+                      applyUnderline({
+                        color: e.target.value,
+                        style: currentUlStyle,
+                        thickness: currentUlThickness,
+                      })
+                    }
+                  />
+                </label>
+                {ulActive && (
+                  <button
+                    type="button"
+                    className="qj-btn-secondary"
+                    title="清除下划线"
+                    aria-label="清除下划线"
+                    style={{
+                      padding: "6px 10px",
+                      fontSize: 12,
+                      border: "1px solid var(--border)",
+                      borderRadius: 6,
+                      background: "transparent",
+                      color: "var(--muted)",
+                      cursor: "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 4,
+                    }}
+                    onClick={() => {
+                      clearUnderline();
+                      setUnderlineExpanded(false);
+                    }}
+                  >
+                    <Eraser size={12} />
+                    清除
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -689,4 +1444,7 @@ export function SelectionToolbar({
       )}
     </>
   );
+
+  if (typeof document === "undefined") return overlay;
+  return createPortal(overlay, document.body);
 }

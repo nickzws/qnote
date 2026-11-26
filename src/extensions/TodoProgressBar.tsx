@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { Node, mergeAttributes } from "@tiptap/core";
 import {
   NodeViewWrapper,
@@ -24,10 +24,23 @@ export type SectionTaskInfo = {
   tasks: { pos: number; text: string; checked: boolean }[];
 };
 
+/** 是否为嵌套在其它任务项内部的子任务（进度只统计一级任务）。 */
+function isNestedTaskItem(
+  doc: ProseMirrorNode,
+  pos: number,
+): boolean {
+  const $pos = doc.resolve(pos);
+  for (let depth = $pos.depth; depth > 0; depth -= 1) {
+    if ($pos.node(depth).type.name === "taskItem") return true;
+  }
+  return false;
+}
+
 /**
  * Compute task stats for a progress bar block at `nodePos`.
- * - "document": all taskItems in the entire document.
- * - "section": all taskItems within the nearest preceding heading section
+ * Only top-level task items are counted; nested sub-tasks are ignored.
+ * - "document": all top-level taskItems in the entire document.
+ * - "section": all top-level taskItems within the nearest preceding heading section
  *   (until the next heading of same or higher level, i.e. level <= sectionLevel).
  */
 export function countTasksForScope(
@@ -39,8 +52,8 @@ export function countTasksForScope(
   let total = 0;
 
   if (scope === "document" || nodePos === undefined) {
-    doc.descendants((node) => {
-      if (node.type.name === "taskItem") {
+    doc.descendants((node, pos) => {
+      if (node.type.name === "taskItem" && !isNestedTaskItem(doc, pos)) {
         total += 1;
         if (node.attrs.checked) done += 1;
       }
@@ -76,7 +89,12 @@ export function countTasksForScope(
   }
 
   doc.descendants((node, pos) => {
-    if (pos >= sectionStart && pos < sectionEnd && node.type.name === "taskItem") {
+    if (
+      pos >= sectionStart &&
+      pos < sectionEnd &&
+      node.type.name === "taskItem" &&
+      !isNestedTaskItem(doc, pos)
+    ) {
       total += 1;
       if (node.attrs.checked) done += 1;
     }
@@ -92,7 +110,12 @@ export function countTasksForScope(
  */
 export function computeSectionTaskStats(doc: ProseMirrorNode): SectionTaskInfo[] {
   const headings: { pos: number; level: number; title: string }[] = [];
-  const tasks: { pos: number; text: string; checked: boolean }[] = [];
+  const tasks: {
+    pos: number;
+    text: string;
+    checked: boolean;
+    nested: boolean;
+  }[] = [];
 
   doc.descendants((node, pos) => {
     if (node.type.name === "heading") {
@@ -108,6 +131,7 @@ export function computeSectionTaskStats(doc: ProseMirrorNode): SectionTaskInfo[]
         pos,
         text: node.textContent.trim(),
         checked: Boolean(node.attrs.checked),
+        nested: isNestedTaskItem(doc, pos),
       });
     }
     return true;
@@ -122,14 +146,19 @@ export function computeSectionTaskStats(doc: ProseMirrorNode): SectionTaskInfo[]
       }
     }
     const sectionTasks = tasks.filter((t) => t.pos > h.pos && t.pos < endPos);
-    const done = sectionTasks.filter((t) => t.checked).length;
+    const topLevelTasks = sectionTasks.filter((t) => !t.nested);
+    const done = topLevelTasks.filter((t) => t.checked).length;
     return {
       headingPos: h.pos,
       headingLevel: h.level,
       headingTitle: h.title,
       done,
-      total: sectionTasks.length,
-      tasks: sectionTasks,
+      total: topLevelTasks.length,
+      tasks: sectionTasks.map(({ pos, text, checked }) => ({
+        pos,
+        text,
+        checked,
+      })),
     };
   });
 }
@@ -141,7 +170,7 @@ function TodoProgressBarView({
   updateAttributes,
   selected,
 }: NodeViewProps) {
-  const title = String(node.attrs.title || "本节待办进度");
+  const title = String(node.attrs.title || "本节任务进度");
   const editable = editor.isEditable;
 
   const compute = () => {
@@ -152,23 +181,42 @@ function TodoProgressBarView({
   const [stats, setStats] = useState<TaskStats>(compute);
 
   useEffect(() => {
-    const refresh = () => setStats(compute());
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      const next = compute();
+      // 输入过程中避免无意义的整块重渲染
+      setStats((prev) =>
+        prev.done === next.done && prev.total === next.total ? prev : next,
+      );
+    };
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(refresh, 260);
+    };
     refresh();
-    editor.on("update", refresh);
+    editor.on("update", schedule);
     return () => {
-      editor.off("update", refresh);
+      clearTimeout(timer);
+      editor.off("update", schedule);
     };
   }, [editor, getPos]);
 
   const pct =
     stats.total > 0 ? Math.round((stats.done / stats.total) * 100) : 0;
   const allDone = stats.total > 0 && stats.done >= stats.total;
+  const empty = stats.total === 0;
+  // 任务较少时在进度线上按任务切分刻度，一眼看出还剩几项
+  const segmented = stats.total > 1 && stats.total <= 12;
+  const trackStyle = segmented
+    ? ({ "--qj-progress-seg": `${100 / stats.total}%` } as CSSProperties)
+    : undefined;
 
   return (
     <NodeViewWrapper
       className={
         "qj-progress-block " +
         (allDone ? "is-complete " : "") +
+        (empty ? "is-empty " : "") +
         (selected ? "is-selected" : "")
       }
       data-todo-progress-bar=""
@@ -197,15 +245,27 @@ function TodoProgressBarView({
                   全部完成 · {stats.done} / {stats.total}
                 </span>
               </>
-            ) : stats.total > 0 ? (
-              `${stats.done} / ${stats.total} · ${pct}%`
+            ) : empty ? (
+              "本节暂无任务"
             ) : (
-              "本节暂无待办"
+              <>
+                <span className="qj-progress-count">
+                  {stats.done}
+                  <span className="qj-progress-count-sep">/</span>
+                  {stats.total}
+                </span>
+                <span className="qj-progress-pct">{pct}%</span>
+              </>
             )}
           </span>
         </div>
       </div>
-      <div className="qj-progress-track" aria-hidden="true">
+      <div
+        className="qj-progress-track"
+        style={trackStyle}
+        data-segments={segmented ? "" : undefined}
+        aria-hidden="true"
+      >
         <div
           className="qj-progress-fill"
           style={{ width: `${pct}%` }}
@@ -225,9 +285,9 @@ export const TodoProgressBar = Node.create({
   addAttributes() {
     return {
       title: {
-        default: "本节待办进度",
-        parseHTML: (el) => el.getAttribute("data-title") || "本节待办进度",
-        renderHTML: (attrs) => ({ "data-title": attrs.title || "本节待办进度" }),
+        default: "本节任务进度",
+        parseHTML: (el) => el.getAttribute("data-title") || "本节任务进度",
+        renderHTML: (attrs) => ({ "data-title": attrs.title || "本节任务进度" }),
       },
       scope: {
         default: "section",
@@ -249,7 +309,7 @@ export const TodoProgressBar = Node.create({
   },
 
   renderMarkdown(node) {
-    const title = String(node.attrs?.title || "待办进度");
+    const title = String(node.attrs?.title || "任务进度");
     const scopeLabel = node.attrs?.scope === "section" ? "本节" : "本文";
     return `> [${scopeLabel}进度] ${title}\n\n`;
   },

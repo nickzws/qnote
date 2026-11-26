@@ -16,7 +16,7 @@ import { decorateMarkdownAlerts } from "./markdownAlerts";
 import { encodeAssetPath, renderImageMarkdown } from "./imageMarkdown";
 import { resolveNoteLink } from "./links";
 import { moveCurrentBlock } from "./moveBlock";
-import { markdownTableGuard } from "./markdownTableGuard";
+import { mathFormula } from "./extensions/MathFormula";
 
 const editor = () =>
   new Editor({ extensions: [StarterKit, TextStyle, Color, Markdown, Callout] });
@@ -45,28 +45,35 @@ describe("编辑器内容", () => {
     reopened.destroy();
     e.destroy();
   });
-  it("Markdown 可视化编辑拒绝粘贴表格，但允许只读预览加载", () => {
-    let rejected = false;
+  it("Markdown 行内公式可以解析并往返保留", () => {
     const e = new Editor({
-      extensions: [
-        StarterKit,
-        Markdown,
-        TableKit,
-        markdownTableGuard(() => {
-          rejected = true;
-        }),
-      ],
+      extensions: [StarterKit, Markdown, mathFormula()],
+      contentType: "markdown",
+      content: "公式 $E=mc^2$ 结束",
+    });
+    const paragraph = e.getJSON().content?.[0];
+    const names = paragraph?.content?.map((item) => item.type);
+    expect(names).toContain("mathFormula");
+    expect(e.getMarkdown()).toContain("$E=mc^2$");
+    e.destroy();
+  });
+  it("Markdown 可视化编辑可以插入表格并往返保留内容", () => {
+    const e = new Editor({
+      extensions: [StarterKit, Markdown, TableKit],
+      content: "## 表格",
+      contentType: "markdown",
     });
     const table = createTable(e.schema, 2, 2, true).toJSON();
-    const before = e.getJSON();
     e.commands.insertContent(table);
-    expect(rejected).toBe(true);
-    expect(e.getJSON()).toEqual(before);
-    e.commands.setContent(
-      { type: "doc", content: [table] },
-      { emitUpdate: false },
+    e.commands.insertContentAt(
+      { from: e.state.doc.content.size - 1, to: e.state.doc.content.size - 1 },
+      { type: "paragraph", content: [{ type: "text", text: "单元格" }] },
     );
-    expect(e.getJSON().content?.[0].type).toBe("table");
+    expect(e.getJSON().content?.some((n) => n.type === "table")).toBe(true);
+    const markdown = e.getMarkdown();
+    expect(markdown).toContain("|");
+    e.commands.setContent(markdown, { contentType: "markdown" });
+    expect(e.getJSON().content?.some((n) => n.type === "table")).toBe(true);
     e.destroy();
   });
   it("Markdown 表格的单元格内容可读取并往返", () => {
@@ -403,7 +410,7 @@ describe("编辑器内容", () => {
             },
             {
               type: "pageCard",
-              attrs: { title: "清单", filename: "清单.qingji" },
+              attrs: { title: "清单", filename: "清单.qnote" },
             },
           ],
         },
@@ -412,7 +419,7 @@ describe("编辑器内容", () => {
     expect(e.getMarkdown()).toContain(
       "[旅行计划](%E6%97%85%E8%A1%8C%E8%AE%A1%E5%88%92.md)",
     );
-    expect(e.getMarkdown()).toContain("[清单](%E6%B8%85%E5%8D%95.qingji)");
+    expect(e.getMarkdown()).toContain("[清单](%E6%B8%85%E5%8D%95.qnote)");
     e.destroy();
   });
   it("页面卡片文件名含百分号和括号时导出可解析的链接", () => {

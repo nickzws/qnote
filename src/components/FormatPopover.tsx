@@ -262,7 +262,7 @@ export function FormatPopover({
         <div className="qj-format-row-4">
           <button
             type="button"
-            aria-label="待办列表"
+            aria-label="任务列表"
             className={editor.isActive("taskList") ? "active" : ""}
             onClick={() => editor.chain().focus().toggleTaskList().run()}
           >

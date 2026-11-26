@@ -37,6 +37,8 @@ import {
   loadRecitationProgress,
   saveRecitationProgress,
 } from "./recitation";
+import { SidebarExpandButton } from "./components/SidebarExpandButton";
+import { toggleZoomOnDoubleClick } from "./windowZoom";
 
 type Props = {
   root: string;
@@ -44,6 +46,8 @@ type Props = {
   folderTitle: string;
   items: QAItem[];
   initialIndex?: number;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
   onHighlightSplitChange?: (splitOpen: boolean) => void;
   onExit: () => void;
 };
@@ -161,6 +165,8 @@ export function RecitationPane({
   folderTitle,
   items,
   initialIndex = 0,
+  sidebarCollapsed = false,
+  onToggleSidebar,
   onHighlightSplitChange,
   onExit,
 }: Props) {
@@ -380,8 +386,15 @@ export function RecitationPane({
 
   return (
     <main className="workspace-card">
-      <div className="document-bar">
+      <div
+        className="document-bar"
+        data-tauri-drag-region="deep"
+        onDoubleClick={toggleZoomOnDoubleClick}
+      >
         <div className="document-location">
+          {sidebarCollapsed && onToggleSidebar && (
+            <SidebarExpandButton onClick={onToggleSidebar} />
+          )}
           <span>{folderTitle} · 背诵模式</span>
         </div>
         <div className="actions">

@@ -7,7 +7,7 @@ describe("笔记链接", () => {
       resolveNoteLink("生活/计划", "../%E6%B8%85%E5%8D%95.md#标题")?.path,
     ).toBe("生活/清单.md");
     expect(
-      resolveNoteLink("生活", "子目录/%E7%AC%94%E8%AE%B0.qingji")?.folder,
+      resolveNoteLink("生活", "子目录/%E7%AC%94%E8%AE%B0.qnote")?.folder,
     ).toBe("生活/子目录");
   });
   it("拒绝越界、绝对路径、无效编码和非笔记", () => {

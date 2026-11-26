@@ -5,35 +5,52 @@ import {
   ChevronDown,
   ChevronRight,
   FileText,
-  PanelLeftClose,
-  PanelLeftOpen,
+  Tag,
 } from "lucide-react";
 import {
-  extractNoteTasks,
+  invalidateTaskIndex,
+  loadLibraryTasks,
+  setTaskTagsInContent,
   toggleTaskInContent,
   type LibraryTaskItem,
 } from "../libraryViews";
-import { listNotes, readNote } from "../storage";
+import { readNote } from "../storage";
+import type { SuijiTagLevel } from "../suiji";
 import type { Note } from "../types";
+import { SidebarExpandButton } from "./SidebarExpandButton";
+import { TagChip, TagPicker } from "./TagPicker";
+import { toggleZoomOnDoubleClick } from "../windowZoom";
 
 type TaskFilter = "all" | "todo" | "done";
 
 export function TasksAggregatePane({
   root,
   android,
-  sidebarCollapsed,
+  sidebarCollapsed = false,
   onToggleSidebar,
   onOpenNote,
+  tags = [],
+  tagLevels = {},
+  onCreateTag,
 }: {
   root: string;
   android: boolean;
-  sidebarCollapsed: boolean;
-  onToggleSidebar: () => void;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
   onOpenNote: (note: Note) => void;
+  tags?: string[];
+  tagLevels?: Record<string, SuijiTagLevel>;
+  onCreateTag?: (tag: string) => boolean;
 }) {
   const [tasks, setTasks] = useState<LibraryTaskItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [tagSavingId, setTagSavingId] = useState<string | null>(null);
+  const [tagPicker, setTagPicker] = useState<{
+    x: number;
+    y: number;
+    id: string;
+  } | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<
     Record<string, boolean>
   >({});
@@ -47,19 +64,9 @@ export function TasksAggregatePane({
 
     const scan = async () => {
       try {
-        const notes = await listNotes(android, root);
-        const collected = await Promise.all(
-          notes.map(async (note) => {
-            try {
-              const data = await readNote(android, root, note.path);
-              return extractNoteTasks(note, data.content);
-            } catch {
-              return [] as LibraryTaskItem[];
-            }
-          }),
-        );
+        const items = await loadLibraryTasks(android, root);
         if (!active) return;
-        setTasks(collected.flat());
+        setTasks(items);
         setLoading(false);
       } catch (e) {
         if (!active) return;
@@ -82,7 +89,7 @@ export function TasksAggregatePane({
       const latest = await readNote(false, root, item.note.path);
       const updated = toggleTaskInContent(item.note, latest.content, item.index);
       if (updated === null) {
-        throw new Error("未能在原文件中定位该待办项，请刷新后重试。");
+        throw new Error("未能在原文件中定位该任务项，请刷新后重试。");
       }
       await invoke<string>("save_note", {
         root,
@@ -90,6 +97,7 @@ export function TasksAggregatePane({
         content: updated,
         expectedRevision: latest.revision,
       });
+      invalidateTaskIndex(root);
       setTasks((prev) =>
         prev.map((t) =>
           t.id === item.id ? { ...t, checked: !t.checked } : t,
@@ -99,6 +107,41 @@ export function TasksAggregatePane({
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setTogglingId(null);
+    }
+  };
+
+  const handleToggleTag = async (item: LibraryTaskItem, tag: string) => {
+    if (android || tagSavingId) return;
+    const nextTags = item.tags.includes(tag)
+      ? item.tags.filter((t) => t !== tag)
+      : [...item.tags, tag];
+    setTagSavingId(item.id);
+    setError("");
+    try {
+      const latest = await readNote(false, root, item.note.path);
+      const updated = setTaskTagsInContent(
+        item.note,
+        latest.content,
+        item.index,
+        nextTags,
+      );
+      if (updated === null) {
+        throw new Error("未能在原文件中定位该任务项，请刷新后重试。");
+      }
+      await invoke<string>("save_note", {
+        root,
+        path: item.note.path,
+        content: updated,
+        expectedRevision: latest.revision,
+      });
+      invalidateTaskIndex(root);
+      setTasks((prev) =>
+        prev.map((t) => (t.id === item.id ? { ...t, tags: nextTags } : t)),
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTagSavingId(null);
     }
   };
 
@@ -145,20 +188,16 @@ export function TasksAggregatePane({
 
   return (
     <main className="workspace-card">
-      <div className="pen-top-nav">
+      <div
+        className="pen-top-nav"
+        data-tauri-drag-region="deep"
+        onDoubleClick={toggleZoomOnDoubleClick}
+      >
         <div className="pen-nav-left">
-          {sidebarCollapsed && (
-            <button
-              type="button"
-              className="pen-sidebar-toggle"
-              title="展开侧栏"
-              aria-label="展开侧栏"
-              onClick={onToggleSidebar}
-            >
-              <PanelLeftOpen size={16} />
-            </button>
+          {sidebarCollapsed && onToggleSidebar && (
+            <SidebarExpandButton onClick={onToggleSidebar} />
           )}
-          <span className="pen-nav-title">待办</span>
+          <span className="pen-nav-title">任务</span>
         </div>
         <span className="pen-nav-lib">{libName} · 本地文件夹</span>
       </div>
@@ -166,10 +205,10 @@ export function TasksAggregatePane({
       <div className="pen-page-body">
         <header className="pen-section-head">
           <div>
-            <h1>待办</h1>
-            <p className="dir-meta">来自笔记中的待办事项</p>
+            <h1>任务</h1>
+            <p className="dir-meta">来自笔记中的任务事项</p>
           </div>
-          <div className="pen-seg-tabs" role="tablist" aria-label="待办筛选">
+          <div className="pen-seg-tabs" role="tablist" aria-label="任务筛选">
             <button
               type="button"
               className={filter === "all" ? "active" : ""}
@@ -202,7 +241,7 @@ export function TasksAggregatePane({
             }
           >
             <div className="qj-tasks-progress-head">
-              <span className="qj-tasks-progress-title">全部待办进度</span>
+              <span className="qj-tasks-progress-title">全部任务进度</span>
               <span className="qj-tasks-progress-num">
                 {stats.pct === 100
                   ? `✓ 全部完成 · ${stats.done} / ${stats.total}`
@@ -221,12 +260,12 @@ export function TasksAggregatePane({
         {error && <p className="error">{error}</p>}
 
         {loading && tasks.length === 0 ? (
-          <p className="hint">正在汇聚笔记中的待办事项…</p>
+          <p className="hint">正在汇聚笔记中的任务事项…</p>
         ) : groups.length === 0 ? (
           <p className="hint">
             {tasks.length === 0
-              ? "暂无待办事项。在笔记中输入 / 插入「待办列表」或使用 - [ ] 即可自动汇聚。"
-              : "当前筛选下没有待办事项。"}
+              ? "暂无任务事项。在笔记中输入 / 插入「任务列表」或使用 - [ ] 即可自动汇聚。"
+              : "当前筛选下没有任务事项。"}
           </p>
         ) : (
           <div className="pen-task-groups">
@@ -314,6 +353,40 @@ export function TasksAggregatePane({
                             来自《{item.note.name}》
                           </small>
                         </button>
+                        {item.tags.length > 0 && (
+                          <span className="qj-task-tags">
+                            {item.tags.map((tag) => (
+                              <TagChip
+                                key={tag}
+                                tag={tag}
+                                levels={tagLevels}
+                                pool={tags}
+                              />
+                            ))}
+                          </span>
+                        )}
+                        {!android && (
+                          <button
+                            type="button"
+                            className={
+                              "qj-task-tag-add" +
+                              (tagSavingId === item.id ? " is-saving" : "")
+                            }
+                            title="给任务加标签"
+                            aria-label="给任务加标签"
+                            onClick={(event) => {
+                              const rect =
+                                event.currentTarget.getBoundingClientRect();
+                              setTagPicker({
+                                x: rect.left,
+                                y: rect.bottom + 6,
+                                id: item.id,
+                              });
+                            }}
+                          >
+                            <Tag size={12} />
+                          </button>
+                        )}
                       </div>
                     ))}
                 </section>
@@ -322,6 +395,28 @@ export function TasksAggregatePane({
           </div>
         )}
       </div>
+      {tagPicker &&
+        (() => {
+          const item = tasks.find((t) => t.id === tagPicker.id);
+          if (!item) return null;
+          return (
+            <TagPicker
+              x={tagPicker.x}
+              y={tagPicker.y}
+              tags={tags}
+              selected={item.tags}
+              levels={tagLevels}
+              title="任务标签"
+              onToggle={(tag) => void handleToggleTag(item, tag)}
+              onCreate={(tag) => {
+                if (!onCreateTag?.(tag)) return false;
+                void handleToggleTag(item, tag);
+                return true;
+              }}
+              onClose={() => setTagPicker(null)}
+            />
+          );
+        })()}
     </main>
   );
 }

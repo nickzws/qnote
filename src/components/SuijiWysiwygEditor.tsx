@@ -127,7 +127,7 @@ export const SuijiWysiwygEditor = forwardRef<SuijiWysiwygHandle, Props>(
   function SuijiWysiwygEditor(
     {
       value,
-      placeholder = "记下此刻的想法… 支持 # 标题、> 或 》 引用、- [ ] 待办、**加粗**（所见即所得）",
+      placeholder = "记下此刻的想法… 支持 # 标题、> 或 》 引用、- [ ] 任务、**加粗**（所见即所得）",
       disabled = false,
       autoFocus = false,
       minHeight = 68,

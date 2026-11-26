@@ -8,12 +8,11 @@ import {
   ChevronUp,
   ChevronsDownUp,
   ChevronsUpDown,
+  Columns2,
   CornerDownLeft,
   FileDown,
   FolderOpen,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRightOpen,
+  Star,
 } from "lucide-react";
 import {
   buildDirectoryMarkdown,
@@ -25,7 +24,10 @@ import {
 } from "./folderDirectory";
 import { loadRecitationProgress } from "./recitation";
 import { listDirectory, readNote } from "./storage";
+import type { FavoriteEntry } from "./tags";
 import type { Note } from "./types";
+import { SidebarExpandButton } from "./components/SidebarExpandButton";
+import { toggleZoomOnDoubleClick } from "./windowZoom";
 
 type Props = {
   root: string;
@@ -33,13 +35,15 @@ type Props = {
   folders: string[];
   notes: Note[];
   android: boolean;
-  sidebarCollapsed: boolean;
-  onToggleSidebar: () => void;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
   onOpenFolder: (folderPath: string) => void;
   onOpenNote: (note: Note, targetHeading?: string) => void;
   onOpenInRightPane?: (note: Note) => void;
   onExportDirectory: (markdown: string) => Promise<string>;
   onStartRecitation: (items: QAItem[], startIndex?: number) => void;
+  favorites?: FavoriteEntry[];
+  onToggleFavorite?: (note: Note) => void;
 };
 
 function renderInlineHeadingMarkdown(text: string): React.ReactNode {
@@ -56,7 +60,11 @@ function renderInlineHeadingMarkdown(text: string): React.ReactNode {
     if (match[2] !== undefined) {
       parts.push(<strong key={key++}>{match[2]}</strong>);
     } else if (match[3] !== undefined) {
-      parts.push(<code key={key++} className="dir-inline-code">{match[3]}</code>);
+      parts.push(
+        <code key={key++} className="dir-inline-code">
+          {match[3]}
+        </code>,
+      );
     } else if (match[4] !== undefined) {
       parts.push(<em key={key++}>{match[4]}</em>);
     } else if (match[5] !== undefined) {
@@ -74,13 +82,15 @@ export function FolderDirectoryPane({
   root,
   folder,
   android,
-  sidebarCollapsed,
+  sidebarCollapsed = false,
   onToggleSidebar,
   onOpenFolder,
   onOpenNote,
   onOpenInRightPane,
   onExportDirectory,
   onStartRecitation,
+  favorites = [],
+  onToggleFavorite,
 }: Props) {
   // Strictly load ONLY 1st-level folders and 1st-level notes of the current `folder` (#14/#15)
   const [levelFolders, setLevelFolders] = useState<string[]>([]);
@@ -95,6 +105,11 @@ export function FolderDirectoryPane({
   const rootName = useMemo(
     () => root.split("/").filter(Boolean).pop() || "我的笔记",
     [root],
+  );
+
+  const favoritePathSet = useMemo(
+    () => new Set(favorites.map((item) => item.path)),
+    [favorites],
   );
 
   const folderTitle = useMemo(() => {
@@ -250,18 +265,14 @@ export function FolderDirectoryPane({
 
   return (
     <main className="workspace-card">
-      <div className="pen-top-nav">
+      <div
+        className="pen-top-nav"
+        data-tauri-drag-region="deep"
+        onDoubleClick={toggleZoomOnDoubleClick}
+      >
         <div className="pen-nav-left">
-          {sidebarCollapsed && (
-            <button
-              type="button"
-              className="pen-sidebar-toggle"
-              title="展开侧栏"
-              aria-label="展开侧栏"
-              onClick={onToggleSidebar}
-            >
-              <PanelLeftOpen size={16} />
-            </button>
+          {sidebarCollapsed && onToggleSidebar && (
+            <SidebarExpandButton onClick={onToggleSidebar} />
           )}
           {parentFolder !== null && (
             <button
@@ -357,7 +368,9 @@ export function FolderDirectoryPane({
           <h1>{folderTitle}</h1>
           <p className="dir-meta">
             仅展示当前层
-            {sortedFolders.length > 0 ? ` · ${sortedFolders.length} 个子文件夹` : ""}
+            {sortedFolders.length > 0
+              ? ` · ${sortedFolders.length} 个子文件夹`
+              : ""}
             {` · ${visibleEntries.length} 篇笔记`}
             {mdCount > 0 ? `（含 ${mdCount} 篇 .md）` : ""}
             {allQAItems.length > 0
@@ -368,7 +381,9 @@ export function FolderDirectoryPane({
 
         {loadError && <p className="error">{loadError}</p>}
 
-        {loading && visibleEntries.length === 0 && sortedFolders.length === 0 ? (
+        {loading &&
+        visibleEntries.length === 0 &&
+        sortedFolders.length === 0 ? (
           <p className="hint">正在读取当前文件夹目录…</p>
         ) : visibleEntries.length === 0 && sortedFolders.length === 0 ? (
           <p className="hint">
@@ -432,6 +447,37 @@ export function FolderDirectoryPane({
                           已掌握 {entryMastered}
                         </span>
                       )}
+                      {onToggleFavorite && (
+                        <button
+                          type="button"
+                          className={
+                            "dir-card-toggle dir-fav-toggle" +
+                            (favoritePathSet.has(entry.note.path)
+                              ? " active"
+                              : "")
+                          }
+                          title={
+                            favoritePathSet.has(entry.note.path)
+                              ? "取消收藏"
+                              : "收藏"
+                          }
+                          aria-label={
+                            favoritePathSet.has(entry.note.path)
+                              ? "取消收藏"
+                              : "收藏"
+                          }
+                          onClick={() => onToggleFavorite(entry.note)}
+                        >
+                          <Star
+                            size={14}
+                            fill={
+                              favoritePathSet.has(entry.note.path)
+                                ? "currentColor"
+                                : "none"
+                            }
+                          />
+                        </button>
+                      )}
                       {onOpenInRightPane && (
                         <button
                           type="button"
@@ -440,7 +486,7 @@ export function FolderDirectoryPane({
                           aria-label={`在右侧边栏打开 ${entry.note.name}`}
                           onClick={() => onOpenInRightPane(entry.note)}
                         >
-                          <PanelRightOpen size={14} />
+                          <Columns2 size={14} />
                         </button>
                       )}
                       <button
@@ -477,7 +523,10 @@ export function FolderDirectoryPane({
                             className={`dir-heading-item level-${h.level}`}
                             onClick={() => onOpenNote(entry.note, h.text)}
                           >
-                            <span className={`dir-heading-bullet level-${h.level}`} aria-hidden="true" />
+                            <span
+                              className={`dir-heading-bullet level-${h.level}`}
+                              aria-hidden="true"
+                            />
                             <span>{renderInlineHeadingMarkdown(h.text)}</span>
                           </button>
                         ))

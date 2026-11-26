@@ -124,7 +124,7 @@ function createSeedStore(): MockStore {
       "对话",
     ],
     files: {
-      "生活/给生活留一点空白.qingji": lifeNote,
+      "生活/给生活留一点空白.qnote": lifeNote,
       "生活/周末散步路线.md":
         "# 周末散步路线\n\n把喜欢的街道和小店慢慢走一遍。\n\n- [ ] 梧桐街咖啡馆\n- [x] 河边旧书店\n",
       "工作/项目计划.md":
@@ -133,7 +133,7 @@ function createSeedStore(): MockStore {
         "# 2026-11-25\n\n## 16:20\n手机端直接在浏览器 `?android=1` 里热调试，改一行 0.2 秒就能看到效果，太爽了。\n- [ ] 把手机端每个页面都点一遍排查 Bug\n#产品想法\n\n## 11:15\n> 克制不是少做功能，而是让每次打开都没有多余的压迫感。\n#阅读\n",
       "随记/2026/2026-11/2026-11-24.md":
         "# 2026-11-24\n\n## 20:10\n随记和对话独立成专属文件夹后，整个目录树清爽了很多。\n#日常\n",
-      "对话/计算机网络面试题.qingji": qaNote,
+      "对话/计算机网络面试题.qnote": qaNote,
     },
   };
 }
@@ -171,8 +171,8 @@ function toNote(path: string): Note {
   const parts = path.split("/");
   const fileName = parts.pop() || path;
   const folder = parts.join("/");
-  const format = fileName.endsWith(".qingji") ? "qingji" : "md";
-  const name = fileName.replace(/\.(md|qingji)$/, "");
+  const format = fileName.endsWith(".qnote") ? "qingji" : "md";
+  const name = fileName.replace(/\.(md|qnote)$/, "");
   return { path, name, folder, format };
 }
 

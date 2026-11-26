@@ -122,7 +122,7 @@ it("创建新笔记期间出现新输入时不会切走当前笔记", async () =
     });
     await act(async () => {
       mocked.status.current!("等待保存");
-      finish("新笔记.qingji");
+      finish("新笔记.qnote");
     });
     expect(host.textContent).toContain("当前笔记编辑器 note");
     expect(host.textContent).toContain("文件已创建。当前笔记出现未保存的修改");

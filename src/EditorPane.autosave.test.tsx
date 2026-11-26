@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import React, { act } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Editor } from "@tiptap/core";
@@ -60,7 +60,7 @@ async function mountPane(
       <EditorPane
         root="/test"
         note={{
-          path: markdown === undefined ? "note.qingji" : "note.md",
+          path: markdown === undefined ? "note.qnote" : "note.md",
           name: "note",
           folder: "",
           format: markdown === undefined ? "qingji" : "md",
@@ -218,7 +218,9 @@ describe("编辑器自动保存", () => {
     await act(async () => {
       await new Promise((resolve) => requestAnimationFrame(resolve));
     });
-    expect(host!.querySelector<HTMLElement>(".document")!.scrollTop).toBe(350);
+    expect(
+      host!.querySelector<HTMLElement>(".paper-workspace")!.scrollTop,
+    ).toBe(350);
   });
   it("页面返回按钮触发返回操作", async () => {
     const onBack = vi.fn();
@@ -485,7 +487,7 @@ describe("编辑器自动保存", () => {
     });
     expect(onStatus.mock.calls.at(-1)?.[0]).toBe("正在保存");
     await act(async () => {
-      finish("测试页面.qingji");
+      finish("测试页面.qnote");
     });
     expect(capturedEditor!.isEditable).toBe(true);
     expect(
@@ -527,14 +529,14 @@ describe("编辑器自动保存", () => {
       "textStyle",
     );
   });
-  it("含表格的 Markdown 默认预览且不自动改写原文", async () => {
+  it("含表格的 Markdown 可直接编辑且未修改时不改写原文", async () => {
     const source = "| 名称 | 数量 |\n| --- | --- |\n| 苹果 | 2 |\n";
     await mountPane(vi.fn(), () => {}, source);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
     });
-    expect(host?.textContent).toContain("Markdown 表格暂以只读方式预览");
-    expect(capturedEditor!.isEditable).toBe(false);
+    expect(capturedEditor!.isEditable).toBe(true);
+    expect(host?.textContent).not.toContain("请切换源码编辑");
     expect(calls.invoke).not.toHaveBeenCalled();
     await act(async () => {
       Array.from(host!.querySelectorAll("button"))
@@ -543,6 +545,59 @@ describe("编辑器自动保存", () => {
     });
     expect(host!.querySelector("textarea")?.value).toBe(source);
     expect(calls.invoke).not.toHaveBeenCalled();
+  });
+  it("表格右键菜单提供编辑与自适应等功能", async () => {
+    await mountPane(vi.fn());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    await act(async () => {
+      capturedEditor!.commands.setTextSelection(1);
+      capturedEditor!.commands.insertTable({
+        rows: 2,
+        cols: 2,
+        withHeaderRow: true,
+      });
+    });
+    expect(capturedEditor!.isEditable).toBe(true);
+    let cellPos = 0;
+    capturedEditor!.state.doc.descendants((node, pos) => {
+      if (!cellPos && node.type.name === "tableCell") cellPos = pos + 2;
+      return true;
+    });
+    capturedEditor!.view.posAtCoords = () => ({ pos: cellPos, inside: -1 });
+    const table = host!.querySelector("table")!;
+    await act(async () => {
+      table.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 120,
+          clientY: 90,
+        }),
+      );
+    });
+    const menu = host!.querySelector(".qj-table-menu");
+    expect(menu).not.toBeNull();
+    expect(menu!.textContent).toContain("编辑表格");
+    expect(menu!.textContent).toContain("宽度自适应");
+    expect(menu!.textContent).toContain("清除单元格内容");
+    await act(async () => {
+      Array.from(
+        host!.querySelectorAll<HTMLButtonElement>(".qj-table-menu-item"),
+      )
+        .find((item) => item.textContent?.includes("宽度自适应"))!
+        .click();
+    });
+    await act(async () => {
+      Array.from(
+        host!.querySelectorAll<HTMLButtonElement>(".qj-table-menu-item"),
+      )
+        .find((item) => item.textContent?.includes("标准"))!
+        .click();
+    });
+    expect(JSON.stringify(capturedEditor!.getJSON())).toContain("colwidth");
+    expect(host!.querySelector(".qj-table-menu")).toBeNull();
   });
   it("导出进行中保持操作锁，完成后恢复编辑", async () => {
     let finish!: (path: string) => void;
@@ -699,6 +754,81 @@ describe("编辑器自动保存", () => {
     expect(reverted.content).toContain("甲乙");
     expect(reverted.content).not.toContain("丙");
   });
+  it("划线对照边栏可切换颜色与取消划线", async () => {
+    calls.invoke.mockResolvedValue("revision-next");
+    await mountPane(vi.fn());
+    await act(async () => {
+      capturedEditor!.commands.setTextSelection(1);
+      capturedEditor!.commands.insertContent("需要关注的划线文字");
+    });
+    await act(async () => {
+      capturedEditor!.commands.setTextSelection({ from: 1, to: 10 });
+      capturedEditor!.commands.toggleUnderline();
+    });
+    // 摘录汇总是防抖后的后台任务，等它刷新
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+    });
+    await act(async () => {
+      host!
+        .querySelector<HTMLButtonElement>('[aria-label="更多操作"]')!
+        .click();
+    });
+    await act(async () => {
+      Array.from(host!.querySelectorAll("button"))
+        .find((item) => item.textContent === "划线对照")!
+        .click();
+    });
+    expect(host!.querySelector(".qj-underline-margin")).not.toBeNull();
+    // 点开摘录项，出现颜色选择
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>(".qj-underline-margin-card")!.click();
+    });
+    const swatches =
+      host!.querySelectorAll<HTMLButtonElement>(".qj-ul-line-swatch");
+    expect(swatches).toHaveLength(3);
+    await act(async () => {
+      swatches[1].click();
+    });
+    expect(JSON.stringify(capturedEditor!.getJSON())).toContain("#161922");
+    // 再次点开摘录项，取消划线
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>(".qj-underline-margin-card")!.click();
+    });
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>(".qj-ul-remove")!.click();
+    });
+    expect(JSON.stringify(capturedEditor!.getJSON())).not.toContain("underline");
+  });
+  it("仅看划线时隐藏正文并展示划线汇总", async () => {
+    calls.invoke.mockResolvedValue("revision-next");
+    await mountPane(vi.fn());
+    await act(async () => {
+      capturedEditor!.commands.setTextSelection(1);
+      capturedEditor!.commands.insertContent("需要关注的划线文字");
+    });
+    await act(async () => {
+      capturedEditor!.commands.setTextSelection({ from: 1, to: 10 });
+      capturedEditor!.commands.toggleUnderline();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+    });
+    await act(async () => {
+      host!
+        .querySelector<HTMLButtonElement>('[aria-label="更多操作"]')!
+        .click();
+    });
+    await act(async () => {
+      Array.from(host!.querySelectorAll("button"))
+        .find((item) => item.textContent?.startsWith("仅看划线"))!
+        .click();
+    });
+    expect(
+      host!.querySelector(".editor-host")!.classList.contains("is-hidden"),
+    ).toBe(true);
+    expect(host!.querySelector(".qj-underline-summary")).not.toBeNull();
+  });
   it("冲突后立刻保存副本时包含尚未序列化的新输入", async () => {
     const copied = vi.fn();
     calls.invoke.mockImplementation(
@@ -706,7 +836,7 @@ describe("编辑器自动保存", () => {
         if (command === "save_note") return Promise.reject("外部修改");
         if (command === "save_copy")
           return Promise.resolve({
-            path: "note - 副本.qingji",
+            path: "note - 副本.qnote",
             content: args.content,
             revision: "copy-revision",
           });

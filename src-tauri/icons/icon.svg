@@ -1,1 +1,46 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect x="24" y="24" width="464" height="464" rx="110" fill="#e8eee4"/><rect x="137" y="112" width="238" height="288" rx="26" fill="#f9f8f3" stroke="#819a83" stroke-width="9"/><path d="M184 195h144M184 246h144M184 297h98" stroke="#27447a" stroke-width="13" stroke-linecap="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5B87FF"/>
+      <stop offset="0.55" stop-color="#3B6CF5"/>
+      <stop offset="1" stop-color="#2647C8"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#F3F6FF"/>
+    </linearGradient>
+    <linearGradient id="marker" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFE9A0"/>
+      <stop offset="1" stop-color="#FFD34E"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 圆角底板 -->
+  <rect x="92" y="92" width="840" height="840" rx="196" fill="url(#bg)"/>
+  <rect x="92" y="92" width="840" height="840" rx="196" fill="url(#glow)"/>
+  <rect x="96.5" y="96.5" width="831" height="831" rx="191.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.20" stroke-width="9"/>
+
+  <!-- 纸张投影 -->
+  <rect x="286" y="256" width="452" height="552" rx="58" fill="#17265C" opacity="0.18"/>
+  <rect x="286" y="248" width="452" height="552" rx="58" fill="#17265C" opacity="0.14"/>
+
+  <!-- 纸张 -->
+  <rect x="286" y="236" width="452" height="552" rx="58" fill="url(#paper)"/>
+
+  <!-- 正文线条 -->
+  <rect x="356" y="342" width="312" height="26" rx="13" fill="#D9E1F2"/>
+  <rect x="356" y="486" width="312" height="26" rx="13" fill="#D9E1F2"/>
+  <rect x="356" y="558" width="200" height="26" rx="13" fill="#D9E1F2"/>
+
+  <!-- 荧光笔高亮 -->
+  <rect x="338" y="406" width="348" height="48" rx="9" fill="url(#marker)"/>
+  <rect x="356" y="417" width="312" height="26" rx="13" fill="#2C4FD6"/>
+
+  <!-- 闪念星光 -->
+  <path d="M808 226c7 36 25 54 61 61-36 7-54 25-61 61-7-36-25-54-61-61 36-7 54-25 61-61Z" fill="#FFFFFF"/>
+  <path d="M869 330c3.5 18 12 26.5 30 30-18 3.5-26.5 12-30 30-3.5-18-12-26.5-30-30 18-3.5 26.5-12 30-30Z" fill="#FFE9A0"/>
+</svg>

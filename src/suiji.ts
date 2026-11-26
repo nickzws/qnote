@@ -40,24 +40,9 @@ export const SUIJI_TAG_LEVELS: ReadonlyArray<{
   desc: string;
   color: SuijiTagColorId;
 }> = [
-  { id: "frequent", label: "常用", desc: "高频核心标签", color: "blue" },
-  { id: "normal", label: "一般", desc: "常规分类标签", color: "amber" },
-  { id: "rare", label: "不常用", desc: "低频归档标签", color: "slate" },
-];
-
-export const SUIJI_TAG_PALETTE: ReadonlyArray<{
-  id: SuijiTagColorId;
-  label: string;
-  swatch: string;
-}> = [
-  { id: "blue", label: "清透蓝", swatch: "#3B82F6" },
-  { id: "mint", label: "薄荷绿", swatch: "#10B981" },
-  { id: "iris", label: "薰衣草", swatch: "#7C3AED" },
-  { id: "rose", label: "蜜桃粉", swatch: "#EC4899" },
-  { id: "amber", label: "柔暖橙", swatch: "#F59E0B" },
-  { id: "cyan", label: "冰湖青", swatch: "#06B6D4" },
-  { id: "coral", label: "珊瑚红", swatch: "#EF4444" },
-  { id: "slate", label: "极简灰", swatch: "#94A3B8" },
+  { id: "normal", label: "蓝", desc: "主题强调色", color: "blue" },
+  { id: "frequent", label: "绿", desc: "柔和辅助色", color: "mint" },
+  { id: "rare", label: "灰", desc: "中性弱化色", color: "slate" },
 ];
 
 const VALID_TAG_LEVELS = new Set<string>([
@@ -77,8 +62,8 @@ const VALID_TAG_LEVELS = new Set<string>([
 const LOCAL_SUIJI_TAG_LEVELS_PREFIX = "qingji.suiji.tagLevels.v1:";
 
 export function resolveSuijiTagColor(level: SuijiTagLevel | undefined): SuijiTagColorId {
-  if (!level || level === "normal") return "amber";
-  if (level === "frequent") return "blue";
+  if (!level || level === "normal") return "blue";
+  if (level === "frequent") return "mint";
   if (level === "rare") return "slate";
   return level;
 }

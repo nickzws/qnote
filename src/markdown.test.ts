@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   containsTable,
+  normalizeMarkdownTables,
+  preservedMarkdown,
   preservedTrailingNewlines,
   restoreTrailingNewlines,
 } from "./markdown";
@@ -30,5 +32,14 @@ describe("Markdown 安全切换", () => {
     ).toBeNull();
     expect(preservedTrailingNewlines("未知语法", "")).toBeNull();
     expect(preservedTrailingNewlines("正文\r\n", "正文\n")).toBeNull();
+  });
+  it("忽略表格对齐空白的差异，仍保留尾部换行", () => {
+    const source = "| 名称 | 数量 |\n| --- | --- |\n| 苹果 | 2 |\n";
+    const rendered = "| 名称  | 数量  |\n| --- | --- |\n| 苹果  | 2    |\n";
+    expect(preservedMarkdown(source, rendered)).toBe("\n");
+    expect(preservedMarkdown(source, rendered.replace("苹果", "香蕉"))).toBeNull();
+  });
+  it("普通段落中的竖线不会被当成表格", () => {
+    expect(normalizeMarkdownTables("a | b\n下一行")).toBe("a | b\n下一行");
   });
 });

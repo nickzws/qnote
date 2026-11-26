@@ -17,7 +17,7 @@ vi.mock("../storage", () => ({
         folders: [],
         notes: [
           {
-            path: "生活/给生活留一点空白.qingji",
+            path: "生活/给生活留一点空白.qnote",
             name: "给生活留一点空白",
             folder: "生活",
             format: "qingji" as const,
@@ -73,11 +73,11 @@ describe("安卓独立端 (AndroidApp)", () => {
         });
       });
 
-      // 4-tab nav: 文件 · 随记 · 待办 · 日历
+      // 4-tab nav: 文件 · 闪念 · 任务 · 日历
       const tabs = Array.from(host.querySelectorAll('[role="tab"]')).map((el) =>
         el.textContent?.trim(),
       );
-      expect(tabs).toEqual(["文件", "随记", "待办", "日历"]);
+      expect(tabs).toEqual(["文件", "闪念", "任务", "日历"]);
       expect(host.textContent).not.toContain("返回上一级");
 
       // Expand 生活 folder inline
@@ -98,7 +98,7 @@ describe("安卓独立端 (AndroidApp)", () => {
         host.querySelector<HTMLButtonElement>(".and-fab")!.click();
       });
       expect(host.textContent).toContain("新建普通笔记");
-      expect(host.textContent).toContain("记一条随记");
+      expect(host.textContent).toContain("记一条闪念");
       expect(host.textContent).toContain("新建对话笔记");
       expect(host.textContent).toContain("新建文件夹");
 
@@ -124,7 +124,7 @@ describe("安卓独立端 (AndroidApp)", () => {
 
       expect(writeAndroidNote).toHaveBeenCalledWith(
         "content://tree",
-        "对话/计算机网络问答.qingji",
+        "对话/计算机网络问答.qnote",
         expect.stringContaining("qaBlock"),
       );
     } finally {

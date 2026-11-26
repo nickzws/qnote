@@ -5,7 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use tauri::State;
+use tauri::{Emitter, State};
 
 #[derive(Default)]
 struct FileLock(Arc<Mutex<()>>);
@@ -97,6 +97,15 @@ fn file_revision(path: &Path) -> Result<String, String> {
     }
     Ok(format!("{:x}", hash.finalize()))
 }
+/// 笔记文件后缀：md 为普通 Markdown，qnote 为轻记结构化笔记。
+/// 内部格式标识仍使用 "qingji"，避免影响前端与文档内容格式。
+fn note_format(ext: &str) -> Option<&'static str> {
+    match ext {
+        "md" => Some("md"),
+        "qnote" => Some("qingji"),
+        _ => None,
+    }
+}
 fn collect_notes(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Result<(), String> {
     for entry in fs::read_dir(dir).map_err(|e| format!("读取目录失败：{e}"))? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -109,9 +118,9 @@ fn collect_notes(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Result<(), S
             }
         } else if typ.is_file() {
             let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-            if ext != "md" && ext != "qingji" {
+            let Some(format) = note_format(ext) else {
                 continue;
-            }
+            };
             let rel = path.strip_prefix(root).map_err(|e| e.to_string())?;
             notes.push(Note {
                 path: rel.to_string_lossy().into_owned(),
@@ -125,7 +134,7 @@ fn collect_notes(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Result<(), S
                     .unwrap_or(Path::new(""))
                     .to_string_lossy()
                     .into_owned(),
-                format: ext.into(),
+                format: format.into(),
                 modified_ms: file_modified_ms(&path),
             });
         }
@@ -172,7 +181,7 @@ fn list_directory_blocking(root: String, folder: String) -> Result<DirectoryList
         }
         if kind.is_file() {
             let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-            if ext == "md" || ext == "qingji" {
+            if let Some(format) = note_format(ext) {
                 result.notes.push(Note {
                     path: relative,
                     name: path
@@ -181,7 +190,7 @@ fn list_directory_blocking(root: String, folder: String) -> Result<DirectoryList
                         .to_string_lossy()
                         .into_owned(),
                     folder: folder.clone(),
-                    format: ext.into(),
+                    format: format.into(),
                     modified_ms: file_modified_ms(&path),
                 });
             }
@@ -355,7 +364,7 @@ fn create_note_file(
     }
     let ext = match format.as_str() {
         "markdown" => "md",
-        "qingji" => "qingji",
+        "qingji" => "qnote",
         _ => return Err("不支持的文件格式".into()),
     };
     let filename = format!("{name}.{ext}");
@@ -415,7 +424,7 @@ fn save_copy_file(root: &str, path: &str, content: &str) -> Result<CopyData, Str
     let ext = relative
         .extension()
         .and_then(|v| v.to_str())
-        .filter(|v| *v == "md" || *v == "qingji")
+        .filter(|v| *v == "md" || *v == "qnote")
         .ok_or("不支持的笔记格式")?;
     let stem = relative
         .file_stem()
@@ -457,6 +466,105 @@ fn save_copy_file(root: &str, path: &str, content: &str) -> Result<CopyData, Str
     }
     Err("同名副本过多，无法保存".into())
 }
+#[derive(serde::Deserialize)]
+struct BackupEntry {
+    path: String,
+    content: String,
+}
+
+fn backup_root(root: &Path) -> PathBuf {
+    root.join(".qingji-backups")
+}
+
+/// 把要修改的文件原内容写入库内隐藏目录 .qingji-backups/<id>/，返回备份 id。
+#[tauri::command]
+async fn backup_notes(root: String, entries: Vec<BackupEntry>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = root_path(&root)?;
+        if entries.is_empty() {
+            return Err("没有需要备份的文件".into());
+        }
+        let base = backup_root(&root);
+        fs::create_dir_all(&base).map_err(|e| format!("创建备份目录失败：{e}"))?;
+        let mut id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_millis()
+            .to_string();
+        while base.join(&id).exists() {
+            id.push('_');
+        }
+        let target = base.join(&id);
+        for entry in entries {
+            let relative = relative_path(&entry.path)?;
+            let file = target.join(relative);
+            if let Some(parent) = file.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("创建备份目录失败：{e}"))?;
+            }
+            fs::write(&file, entry.content.as_bytes())
+                .map_err(|e| format!("写入备份失败：{e}"))?;
+        }
+        Ok(id)
+    })
+    .await
+    .map_err(|e| format!("备份失败：{e}"))?
+}
+
+/// 用指定备份覆盖回库内文件，返回恢复的文件数。
+#[tauri::command]
+async fn restore_backup(root: String, backup: String) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = root_path(&root)?;
+        let id = Path::new(&backup);
+        let mut parts = id.components();
+        match (parts.next(), parts.next()) {
+            (Some(Component::Normal(_)), None) => {}
+            _ => return Err("备份标识无效".into()),
+        }
+        let base = fs::canonicalize(backup_root(&root))
+            .map_err(|e| format!("找不到备份目录：{e}"))?;
+        let source =
+            fs::canonicalize(base.join(id)).map_err(|e| format!("找不到备份：{e}"))?;
+        if !source.starts_with(&base) || !source.is_dir() {
+            return Err("备份不在笔记库中".into());
+        }
+        let mut count = 0usize;
+        copy_backup_files(&base, &source, &root, &mut count)?;
+        Ok(count)
+    })
+    .await
+    .map_err(|e| format!("回滚失败：{e}"))?
+}
+
+fn copy_backup_files(
+    base: &Path,
+    dir: &Path,
+    root: &Path,
+    count: &mut usize,
+) -> Result<(), String> {
+    for entry in fs::read_dir(dir).map_err(|e| format!("读取备份失败：{e}"))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_dir() {
+            copy_backup_files(base, &path, root, count)?;
+        } else if kind.is_file() {
+            let relative = path.strip_prefix(base).map_err(|e| e.to_string())?;
+            let destination = root.join(relative);
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+            }
+            let permissions = fs::metadata(&destination).map(|m| m.permissions()).ok();
+            fs::copy(&path, &destination).map_err(|e| format!("回滚文件失败：{e}"))?;
+            if let Some(permissions) = permissions {
+                let _ = fs::set_permissions(&destination, permissions);
+            }
+            *count += 1;
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn export_markdown(root: String, path: String, content: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || export_markdown_file(root, path, content))
@@ -467,7 +575,7 @@ fn export_markdown_file(root: String, path: String, content: String) -> Result<S
     use std::io::Write;
     let root = root_path(&root)?;
     let source = existing_file(&root, &path)?;
-    if source.extension().and_then(|s| s.to_str()) != Some("qingji") {
+    if source.extension().and_then(|s| s.to_str()) != Some("qnote") {
         return Err("只能导出轻记格式的笔记".into());
     }
     let destination = source.with_extension("md");
@@ -527,7 +635,7 @@ fn save_file(
         .map_err(|e| e.to_string())?
         .as_nanos();
     let tmp = file.with_file_name(format!(
-        ".{}.qingji-tmp-{}-{nonce}",
+        ".{}.qnote-tmp-{}-{nonce}",
         file.file_name().unwrap_or_default().to_string_lossy(),
         std::process::id()
     ));
@@ -659,9 +767,9 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("已有.md")).unwrap(), "原内容");
         assert_eq!(
             create_note_file(root, "".into(), "新笔记".into(), "qingji".into()).unwrap(),
-            "新笔记.qingji"
+            "新笔记.qnote"
         );
-        assert!(fs::read_to_string(dir.join("新笔记.qingji"))
+        assert!(fs::read_to_string(dir.join("新笔记.qnote"))
             .unwrap()
             .contains("\"format\":\"qingji\""));
         fs::remove_dir_all(dir).unwrap();
@@ -826,11 +934,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("qingji-export-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("note.qingji"), "{}").unwrap();
+        fs::write(dir.join("note.qnote"), "{}").unwrap();
         fs::write(dir.join("note.md"), "原有内容").unwrap();
         assert!(export_markdown_file(
             dir.to_string_lossy().into(),
-            "note.qingji".into(),
+            "note.qnote".into(),
             "导出内容".into()
         )
         .is_err());
@@ -870,13 +978,13 @@ mod tests {
         let root = base.join("library");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&root).unwrap();
-        fs::write(root.join("note.qingji"), "{}").unwrap();
+        fs::write(root.join("note.qnote"), "{}").unwrap();
         let source = base.join("photo.png");
         fs::write(&source, [1u8, 2, 3]).unwrap();
         let args = || {
             (
                 root.to_string_lossy().into_owned(),
-                "note.qingji".to_string(),
+                "note.qnote".to_string(),
                 source.to_string_lossy().into_owned(),
             )
         };
@@ -988,7 +1096,7 @@ fn trash_file(root: &str, path: &str, expected_revision: &str) -> Result<(), Str
     let file = existing_file(&root_path(root)?, path)?;
     if !matches!(
         file.extension().and_then(|v| v.to_str()),
-        Some("md" | "qingji")
+        Some("md" | "qnote")
     ) {
         return Err("只能将笔记移入废纸篓".into());
     }
@@ -1081,7 +1189,7 @@ fn rename_note_file(
     let ext = file
         .extension()
         .and_then(|v| v.to_str())
-        .filter(|v| *v == "md" || *v == "qingji")
+        .filter(|v| *v == "md" || *v == "qnote")
         .ok_or("只能重命名笔记")?;
     let name = name.trim();
     if name.is_empty() || name.starts_with('.') || name.contains('/') || name.contains('\\') {
@@ -1194,6 +1302,32 @@ pub fn run() {
     #[cfg(target_os = "android")]
     let builder = builder.plugin(tauri_plugin_notes_saf::init());
     builder
+        .menu(|app| {
+            let menu = tauri::menu::Menu::default(app)?;
+            #[cfg(target_os = "macos")]
+            {
+                // 在应用菜单「关于」之后加入「设置…」，作为界面上隐藏入口的兜底
+                let settings_item = tauri::menu::MenuItem::with_id(
+                    app,
+                    "settings",
+                    "设置…",
+                    true,
+                    Some("CmdOrCtrl+,"),
+                )?;
+                if let Some(tauri::menu::MenuItemKind::Submenu(app_menu)) =
+                    menu.items()?.into_iter().next()
+                {
+                    app_menu.insert(&settings_item, 2)?;
+                    app_menu.insert(&tauri::menu::PredefinedMenuItem::separator(app)?, 3)?;
+                }
+            }
+            Ok(menu)
+        })
+        .on_menu_event(|app, event| {
+            if event.id() == "settings" {
+                let _ = app.emit("qingji-open-settings", ());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             platform,
             reveal_in_finder,
@@ -1210,6 +1344,8 @@ pub fn run() {
             create_note,
             create_directory,
             save_copy,
+            backup_notes,
+            restore_backup,
             export_markdown,
             save_note
         ])

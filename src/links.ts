@@ -32,7 +32,7 @@ export function resolveNoteLink(folder: string, href: string): Note | null {
   }
   const filename = parts.pop();
   if (!filename) return null;
-  const format = filename.endsWith(".qingji")
+  const format = filename.endsWith(".qnote")
     ? "qingji"
     : filename.endsWith(".md")
       ? "md"
@@ -41,7 +41,7 @@ export function resolveNoteLink(folder: string, href: string): Note | null {
   const parent = parts.join("/");
   return {
     path: [...parts, filename].join("/"),
-    name: filename.replace(/\.(qingji|md)$/, ""),
+    name: filename.replace(/\.(qnote|md)$/, ""),
     folder: parent,
     format,
   };

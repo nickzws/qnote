@@ -44,6 +44,48 @@ export function moveBlockByIndex(
   return true;
 }
 
+/** Move one list item inside its parent list without touching the rest of the document. */
+export function moveListItemByIndex(
+  editor: Editor,
+  listPos: number,
+  fromIndex: number,
+  toIndex: number,
+): boolean {
+  const { doc, tr } = editor.state;
+  const list = doc.nodeAt(listPos);
+  if (!list || list.isLeaf) return false;
+  if (
+    fromIndex < 0 ||
+    fromIndex >= list.childCount ||
+    toIndex < 0 ||
+    toIndex >= list.childCount ||
+    fromIndex === toIndex
+  ) {
+    return false;
+  }
+
+  const children = [];
+  for (let i = 0; i < list.childCount; i++) {
+    children.push(list.child(i));
+  }
+  const [moved] = children.splice(fromIndex, 1);
+  children.splice(toIndex, 0, moved);
+
+  try {
+    tr.replaceWith(
+      listPos,
+      listPos + list.nodeSize,
+      list.type.create(list.attrs, Fragment.fromArray(children)),
+    );
+  } catch {
+    return false;
+  }
+
+  editor.view.dispatch(tr.scrollIntoView());
+  editor.commands.focus(undefined, { scrollIntoView: false });
+  return true;
+}
+
 /** Move the selected top-level block as a whole without splitting its children. */
 export function moveCurrentBlock(editor: Editor, direction: -1 | 1): boolean {
   const { doc, selection, tr } = editor.state;

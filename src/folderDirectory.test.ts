@@ -72,9 +72,9 @@ describe("folderDirectory", () => {
     expect(summary.qaItems[0].answer).toBe("an = a1 + (n - 1)d");
   });
 
-  it("extracts headings and qaBlock nodes from .qingji documents", () => {
+  it("extracts headings and qaBlock nodes from .qnote documents", () => {
     const note: Note = {
-      path: "高一数学/第一章 集合与函数.qingji",
+      path: "高一数学/第一章 集合与函数.qnote",
       name: "第一章 集合与函数",
       folder: "高一数学",
       format: "qingji",
@@ -110,7 +110,7 @@ describe("folderDirectory", () => {
   it("builds standard relative-link Markdown directory", () => {
     const notes: Note[] = [
       {
-        path: "高一数学/第二章 三角函数.qingji",
+        path: "高一数学/第二章 三角函数.qnote",
         name: "第二章 三角函数",
         folder: "高一数学",
         format: "qingji",
@@ -130,6 +130,6 @@ describe("folderDirectory", () => {
     expect(md).toContain("# 高一数学 · 目录");
     expect(md).toContain("1. [第一章 集合](./%E7%AC%AC%E4%B8%80%E7%AB%A0%20%E9%9B%86%E5%90%88.md) `.md`");
     expect(md).toContain("     - 集合表示");
-    expect(md).toContain("2. [第二章 三角函数](./%E7%AC%AC%E4%BA%8C%E7%AB%A0%20%E4%B8%89%E8%A7%92%E5%87%BD%E6%95%B0.qingji)");
+    expect(md).toContain("2. [第二章 三角函数](./%E7%AC%AC%E4%BA%8C%E7%AB%A0%20%E4%B8%89%E8%A7%92%E5%87%BD%E6%95%B0.qnote)");
   });
 });

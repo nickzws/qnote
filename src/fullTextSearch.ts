@@ -25,7 +25,7 @@ function collectPlainText(node: JSONContent | undefined): string {
   );
 }
 
-export function extractPlainText(note: Note, raw: string): string {
+function extractPlainText(note: Note, raw: string): string {
   if (note.format === "qingji") {
     try {
       const doc = decodeDocument(raw);

@@ -5,7 +5,17 @@ import {
   moveBlockByIndex,
   moveBlockToEdge,
   moveCurrentBlock,
+  moveListItemByIndex,
 } from "../moveBlock";
+
+const HANDLE_HEIGHT = 26;
+
+type ListItemTarget = {
+  index: number;
+  pos: number;
+  size: number;
+  count: number;
+};
 
 type HoveredBlock = {
   index: number;
@@ -14,6 +24,9 @@ type HoveredBlock = {
   top: number;
   left: number;
   height: number;
+  handleTop: number;
+  item?: ListItemTarget;
+  listEl?: HTMLElement;
 };
 
 export function BlockControls({
@@ -46,7 +59,10 @@ export function BlockControls({
   const isScrollingRef = useRef(false);
   const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rafIdRef = useRef<number | null>(null);
-  const lastMouseRef = useRef<{ clientY: number; target: EventTarget | null } | null>(null);
+  const lastMouseRef = useRef<{
+    clientY: number;
+    target: EventTarget | null;
+  } | null>(null);
 
   const safeNodeAt = (pos: number) => {
     if (!editor || editor.isDestroyed) return null;
@@ -93,9 +109,9 @@ export function BlockControls({
     };
 
     const buildBlock = (
-      prose: Element,
       index: number,
       el: HTMLElement,
+      containerRect: DOMRect,
     ): HoveredBlock | null => {
       const doc = editor.state.doc;
       if (index < 0 || index >= doc.childCount) return null;
@@ -103,16 +119,107 @@ export function BlockControls({
       for (let i = 0; i < index; i++) {
         pos += doc.child(i).nodeSize;
       }
-      const containerRect = container.getBoundingClientRect();
       const rect = el.getBoundingClientRect();
+      const top = rect.top - containerRect.top;
       return {
         index,
         pos,
         size: doc.child(index).nodeSize,
-        top: rect.top - containerRect.top,
+        top,
         left: rect.left - containerRect.left,
         height: rect.height,
+        handleTop: top + 2,
       };
+    };
+
+    const isListElement = (el: HTMLElement) =>
+      el.tagName === "OL" || el.tagName === "UL";
+
+    const directListItems = (listEl: HTMLElement): HTMLElement[] =>
+      Array.from(listEl.children).filter(
+        (child): child is HTMLElement =>
+          child instanceof HTMLElement && child.tagName === "LI",
+      );
+
+    // 手柄与列表项第一行文字垂直居中
+    const handleTopForFirstLine = (el: HTMLElement, containerRect: DOMRect) => {
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const rects = Array.from(range.getClientRects()).filter(
+          (rect) => rect.height > 0,
+        );
+        if (rects.length) {
+          const first = rects[0];
+          return (
+            first.top - containerRect.top + (first.height - HANDLE_HEIGHT) / 2
+          );
+        }
+      } catch {
+        /* fall through to element rect */
+      }
+      const rect = el.getBoundingClientRect();
+      return (
+        rect.top -
+        containerRect.top +
+        Math.max(0, (rect.height - HANDLE_HEIGHT) / 2)
+      );
+    };
+
+    const withListItem = (
+      block: HoveredBlock,
+      listEl: HTMLElement,
+      li: HTMLElement,
+      containerRect: DOMRect,
+    ): HoveredBlock => {
+      const listNode = safeNodeAt(block.pos);
+      const itemIndex = directListItems(listEl).indexOf(li);
+      if (!listNode || itemIndex < 0 || itemIndex >= listNode.childCount) {
+        return block;
+      }
+      let pos = block.pos + 1;
+      for (let i = 0; i < itemIndex; i++) {
+        pos += listNode.child(i).nodeSize;
+      }
+      const itemNode = listNode.child(itemIndex);
+      const liRect = li.getBoundingClientRect();
+      return {
+        ...block,
+        top: liRect.top - containerRect.top,
+        height: liRect.height,
+        handleTop: handleTopForFirstLine(li, containerRect),
+        item: {
+          index: itemIndex,
+          pos,
+          size: itemNode.nodeSize,
+          count: listNode.childCount,
+        },
+        listEl,
+      };
+    };
+
+    const pickListItemAtY = (
+      listEl: HTMLElement,
+      clientY: number,
+    ): HTMLElement | null => {
+      const items = directListItems(listEl);
+      if (!items.length) return null;
+      for (const item of items) {
+        const rect = item.getBoundingClientRect();
+        if (clientY >= rect.top && clientY <= rect.bottom) return item;
+      }
+      let nearest: HTMLElement | null = null;
+      let best = Infinity;
+      for (const item of items) {
+        const rect = item.getBoundingClientRect();
+        const distance =
+          clientY < rect.top ? rect.top - clientY : clientY - rect.bottom;
+        if (distance < best) {
+          best = distance;
+          nearest = item;
+        }
+      }
+      return nearest;
     };
 
     const findBlockAt = (
@@ -125,6 +232,7 @@ export function BlockControls({
       const children = prose.children;
       const count = Math.min(children.length, editor.state.doc.childCount);
       if (count === 0) return null;
+      const containerRect = container.getBoundingClientRect();
 
       // Fast O(1) path: direct DOM ancestor inside .ProseMirror
       if (target instanceof HTMLElement && prose.contains(target)) {
@@ -135,7 +243,19 @@ export function BlockControls({
         if (el) {
           const index = Array.prototype.indexOf.call(children, el);
           if (index >= 0 && index < count) {
-            return buildBlock(prose, index, el);
+            const block = buildBlock(index, el, containerRect);
+            if (block && isListElement(el)) {
+              const li = target.closest("li");
+              if (li && el.contains(li)) {
+                const direct = directListItems(el).find((item) =>
+                  item.contains(li),
+                );
+                if (direct) {
+                  return withListItem(block, el, direct, containerRect);
+                }
+              }
+            }
+            return block;
           }
         }
       }
@@ -152,7 +272,13 @@ export function BlockControls({
         } else if (clientY > rect.bottom + 6) {
           lo = mid + 1;
         } else {
-          return buildBlock(prose, mid, el);
+          const block = buildBlock(mid, el, containerRect);
+          if (!block) return null;
+          if (isListElement(el)) {
+            const li = pickListItemAtY(el, clientY);
+            if (li) return withListItem(block, el, li, containerRect);
+          }
+          return block;
         }
       }
       return null;
@@ -176,13 +302,18 @@ export function BlockControls({
       if (rafIdRef.current !== null) return;
       rafIdRef.current = requestAnimationFrame(() => {
         rafIdRef.current = null;
-        if (menuOpen || isScrollingRef.current || handleHoveredRef.current) return;
+        if (menuOpen || isScrollingRef.current || handleHoveredRef.current)
+          return;
         const last = lastMouseRef.current;
         if (!last) return;
         const block = findBlockAt(last.clientY, last.target);
         if (block) {
           setHovered((prev) =>
-            prev && prev.index === block.index && prev.pos === block.pos && Math.abs(prev.top - block.top) < 1
+            prev &&
+            prev.index === block.index &&
+            prev.pos === block.pos &&
+            prev.item?.index === block.item?.index &&
+            Math.abs(prev.top - block.top) < 1
               ? prev
               : block,
           );
@@ -245,7 +376,8 @@ export function BlockControls({
   const focusBlock = (block: HoveredBlock) => {
     try {
       const size = editor.state.doc.content.size;
-      const inside = Math.max(0, Math.min(block.pos + 1, size));
+      const base = block.item ? block.item.pos + 2 : block.pos + 1;
+      const inside = Math.max(0, Math.min(base, size));
       editor.chain().focus().setTextSelection(inside).run();
     } catch {
       /* ignore stale pos */
@@ -258,8 +390,32 @@ export function BlockControls({
     setSelectedBlock(null);
   };
 
+  // 悬停在有序/无序列表项上时，手柄只作用于该项；其它块仍作用于整个顶层块
+  const activeNode = () =>
+    safeNodeAt(active.item ? active.item.pos : active.pos);
+  const activeStart = () => (active.item ? active.item.pos : active.pos);
+
+  const deleteActive = () => {
+    const node = activeNode();
+    if (!node) return;
+    if (active.item) {
+      const from = active.item.count <= 1 ? active.pos : active.item.pos;
+      const to =
+        active.item.count <= 1
+          ? active.pos + active.size
+          : active.item.pos + node.nodeSize;
+      editor.chain().focus().deleteRange({ from, to }).run();
+    } else {
+      editor
+        .chain()
+        .focus()
+        .deleteRange({ from: active.pos, to: active.pos + node.nodeSize })
+        .run();
+    }
+  };
+
   const copyBlock = () => {
-    const node = safeNodeAt(active.pos);
+    const node = activeNode();
     if (node && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(node.textContent).catch(() => {});
     }
@@ -267,26 +423,22 @@ export function BlockControls({
   };
 
   const cutBlock = () => {
-    const node = safeNodeAt(active.pos);
+    const node = activeNode();
     if (!node) return closeAll();
     if (navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(node.textContent).catch(() => {});
     }
-    editor
-      .chain()
-      .focus()
-      .deleteRange({ from: active.pos, to: active.pos + node.nodeSize })
-      .run();
+    deleteActive();
     closeAll();
   };
 
   const duplicateBlock = () => {
-    const node = safeNodeAt(active.pos);
+    const node = activeNode();
     if (!node) return closeAll();
     editor
       .chain()
       .focus()
-      .insertContentAt(active.pos + node.nodeSize, node.toJSON())
+      .insertContentAt(activeStart() + node.nodeSize, node.toJSON())
       .run();
     closeAll();
   };
@@ -294,20 +446,58 @@ export function BlockControls({
   const pasteAfterBlock = async () => {
     try {
       const clip = await navigator.clipboard?.readText();
-      const node = safeNodeAt(active.pos);
+      const node = activeNode();
       if (clip && node) {
         editor
           .chain()
           .focus()
-          .insertContentAt(active.pos + node.nodeSize, {
-            type: "paragraph",
-            content: [{ type: "text", text: clip }],
-          })
+          .insertContentAt(
+            activeStart() + node.nodeSize,
+            active.item
+              ? {
+                  type: node.type.name,
+                  ...(node.type.name === "taskItem"
+                    ? { attrs: { checked: false } }
+                    : {}),
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [{ type: "text", text: clip }],
+                    },
+                  ],
+                }
+              : {
+                  type: "paragraph",
+                  content: [{ type: "text", text: clip }],
+                },
+          )
           .run();
       }
     } catch {
       /* Clipboard read may be unavailable in restricted contexts. */
     }
+    closeAll();
+  };
+
+  const moveActiveBlock = (kind: "up" | "down" | "top" | "bottom") => {
+    const target = selectedBlock ?? active;
+    if (target.item) {
+      const count = target.item.count;
+      const from = target.item.index;
+      const to =
+        kind === "top"
+          ? 0
+          : kind === "bottom"
+            ? count - 1
+            : Math.max(0, Math.min(count - 1, from + (kind === "up" ? -1 : 1)));
+      if (to !== from) moveListItemByIndex(editor, target.pos, from, to);
+      closeAll();
+      return;
+    }
+    focusBlock(target);
+    if (kind === "up") moveCurrentBlock(editor, -1);
+    else if (kind === "down") moveCurrentBlock(editor, 1);
+    else moveBlockToEdge(editor, kind);
     closeAll();
   };
 
@@ -326,14 +516,18 @@ export function BlockControls({
     else if (kind === "code") chain.toggleCodeBlock().run();
     else if (kind === "quote") chain.toggleBlockquote().run();
     else if (kind === "toggle") {
-      const node = safeNodeAt(active.pos);
+      const node = activeNode();
       const t = node ? node.textContent.trim() : "";
       if (node) {
+        const from = active.item ? active.item.pos + 1 : active.pos;
+        const to = active.item
+          ? active.item.pos + node.nodeSize - 1
+          : active.pos + node.nodeSize;
         editor
           .chain()
           .focus()
           .insertContentAt(
-            { from: active.pos, to: active.pos + node.nodeSize },
+            { from, to },
             {
               type: "toggleBlock",
               attrs: { title: t, collapsed: false },
@@ -343,14 +537,18 @@ export function BlockControls({
           .run();
       }
     } else if (kind === "qa") {
-      const node = safeNodeAt(active.pos);
+      const node = activeNode();
       const q = node ? node.textContent.trim() : "";
       if (node) {
+        const from = active.item ? active.item.pos + 1 : active.pos;
+        const to = active.item
+          ? active.item.pos + node.nodeSize - 1
+          : active.pos + node.nodeSize;
         editor
           .chain()
           .focus()
           .insertContentAt(
-            { from: active.pos, to: active.pos + node.nodeSize },
+            { from, to },
             {
               type: "qaBlock",
               attrs: { question: q, collapsed: false },
@@ -364,22 +562,22 @@ export function BlockControls({
   };
 
   const deleteBlock = () => {
-    const node = safeNodeAt(active.pos);
-    if (!node) return closeAll();
-    editor
-      .chain()
-      .focus()
-      .deleteRange({ from: active.pos, to: active.pos + node.nodeSize })
-      .run();
+    if (!activeNode()) return closeAll();
+    deleteActive();
     closeAll();
   };
 
-  const currentNode = safeNodeAt(active.pos);
+  const currentNode = safeNodeAt(active.item ? active.item.pos : active.pos);
   if (!currentNode) return null;
-  const currentType = currentNode.type.name;
-  const currentLevel = currentNode.attrs?.level;
+  const innerNode = active.item ? currentNode.firstChild : null;
+  const currentType = innerNode ? innerNode.type.name : currentNode.type.name;
+  const currentLevel = innerNode
+    ? innerNode.attrs?.level
+    : currentNode.attrs?.level;
   const isEmptyParagraph =
-    currentType === "paragraph" && currentNode.content.size === 0;
+    !active.item &&
+    currentType === "paragraph" &&
+    currentNode.content.size === 0;
 
   const onHandleEnter = () => {
     handleHoveredRef.current = true;
@@ -444,100 +642,137 @@ export function BlockControls({
           <Plus size={18} strokeWidth={2.2} />
         </button>
       ) : (
-      <button
-        type="button"
-        className={"qj-block-handle " + (selectedBlock ? "selected" : "")}
-        style={{ top: active.top + 2, left: active.left - 28 }}
-        aria-label="块操作手柄"
-        title="拖动排序或点击打开块菜单"
-        onMouseEnter={onHandleEnter}
-        onMouseLeave={onHandleLeave}
-        onMouseDown={(e) => {
-          if (e.button !== 0) return;
-          e.preventDefault();
-          const container = containerRef.current;
-          if (!container) return;
-          const startY = e.clientY;
-          const fromIndex = active.index;
-          dragMovedRef.current = false;
+        <button
+          type="button"
+          className={"qj-block-handle " + (selectedBlock ? "selected" : "")}
+          style={{ top: active.handleTop, left: active.left - 32 }}
+          aria-label="块操作手柄"
+          title="拖动排序或点击打开块菜单"
+          onMouseEnter={onHandleEnter}
+          onMouseLeave={onHandleLeave}
+          onMouseDown={(e) => {
+            if (e.button !== 0) return;
+            e.preventDefault();
+            const container = containerRef.current;
+            if (!container) return;
+            const startY = e.clientY;
+            const fromIndex = active.index;
+            const fromItem = active.item?.index ?? null;
+            const listEl = active.listEl ?? null;
+            dragMovedRef.current = false;
 
-          const computeDrop = (clientY: number) => {
-            const prose = container.querySelector(".ProseMirror");
-            if (!prose) return null;
-            const containerRect = container.getBoundingClientRect();
-            const children = Array.from(prose.children);
-            if (!children.length) return null;
-            let dropIndex = children.length;
-            let indicatorTop =
-              (children[children.length - 1] as HTMLElement).getBoundingClientRect()
-                .bottom - containerRect.top;
-            for (let i = 0; i < children.length; i++) {
-              const rect = (children[i] as HTMLElement).getBoundingClientRect();
-              const mid = rect.top + rect.height / 2;
-              if (clientY < mid) {
-                dropIndex = i;
-                indicatorTop = rect.top - containerRect.top;
-                break;
+            const computeDrop = (clientY: number) => {
+              const containerRect = container.getBoundingClientRect();
+              if (fromItem !== null && listEl) {
+                const items = Array.from(listEl.children).filter(
+                  (child): child is HTMLElement =>
+                    child instanceof HTMLElement && child.tagName === "LI",
+                );
+                if (!items.length) return null;
+                let dropIndex = items.length;
+                let indicatorTop =
+                  items[items.length - 1].getBoundingClientRect().bottom -
+                  containerRect.top;
+                for (let i = 0; i < items.length; i++) {
+                  const rect = items[i].getBoundingClientRect();
+                  if (clientY < rect.top + rect.height / 2) {
+                    dropIndex = i;
+                    indicatorTop = rect.top - containerRect.top;
+                    break;
+                  }
+                }
+                return { dropIndex, indicatorTop };
               }
-            }
-            return { dropIndex, indicatorTop };
-          };
-
-          const onMove = (ev: MouseEvent) => {
-            if (!dragMovedRef.current && Math.abs(ev.clientY - startY) < 5) {
-              return;
-            }
-            dragMovedRef.current = true;
-            setMenuOpen(false);
-            setFormatSubOpen(false);
-            const drop = computeDrop(ev.clientY);
-            if (drop) {
-              setDragState({
-                fromIndex,
-                dropIndex: drop.dropIndex,
-                indicatorTop: drop.indicatorTop,
-              });
-            }
-          };
-
-          const onUp = (ev: MouseEvent) => {
-            window.removeEventListener("mousemove", onMove);
-            window.removeEventListener("mouseup", onUp);
-            if (dragMovedRef.current) {
-              const drop = computeDrop(ev.clientY);
-              if (drop) {
-                let targetIndex = drop.dropIndex;
-                if (targetIndex > fromIndex) targetIndex -= 1;
-                if (targetIndex !== fromIndex) {
-                  moveBlockByIndex(editor, fromIndex, targetIndex);
+              const prose = container.querySelector(".ProseMirror");
+              if (!prose) return null;
+              const children = Array.from(prose.children);
+              if (!children.length) return null;
+              let dropIndex = children.length;
+              let indicatorTop =
+                (
+                  children[children.length - 1] as HTMLElement
+                ).getBoundingClientRect().bottom - containerRect.top;
+              for (let i = 0; i < children.length; i++) {
+                const rect = (
+                  children[i] as HTMLElement
+                ).getBoundingClientRect();
+                const mid = rect.top + rect.height / 2;
+                if (clientY < mid) {
+                  dropIndex = i;
+                  indicatorTop = rect.top - containerRect.top;
+                  break;
                 }
               }
-              setDragState(null);
-              setSelectedBlock(null);
-            }
-          };
+              return { dropIndex, indicatorTop };
+            };
 
-          window.addEventListener("mousemove", onMove);
-          window.addEventListener("mouseup", onUp);
-        }}
-        onClick={() => {
-          if (dragMovedRef.current) {
-            dragMovedRef.current = false;
-            return;
-          }
-          setSelectedBlock(active);
-          setMenuOpen((v) => !v);
-          setFormatSubOpen(false);
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          setSelectedBlock(active);
-          setMenuOpen(true);
-          setFormatSubOpen(false);
-        }}
-      >
-        <GripVertical size={15} />
-      </button>
+            const onMove = (ev: MouseEvent) => {
+              if (!dragMovedRef.current && Math.abs(ev.clientY - startY) < 5) {
+                return;
+              }
+              dragMovedRef.current = true;
+              setMenuOpen(false);
+              setFormatSubOpen(false);
+              const drop = computeDrop(ev.clientY);
+              if (drop) {
+                setDragState({
+                  fromIndex,
+                  dropIndex: drop.dropIndex,
+                  indicatorTop: drop.indicatorTop,
+                });
+              }
+            };
+
+            const onUp = (ev: MouseEvent) => {
+              window.removeEventListener("mousemove", onMove);
+              window.removeEventListener("mouseup", onUp);
+              if (dragMovedRef.current) {
+                const drop = computeDrop(ev.clientY);
+                if (drop) {
+                  let targetIndex = drop.dropIndex;
+                  if (fromItem !== null) {
+                    if (targetIndex > fromItem) targetIndex -= 1;
+                    if (targetIndex !== fromItem) {
+                      moveListItemByIndex(
+                        editor,
+                        active.pos,
+                        fromItem,
+                        targetIndex,
+                      );
+                    }
+                  } else {
+                    if (targetIndex > fromIndex) targetIndex -= 1;
+                    if (targetIndex !== fromIndex) {
+                      moveBlockByIndex(editor, fromIndex, targetIndex);
+                    }
+                  }
+                }
+                setDragState(null);
+                setSelectedBlock(null);
+              }
+            };
+
+            window.addEventListener("mousemove", onMove);
+            window.addEventListener("mouseup", onUp);
+          }}
+          onClick={() => {
+            if (dragMovedRef.current) {
+              dragMovedRef.current = false;
+              return;
+            }
+            setSelectedBlock(active);
+            setMenuOpen((v) => !v);
+            setFormatSubOpen(false);
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setSelectedBlock(active);
+            setMenuOpen(true);
+            setFormatSubOpen(false);
+          }}
+        >
+          <GripVertical size={18} />
+        </button>
       )}
 
       {dragState && (
@@ -578,44 +813,28 @@ export function BlockControls({
             <button
               type="button"
               role="menuitem"
-              onClick={() => {
-                focusBlock(selectedBlock);
-                moveCurrentBlock(editor, -1);
-                closeAll();
-              }}
+              onClick={() => moveActiveBlock("up")}
             >
               向上移动
             </button>
             <button
               type="button"
               role="menuitem"
-              onClick={() => {
-                focusBlock(selectedBlock);
-                moveCurrentBlock(editor, 1);
-                closeAll();
-              }}
+              onClick={() => moveActiveBlock("down")}
             >
               向下移动
             </button>
             <button
               type="button"
               role="menuitem"
-              onClick={() => {
-                focusBlock(selectedBlock);
-                moveBlockToEdge(editor, "top");
-                closeAll();
-              }}
+              onClick={() => moveActiveBlock("top")}
             >
               移动到顶部
             </button>
             <button
               type="button"
               role="menuitem"
-              onClick={() => {
-                focusBlock(selectedBlock);
-                moveBlockToEdge(editor, "bottom");
-                closeAll();
-              }}
+              onClick={() => moveActiveBlock("bottom")}
             >
               移动到底部
             </button>
@@ -635,7 +854,11 @@ export function BlockControls({
           </div>
 
           {formatSubOpen && (
-            <div className="qj-format-submenu" role="menu" aria-label="格式子菜单">
+            <div
+              className="qj-format-submenu"
+              role="menu"
+              aria-label="格式子菜单"
+            >
               <button
                 type="button"
                 role="menuitem"
@@ -648,28 +871,32 @@ export function BlockControls({
                 role="menuitem"
                 onClick={() => applyFormat("h1")}
               >
-                {currentType === "heading" && currentLevel === 1 ? "✓  " : ""}标题
+                {currentType === "heading" && currentLevel === 1 ? "✓  " : ""}
+                标题
               </button>
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => applyFormat("h2")}
               >
-                {currentType === "heading" && currentLevel === 2 ? "✓  " : ""}副标题
+                {currentType === "heading" && currentLevel === 2 ? "✓  " : ""}
+                副标题
               </button>
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => applyFormat("h3")}
               >
-                {currentType === "heading" && currentLevel === 3 ? "✓  " : ""}中标题
+                {currentType === "heading" && currentLevel === 3 ? "✓  " : ""}
+                中标题
               </button>
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => applyFormat("h4")}
               >
-                {currentType === "heading" && currentLevel === 4 ? "✓  " : ""}小标题
+                {currentType === "heading" && currentLevel === 4 ? "✓  " : ""}
+                小标题
               </button>
               <button
                 type="button"
@@ -697,7 +924,7 @@ export function BlockControls({
                 role="menuitem"
                 onClick={() => applyFormat("task-list")}
               >
-                {currentType === "taskList" ? "✓  " : ""}待办列表
+                {currentType === "taskList" ? "✓  " : ""}任务列表
               </button>
               <button
                 type="button"

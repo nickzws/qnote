@@ -91,7 +91,7 @@ export function AndroidCreateSheet({
               </span>
               <span className="and-sheet-opt-text">
                 <strong>新建普通笔记</strong>
-                <span>自由排版、标题、待办与图片</span>
+                <span>自由排版、标题、任务与图片</span>
               </span>
               <ChevronRight size={15} color="var(--sage-light)" />
             </button>
@@ -109,8 +109,8 @@ export function AndroidCreateSheet({
                 <Sparkles size={18} />
               </span>
               <span className="and-sheet-opt-text">
-                <strong>记一条随记</strong>
-                <span>自动按天归档到「随记」，支持标签分类</span>
+                <strong>记一条闪念</strong>
+                <span>自动按天归档到「闪念」，支持标签分类</span>
               </span>
               <ChevronRight size={15} color="var(--sage-light)" />
             </button>

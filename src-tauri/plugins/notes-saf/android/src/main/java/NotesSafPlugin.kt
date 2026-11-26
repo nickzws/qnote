@@ -71,8 +71,10 @@ class NotesSafPlugin(private val activity: Activity) : Plugin(activity) {
             if (name.startsWith(".") || name == "assets") continue
             val relative = if (folder.isEmpty()) name else "$folder/$name"
             if (child.isDirectory) folders.put(relative)
-            else if (child.isFile && (name.endsWith(".md") || name.endsWith(".qingji"))) {
-                notes.put(JSObject().put("path",relative).put("name",name.substringBeforeLast('.')).put("folder",folder).put("format",name.substringAfterLast('.')))
+            else if (child.isFile && (name.endsWith(".md") || name.endsWith(".qnote"))) {
+                val ext = name.substringAfterLast('.')
+                val format = if (ext == "qnote") "qingji" else "md"
+                notes.put(JSObject().put("path",relative).put("name",name.substringBeforeLast('.')).put("folder",folder).put("format",format))
             }
         }
         return Pair(folders, notes)
@@ -148,7 +150,7 @@ class NotesSafPlugin(private val activity: Activity) : Plugin(activity) {
             val fileName = parts.last()
             val parentDir = parts.dropLast(1).joinToString("/")
             val dir = ensureDirectory(args.root, parentDir)
-            val mime = if (fileName.endsWith(".qingji")) "application/json" else "text/markdown"
+            val mime = if (fileName.endsWith(".qnote")) "application/json" else "text/markdown"
             val existing = dir.findFile(fileName)
             val targetFile = when {
                 existing != null && existing.isFile -> existing

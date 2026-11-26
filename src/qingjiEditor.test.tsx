@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import React, { act } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
@@ -136,7 +136,7 @@ describe("轻记编辑器增强能力", () => {
       root!.render(
         <EditorPane
           root="/test"
-          note={{ path: "a.qingji", name: "测试", folder: "", format: "qingji" }}
+          note={{ path: "a.qnote", name: "测试", folder: "", format: "qingji" }}
           initial={{
             content: JSON.stringify(emptyDocument()),
             revision: "rev-1",
@@ -196,5 +196,68 @@ describe("轻记编辑器增强能力", () => {
     await act(async () => lockBtn.click());
     expect(host.querySelector('[aria-label="解锁编辑"]')).not.toBeNull();
     expect(host.querySelector('[aria-label="插入内容块"]')).toBeNull();
+  });
+
+  it("标题与正文之间可以用上下方向键切换光标", async () => {
+    (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () =>
+      root!.render(
+        <EditorPane
+          root="/test"
+          note={{ path: "a.qnote", name: "测试", folder: "", format: "qingji" }}
+          initial={{
+            content: JSON.stringify(emptyDocument()),
+            revision: "rev-1",
+          }}
+          onStatus={() => {}}
+          onReload={async () => false}
+          readOnly={false}
+          defaultFormat="qingji"
+          onOpenPage={() => {}}
+          onLibraryChanged={async () => {}}
+          onDeleted={() => {}}
+          onSavedCopy={() => {}}
+          onRenamed={() => {}}
+        />,
+      ),
+    );
+
+    const titleInput =
+      host.querySelector<HTMLInputElement>(".paper-title-input");
+    const editorDom = host.querySelector<HTMLElement>(".ProseMirror");
+    expect(titleInput).not.toBeNull();
+    expect(editorDom).not.toBeNull();
+
+    // 标题里按下键 → 光标进入正文
+    await act(async () => {
+      titleInput!.focus();
+      titleInput!.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowDown",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      // tiptap 的 focus 命令在 requestAnimationFrame 里执行，等一帧再断言
+      await new Promise((resolve) => setTimeout(resolve, 32));
+    });
+    expect(document.activeElement).toBe(editorDom);
+
+    // 正文最开头按上键 → 光标回到标题
+    await act(async () => {
+      editorDom!.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowUp",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(document.activeElement).toBe(titleInput);
   });
 });

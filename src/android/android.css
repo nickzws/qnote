@@ -68,7 +68,7 @@
   color: var(--ink);
 }
 
-/* 4-Tab Segmented Nav: 文件 · 随记 · 待办 · 日历 */
+/* 4-Tab Segmented Nav: 文件 · 闪念 · 任务 · 日历 */
 .and-nav-wrap {
   flex-shrink: 0;
   padding: 12px 16px 8px;
@@ -643,6 +643,25 @@
 }
 .and-note-pane-host .paper-sheet {
   padding: 20px 18px max(84px, 50vh);
+}
+/* 移动端保持整屏白纸，不使用桌面端的悬浮卡片 */
+.and-shell .qj-note-doc {
+  background: var(--doc-bg, #ffffff);
+  border: 0;
+  border-radius: 0;
+  margin: 0;
+  overflow: visible;
+  box-shadow: none;
+}
+.and-shell .qj-note-doc .qj-editor-split-wrap > .paper-workspace {
+  padding: 0;
+}
+.and-shell .qj-note-doc .paper-sheet {
+  background: var(--doc-bg, #ffffff);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding-top: 20px;
 }
 .and-outline-trigger {
   display: inline-flex;

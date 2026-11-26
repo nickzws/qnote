@@ -191,6 +191,7 @@ export function extractHighlightsFromDoc(
       let runText = "";
       let runColor = "";
       let runPos = pos;
+      let gapText = "";
 
       const flushRun = () => {
         if (runText.trim()) {
@@ -199,6 +200,7 @@ export function extractHighlightsFromDoc(
         }
         runText = "";
         runColor = "";
+        gapText = "";
       };
 
       node.descendants((child, childOffset) => {
@@ -213,7 +215,17 @@ export function extractHighlightsFromDoc(
               runColor = color;
               runPos = pos + 1 + childOffset;
             }
-            runText += child.text || "";
+            // 行内代码等排他 mark 不携带高亮，但视觉上仍属于同一段连续高亮
+            runText += gapText + (child.text || "");
+            gapText = "";
+          } else if (
+            child.marks.some(
+              (m) =>
+                m.type.name === "code" ||
+                Boolean((m.type.spec as { code?: boolean }).code),
+            )
+          ) {
+            if (runText) gapText += child.text || "";
           } else {
             flushRun();
           }
@@ -302,6 +314,7 @@ function extractHighlightsFromJsonNodes(
         let foundInPara = false;
         let runText = "";
         let runColor = "";
+        let gapText = "";
         const flushRun = () => {
           if (runText.trim()) {
             pushHighlight(runText, runColor, sec);
@@ -309,6 +322,7 @@ function extractHighlightsFromJsonNodes(
           }
           runText = "";
           runColor = "";
+          gapText = "";
         };
         for (const child of node.content || []) {
           if (child.type === "text") {
@@ -319,7 +333,12 @@ function extractHighlightsFromJsonNodes(
               const color = normalizeColor(hlMark.attrs?.color);
               if (runText && runColor !== color) flushRun();
               if (!runText) runColor = color;
-              runText += child.text || "";
+              runText += gapText + (child.text || "");
+              gapText = "";
+            } else if (
+              (child.marks || []).some((m) => m.type === "code")
+            ) {
+              if (runText) gapText += child.text || "";
             } else {
               flushRun();
             }

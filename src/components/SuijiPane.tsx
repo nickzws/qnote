@@ -5,16 +5,14 @@ import {
   Check,
   CheckSquare,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Code2,
   FilePlus2,
-  FileText,
   Heading2,
   Image as ImageIcon,
   List,
   ListChecks,
-  Palette,
-  PanelLeftOpen,
   Pencil,
   Plus,
   Quote,
@@ -27,7 +25,6 @@ import {
 import {
   MAX_SUIJI_TAGS,
   SUIJI_TAG_LEVELS,
-  SUIJI_TAG_PALETTE,
   buildSuijiTimeline,
   composeSuijiContentWithTags,
   computeSuijiTagSummary,
@@ -57,6 +54,8 @@ import {
   type SuijiWysiwygHandle,
 } from "./SuijiWysiwygEditor";
 import { SuijiMarkdownContent } from "./SuijiMarkdownContent";
+import { SidebarExpandButton } from "./SidebarExpandButton";
+import { toggleZoomOnDoubleClick } from "../windowZoom";
 
 export type SuijiQuickFilter = "all" | "todo" | "image";
 
@@ -67,23 +66,19 @@ export type SuijiFilterState = {
 };
 
 const getLevelRank = (level: SuijiTagLevel): number => {
-  if (level === "frequent") return 0;
-  if (level === "rare" || level === "slate") return 2;
-  return 1;
+  if (level === "normal" || level === "blue") return 0;
+  if (level === "frequent" || level === "mint") return 1;
+  return 2;
 };
 
 const cycleTagLevel = (level: SuijiTagLevel): SuijiTagLevel => {
-  if (level === "frequent" || level === "blue") return "normal";
-  if (level === "normal" || level === "amber") return "rare";
-  return "frequent";
+  if (level === "normal" || level === "blue") return "frequent";
+  if (level === "frequent" || level === "mint") return "rare";
+  return "normal";
 };
 
-const getLevelLabel = (level: SuijiTagLevel): string => {
-  if (level === "frequent") return "常用";
-  if (level === "normal") return "一般";
-  if (level === "rare") return "不常用";
-  return SUIJI_TAG_PALETTE.find((p) => p.id === level)?.label || "自定义";
-};
+const getLevelLabel = (level: SuijiTagLevel): string =>
+  SUIJI_TAG_LEVELS.find((opt) => opt.id === level)?.label || "自定义";
 
 const DEFAULT_VISIBLE_PER_DAY = 5;
 
@@ -148,7 +143,7 @@ export function SuijiSidebarIndex({
   };
 
   return (
-    <div className="qj-suiji-sidebar" aria-label="随记索引与时间线">
+    <div className="qj-suiji-sidebar" aria-label="闪念索引与时间线">
       <div className="qj-suiji-quick-views">
         <button
           type="button"
@@ -161,7 +156,7 @@ export function SuijiSidebarIndex({
           onClick={() => onChangeFilter({ quick: "all", tag: null, date: null })}
         >
           <span className="qj-suiji-dot" aria-hidden="true" />
-          <span>全部随记</span>
+          <span>全部闪念</span>
         </button>
         <button
           type="button"
@@ -173,7 +168,7 @@ export function SuijiSidebarIndex({
           }
         >
           <CheckSquare size={14} />
-          <span>含待办</span>
+          <span>含任务</span>
         </button>
         <button
           type="button"
@@ -293,7 +288,7 @@ export function SuijiSidebarIndex({
                     <button
                       type="button"
                       className="qj-suiji-tag-remove"
-                      title={`从所有随记与标签集合中移除「${tag}」`}
+                      title={`从所有闪念与标签集合中移除「${tag}」`}
                       aria-label={`移除标签 ${tag}`}
                       onClick={() => onDeleteTag(tag)}
                     >
@@ -326,7 +321,7 @@ export function SuijiSidebarIndex({
           )}
         </div>
         {timeline.length > 0 ? (
-          <div className="qj-timeline-tree" role="tree" aria-label="随记时间线">
+          <div className="qj-timeline-tree" role="tree" aria-label="闪念时间线">
             {timeline.map((yearNode) => {
               const yearCollapsed = Boolean(collapsedYears[yearNode.year]);
               return (
@@ -437,7 +432,7 @@ export function SuijiSidebarIndex({
             })}
           </div>
         ) : (
-          <p className="qj-suiji-side-empty">记录随记后自动生成时间线</p>
+          <p className="qj-suiji-side-empty">记录闪念后自动生成时间线</p>
         )}
       </div>
     </div>
@@ -447,8 +442,9 @@ export function SuijiSidebarIndex({
 export function SuijiPane({
   root,
   android,
+  sidebarCollapsed = false,
+  onToggleSidebar,
   query,
-  sidebarCollapsed,
   filter,
   savedTags = [],
   tagLevels = {},
@@ -461,13 +457,15 @@ export function SuijiPane({
   onAddSavedTag,
   onRemoveSavedTag,
   onActiveDateChange,
-  onToggleSidebar,
   onConvertToNote,
+  backLabel,
+  onBackToOrigin,
 }: {
   root: string;
   android: boolean;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
   query: string;
-  sidebarCollapsed: boolean;
   filter: SuijiFilterState;
   savedTags?: string[];
   tagLevels?: Record<string, SuijiTagLevel>;
@@ -480,8 +478,9 @@ export function SuijiPane({
   onAddSavedTag?: (tag: string) => void;
   onRemoveSavedTag?: (tag: string) => void;
   onActiveDateChange?: (date: string | null) => void;
-  onToggleSidebar: () => void;
   onConvertToNote?: (entry: SuijiEntry) => Promise<void>;
+  backLabel?: string;
+  onBackToOrigin?: () => void;
 }) {
   const [days, setDays] = useState<SuijiDayGroup[]>([]);
   const [loading, setLoading] = useState(true);
@@ -497,7 +496,6 @@ export function SuijiPane({
   const [headerCreatingTag, setHeaderCreatingTag] = useState(false);
   const [headerNewTag, setHeaderNewTag] = useState("");
   const [colorPopoverTag, setColorPopoverTag] = useState<string | null>(null);
-  const [paletteManagerOpen, setPaletteManagerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
@@ -525,7 +523,6 @@ export function SuijiPane({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   const today = todayDateString();
-  const todayPathInfo = getSuijiDayPath(today);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -550,14 +547,13 @@ export function SuijiPane({
 
   // Close tag color popover on outside click
   useEffect(() => {
-    if (!colorPopoverTag && !paletteManagerOpen) return;
+    if (!colorPopoverTag) return;
     const onDocClick = () => {
       setColorPopoverTag(null);
-      setPaletteManagerOpen(false);
     };
     window.addEventListener("click", onDocClick);
     return () => window.removeEventListener("click", onDocClick);
-  }, [colorPopoverTag, paletteManagerOpen]);
+  }, [colorPopoverTag]);
 
   // Auto-preselect the active filter tag when entering a tag aggregation view
   useEffect(() => {
@@ -609,7 +605,7 @@ export function SuijiPane({
     scrollToDate(jumpDateSignal.date);
   }, [jumpDateSignal, scrollToDate]);
 
-  // Open composer directly when triggered from Calendar quick-entry (记随记 / 建任务)
+  // Open composer directly when triggered from Calendar quick-entry (记闪念 / 建任务)
   useEffect(() => {
     if (!quickComposerSignal) return;
     if (quickComposerSignal.initialText) {
@@ -1019,7 +1015,7 @@ export function SuijiPane({
           value={draft}
           disabled={saving}
           minHeight={expanded ? 86 : 42}
-          placeholder="记下此刻的想法… 输入 # 标题、> 或 》 引用、- [ ] 待办，所见即所得"
+          placeholder="记下此刻的想法… 输入 # 标题、> 或 》 引用、- [ ] 任务，所见即所得"
           onFocus={() => setComposerExpanded(true)}
           onChange={(md) => {
             setDraft(md);
@@ -1069,7 +1065,7 @@ export function SuijiPane({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="qj-suiji-tag-picker-head">
-              <span>标签集合（点选快速带入）</span>
+              <span>标签集合</span>
               <span
                 className={
                   "qj-suiji-tag-budget " +
@@ -1166,8 +1162,8 @@ export function SuijiPane({
                 </button>
                 <button
                   type="button"
-                  title="待办清单（或输入 - [ ] / 【】 + 空格）"
-                  aria-label="插入待办"
+                  title="任务清单（或输入 - [ ] / 【】 + 空格）"
+                  aria-label="插入任务"
                   onClick={(e) => {
                     e.stopPropagation();
                     editorHandleRef.current?.toggleTaskList();
@@ -1235,7 +1231,7 @@ export function SuijiPane({
                 </button>
               </div>
               <div className="qj-suiji-composer-submit">
-                <span className="qj-suiji-target-file">今日随记</span>
+                <span className="qj-suiji-target-file">今日闪念</span>
                 <button
                   type="button"
                   className="qj-suiji-submit-btn"
@@ -1258,34 +1254,36 @@ export function SuijiPane({
 
   return (
     <main className="document qj-suiji-workspace">
-      <header className="document-bar">
+      <header
+        className="document-bar"
+        data-tauri-drag-region="deep"
+        onDoubleClick={toggleZoomOnDoubleClick}
+      >
         {android ? (
-          <div className="and-suiji-path-strip" aria-label="随记路径">
-            <span>
-              {todayPathInfo.rootFolder} / {today.slice(0, 7)}
-            </span>
+          <div className="and-suiji-path-strip" aria-label="闪念路径">
+            <span>闪念 / {today.slice(0, 7)}</span>
           </div>
         ) : (
           <div className="document-location">
-            {sidebarCollapsed && (
+            {sidebarCollapsed && onToggleSidebar && (
+              <SidebarExpandButton onClick={onToggleSidebar} />
+            )}
+            {onBackToOrigin && (
               <button
                 type="button"
-                className="qj-icon-btn"
-                title="展开侧栏"
-                onClick={onToggleSidebar}
+                className="qj-origin-back"
+                aria-label={`返回${backLabel || "上一页"}`}
+                title={`返回${backLabel || "上一页"}`}
+                onClick={onBackToOrigin}
               >
-                <PanelLeftOpen size={16} />
+                <ChevronLeft size={14} />
+                <span>{backLabel || "返回"}</span>
               </button>
             )}
-            <span>随记</span>
+            <span>闪念</span>
           </div>
         )}
         <div className="qj-suiji-topbar-right">
-          {!android && (
-            <span className="qj-suiji-storage-hint">
-              {todayPathInfo.monthFolder.replace(/\//g, " / ")} · 按天 Markdown
-            </span>
-          )}
           {days.length > 0 && (
             <button
               type="button"
@@ -1336,11 +1334,11 @@ export function SuijiPane({
                       className="qj-suiji-tag-back"
                       onClick={() => onChangeFilter({ ...filter, tag: null })}
                     >
-                      查看全部随记
+                      查看全部闪念
                     </button>
                   </div>
                   <p>
-                    共记录 {activeTagSummary.count} 条随记 ·{" "}
+                    共记录 {activeTagSummary.count} 条闪念 ·{" "}
                     {activeTagSummary.spanLabel} ·{" "}
                     {activeTagSummary.latestLabel}
                   </p>
@@ -1352,7 +1350,7 @@ export function SuijiPane({
               </div>
             ) : !android ? (
               <div>
-                <h1>随记</h1>
+                <h1>闪念</h1>
                 <p>随手记下此刻的念头，按天自动沉淀成 Markdown。</p>
               </div>
             ) : null}
@@ -1385,7 +1383,6 @@ export function SuijiPane({
                     onContextMenu={(e) => {
                       if (!onChangeTagLevel) return;
                       e.preventDefault();
-                      setPaletteManagerOpen(false);
                       setColorPopoverTag((prev) => (prev === tag ? null : tag));
                     }}
                   >
@@ -1399,11 +1396,10 @@ export function SuijiPane({
                         <button
                           type="button"
                           className="qj-suiji-pill-dot-trigger"
-                          title={`当前：${getLevelLabel(level)}（点击或右键修改背景色）`}
-                          aria-label={`修改标签 ${tag} 的背景色`}
+                          title={`当前：${getLevelLabel(level)}（点击或右键切换颜色）`}
+                          aria-label={`修改标签 ${tag} 的颜色`}
                           onClick={(e) => {
                             e.stopPropagation();
-                            setPaletteManagerOpen(false);
                             setColorPopoverTag((prev) =>
                               prev === tag ? null : tag,
                             );
@@ -1439,10 +1435,10 @@ export function SuijiPane({
                       <div
                         className="qj-suiji-tag-level-popover"
                         role="menu"
-                        aria-label={`选择 ${tag} 的标签背景色`}
+                        aria-label={`选择 ${tag} 的标签颜色`}
                       >
                         <div className="qj-suiji-tag-level-pop-title">
-                          快捷分组
+                          标签颜色
                         </div>
                         <div className="qj-suiji-tag-level-quick-row">
                           {SUIJI_TAG_LEVELS.map((opt) => (
@@ -1455,6 +1451,7 @@ export function SuijiPane({
                                 (level === opt.id ? "selected" : "")
                               }
                               data-tag-color={opt.color}
+                              title={opt.desc}
                               onClick={() => {
                                 onChangeTagLevel(tag, opt.id);
                                 setColorPopoverTag(null);
@@ -1464,129 +1461,11 @@ export function SuijiPane({
                             </button>
                           ))}
                         </div>
-                        <div className="qj-suiji-tag-level-pop-title">
-                          自定义背景色
-                        </div>
-                        <div className="qj-suiji-color-swatches">
-                          {SUIJI_TAG_PALETTE.map((sw) => (
-                            <button
-                              key={sw.id}
-                              type="button"
-                              className={
-                                "qj-suiji-color-swatch " +
-                                (color === sw.id ? "selected" : "")
-                              }
-                              style={{ background: sw.swatch }}
-                              title={sw.label}
-                              aria-label={`${tag} 设为 ${sw.label}`}
-                              onClick={() => {
-                                onChangeTagLevel(tag, sw.id);
-                                setColorPopoverTag(null);
-                              }}
-                            >
-                              {color === sw.id && <Check size={11} />}
-                            </button>
-                          ))}
-                        </div>
                       </div>
                     )}
                   </div>
                 );
               })}
-
-              {/* Prominent Tag Color Palette Manager Button */}
-              {onChangeTagLevel && tagStats.length > 0 && (
-                <div
-                  className="qj-suiji-palette-mgr-wrap"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <button
-                    type="button"
-                    className={
-                      "qj-suiji-pill-palette " +
-                      (paletteManagerOpen ? "active" : "")
-                    }
-                    title="自定义所有标签的背景颜色与常用等级"
-                    onClick={() => {
-                      setColorPopoverTag(null);
-                      setPaletteManagerOpen((v) => !v);
-                    }}
-                  >
-                    <Palette size={12} />
-                    <span>标签配色</span>
-                  </button>
-                  {paletteManagerOpen && (
-                    <div
-                      className="qj-suiji-palette-panel"
-                      role="dialog"
-                      aria-label="标签背景色管理"
-                    >
-                      <div className="qj-suiji-palette-panel-head">
-                        <strong>标签配色</strong>
-                        <span>点击色块即时生效</span>
-                      </div>
-                      <div className="qj-suiji-palette-rows">
-                        {tagStats.map(({ tag }) => {
-                          const level = getSuijiTagLevel(tagLevels, tag);
-                          const color = resolveSuijiTagColor(level);
-                          return (
-                            <div key={tag} className="qj-suiji-palette-row">
-                              <span
-                                className="qj-suiji-tag-pill"
-                                data-tag-color={color}
-                              >
-                                <span
-                                  className="qj-suiji-tag-dot"
-                                  data-tag-color={color}
-                                />
-                                <span>{tag}</span>
-                              </span>
-                              <div className="qj-suiji-palette-row-controls">
-                                <div className="qj-suiji-palette-quick-mini">
-                                  {SUIJI_TAG_LEVELS.map((opt) => (
-                                    <button
-                                      key={opt.id}
-                                      type="button"
-                                      className={
-                                        level === opt.id ? "selected" : ""
-                                      }
-                                      onClick={() =>
-                                        onChangeTagLevel(tag, opt.id)
-                                      }
-                                    >
-                                      {opt.label}
-                                    </button>
-                                  ))}
-                                </div>
-                                <div className="qj-suiji-color-swatches compact">
-                                  {SUIJI_TAG_PALETTE.map((sw) => (
-                                    <button
-                                      key={sw.id}
-                                      type="button"
-                                      className={
-                                        "qj-suiji-color-swatch " +
-                                        (color === sw.id ? "selected" : "")
-                                      }
-                                      style={{ background: sw.swatch }}
-                                      title={sw.label}
-                                      aria-label={`${tag} 设为 ${sw.label}`}
-                                      onClick={() =>
-                                        onChangeTagLevel(tag, sw.id)
-                                      }
-                                    >
-                                      {color === sw.id && <Check size={10} />}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
 
               {tagStats.length < MAX_SUIJI_TAGS &&
                 (headerCreatingTag ? (
@@ -1645,7 +1524,7 @@ export function SuijiPane({
               aria-label="批量删除操作栏"
             >
               <span className="qj-suiji-batch-info">
-                已选择 <strong>{selectedIds.size}</strong> 条随记（可勾选单条或整天）
+                已选择 <strong>{selectedIds.size}</strong> 条闪念（可勾选单条或整天）
               </span>
               <div className="qj-suiji-batch-actions">
                 {selectedIds.size > 0 && (
@@ -1693,14 +1572,14 @@ export function SuijiPane({
           {!android && !batchMode && renderComposerContent(false)}
 
           {loading ? (
-            <p className="search-message">正在读取随记…</p>
+            <p className="search-message">正在读取闪念…</p>
           ) : filteredDays.length === 0 ? (
             <div className="qj-suiji-empty">
               <Sparkles size={24} />
               <p>
                 {days.length === 0
-                  ? "还没有随记。在上方输入框随手记下今天的第一条想法吧。"
-                  : "当前筛选条件下没有匹配的随记。"}
+                  ? "还没有闪念。在上方输入框随手记下今天的第一条想法吧。"
+                  : "当前筛选条件下没有匹配的闪念。"}
               </p>
             </div>
           ) : (
@@ -1708,7 +1587,7 @@ export function SuijiPane({
               {/* Left Sticky Timeline Axis (Year -> Month -> Day) */}
               <aside
                 className="qj-suiji-canvas-rail"
-                aria-label="随记时间轴导航"
+                aria-label="闪念时间轴导航"
               >
                 <div className="qj-suiji-rail-head">
                   <Calendar size={12} />
@@ -1875,7 +1754,7 @@ export function SuijiPane({
                                     "qj-suiji-select-day-btn " +
                                     (allDaySelected ? "checked" : "")
                                   }
-                                  aria-label={`全选 ${day.date} 当天随记`}
+                                  aria-label={`全选 ${day.date} 当天闪念`}
                                   onClick={() => toggleSelectDay(day)}
                                 >
                                   {allDaySelected ? (
@@ -1972,7 +1851,7 @@ export function SuijiPane({
                                           "qj-suiji-entry-checkbox " +
                                           (isSelected ? "checked" : "")
                                         }
-                                        aria-label={`选择 ${entry.time} 的随记`}
+                                        aria-label={`选择 ${entry.time} 的闪念`}
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           toggleSelectEntry(entry.id);
@@ -2030,7 +1909,7 @@ export function SuijiPane({
                                             <button
                                               type="button"
                                               className="danger"
-                                              aria-label="删除随记"
+                                              aria-label="删除闪念"
                                               onClick={() =>
                                                 void handleDeleteEntry(entry)
                                               }
@@ -2046,7 +1925,7 @@ export function SuijiPane({
                                             value={editingContent}
                                             autoFocus
                                             minHeight={72}
-                                            placeholder="编辑随记内容（所见即所得）"
+                                            placeholder="编辑闪念内容（所见即所得）"
                                             onChange={setEditingContent}
                                             onSubmit={() =>
                                               void handleSaveEdit(entry)
@@ -2181,7 +2060,7 @@ export function SuijiPane({
                                   }))
                                 }
                               >
-                                展开当天其余 {hiddenCount} 条随记
+                                展开当天其余 {hiddenCount} 条闪念
                               </button>
                             )}
                             {isDayExpanded &&
@@ -2196,7 +2075,7 @@ export function SuijiPane({
                                     }))
                                   }
                                 >
-                                  收起当天随记
+                                  收起当天闪念
                                 </button>
                               )}
                           </div>
@@ -2234,7 +2113,7 @@ export function SuijiPane({
             <button
               type="button"
               className="qj-suiji-fab"
-              aria-label="快速记一条随记"
+              aria-label="快速记一条闪念"
               onClick={() => {
                 setTagPickerOpen(true);
                 setMobileDrawerOpen(true);
@@ -2254,7 +2133,7 @@ export function SuijiPane({
               >
                 <div className="qj-suiji-drawer-head">
                   <span>
-                    {filter.tag ? `记一条 · ${filter.tag}` : "记一条随记"}
+                    {filter.tag ? `记一条 · ${filter.tag}` : "记一条闪念"}
                   </span>
                   <button
                     type="button"

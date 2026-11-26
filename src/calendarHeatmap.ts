@@ -29,7 +29,7 @@ export function computeHeatmapLevel(total: number): 0 | 1 | 2 | 3 | 4 {
   return 4;
 }
 
-export function formatDateKey(year: number, monthIndex: number, day: number): string {
+function formatDateKey(year: number, monthIndex: number, day: number): string {
   const m = String(monthIndex + 1).padStart(2, "0");
   const d = String(day).padStart(2, "0");
   return `${year}-${m}-${d}`;
@@ -100,8 +100,8 @@ export function formatHeatmapTooltip(
   }
   const parts: string[] = [];
   if (activity.noteCount > 0) parts.push(`${activity.noteCount} 篇笔记`);
-  if (activity.suijiCount > 0) parts.push(`${activity.suijiCount} 条随记`);
-  if (activity.taskCount > 0) parts.push(`${activity.taskCount} 项待办`);
+  if (activity.suijiCount > 0) parts.push(`${activity.suijiCount} 条闪念`);
+  if (activity.taskCount > 0) parts.push(`${activity.taskCount} 项任务`);
   return `${dateLabel} · ${parts.join(" · ")}`;
 }
 

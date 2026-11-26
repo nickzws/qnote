@@ -23,7 +23,7 @@ export function readLastOpened(
     if (parts.some((part) => !part || part === "." || part === ".."))
       return null;
     const filename = parts.pop()!;
-    const format = filename.endsWith(".qingji")
+    const format = filename.endsWith(".qnote")
       ? "qingji"
       : filename.endsWith(".md")
         ? "md"
@@ -31,7 +31,7 @@ export function readLastOpened(
     if (!format) return null;
     return {
       path,
-      name: filename.replace(/\.(qingji|md)$/, ""),
+      name: filename.replace(/\.(qnote|md)$/, ""),
       folder: parts.join("/"),
       format,
     };

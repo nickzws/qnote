@@ -6,15 +6,19 @@ import {
   FileText,
   Home as HomeIcon,
   MessageSquare,
-  PanelLeftClose,
-  PanelLeftOpen,
   Plus,
   Sparkles,
+  Star,
 } from "lucide-react";
 import { isDialogPath, sortDirectoryNotes } from "../folderDirectory";
 import { isSuijiPath } from "../suiji";
 import { listNotes } from "../storage";
+import type { FavoriteEntry } from "../tags";
+import type { SuijiTagLevel } from "../suiji";
 import type { Note } from "../types";
+import { toggleZoomOnDoubleClick } from "../windowZoom";
+import { SidebarExpandButton } from "./SidebarExpandButton";
+import { TagChip } from "./TagPicker";
 
 type HomeChapter = {
   key: string;
@@ -61,19 +65,27 @@ export function groupNotesByChapter(
 export function HomePane({
   root,
   android,
-  sidebarCollapsed,
+  sidebarCollapsed = false,
   showSuijiInFiles = false,
   onToggleSidebar,
   onOpenNote,
   onCreateNote,
+  onToggleFavorite,
+  favorites = [],
+  fileTags = {},
+  tagLevels = {},
 }: {
   root: string;
   android: boolean;
-  sidebarCollapsed: boolean;
+  sidebarCollapsed?: boolean;
   showSuijiInFiles?: boolean;
-  onToggleSidebar: () => void;
+  onToggleSidebar?: () => void;
   onOpenNote: (note: Note) => void;
   onCreateNote: () => void;
+  onToggleFavorite?: (note: Note) => void;
+  favorites?: FavoriteEntry[];
+  fileTags?: Record<string, string[]>;
+  tagLevels?: Record<string, SuijiTagLevel>;
 }) {
   const [allNotes, setAllNotes] = useState<Note[]>([]);
   const [loading, setLoading] = useState(false);
@@ -109,23 +121,23 @@ export function HomePane({
     () => groupNotesByChapter(allNotes, descending),
     [allNotes, descending],
   );
+  const favoritePaths = useMemo(
+    () => new Set(favorites.map((item) => item.path)),
+    [favorites],
+  );
 
   const libName = root.split("/").pop() || "我的笔记";
 
   return (
     <main className="workspace-card">
-      <div className="pen-top-nav">
+      <div
+        className="pen-top-nav"
+        data-tauri-drag-region="deep"
+        onDoubleClick={toggleZoomOnDoubleClick}
+      >
         <div className="pen-nav-left">
-          {sidebarCollapsed && (
-            <button
-              type="button"
-              className="pen-sidebar-toggle"
-              title="展开侧栏"
-              aria-label="展开侧栏"
-              onClick={onToggleSidebar}
-            >
-              <PanelLeftOpen size={16} />
-            </button>
+          {sidebarCollapsed && onToggleSidebar && (
+            <SidebarExpandButton onClick={onToggleSidebar} />
           )}
           <HomeIcon size={15} className="pen-nav-icon" />
           <span className="pen-nav-title">首页</span>
@@ -220,14 +232,49 @@ export function HomePane({
                               note.folder && note.folder.includes("/")
                                 ? note.folder.split("/").slice(1).join(" / ")
                                 : "";
+                            const isFav = favoritePaths.has(note.path);
                             return (
-                              <button
+                              <div
                                 key={note.path}
-                                type="button"
                                 className="home-chapter-row"
+                                role="button"
+                                tabIndex={0}
                                 onClick={() => onOpenNote(note)}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Enter" || event.key === " ") {
+                                    event.preventDefault();
+                                    onOpenNote(note);
+                                  }
+                                }}
                               >
                                 <span className="home-chapter-row-left">
+                                  {onToggleFavorite && (
+                                    <button
+                                      type="button"
+                                      className={
+                                        "qj-home-row-star" +
+                                        (isFav ? " active" : "")
+                                      }
+                                      aria-label={
+                                        isFav
+                                          ? `取消收藏 ${note.name}`
+                                          : `收藏 ${note.name}`
+                                      }
+                                      title={isFav ? "取消收藏" : "收藏"}
+                                      onClick={(event) => {
+                                        event.stopPropagation();
+                                        onToggleFavorite(note);
+                                      }}
+                                      onKeyDown={(event) =>
+                                        event.stopPropagation()
+                                      }
+                                    >
+                                      <Star
+                                        size={13}
+                                        fill={isFav ? "currentColor" : "none"}
+                                      />
+                                    </button>
+                                  )}
                                   {isSuijiPath(note.path) ? (
                                     <Sparkles
                                       size={14}
@@ -252,13 +299,22 @@ export function HomePane({
                                       .md
                                     </span>
                                   )}
+                                  {(fileTags[note.path] || [])
+                                    .slice(0, 2)
+                                    .map((tag) => (
+                                      <TagChip
+                                        key={tag}
+                                        tag={tag}
+                                        levels={tagLevels}
+                                      />
+                                    ))}
                                 </span>
                                 {subFolder && (
                                   <span className="home-chapter-subpath">
                                     {subFolder}
                                   </span>
                                 )}
-                              </button>
+                              </div>
                             );
                           })}
                         </div>

@@ -151,7 +151,7 @@ export function SidebarTaskOverview({
       {/* Global Todo Progress Card */}
       <div className="qj-st-card qj-st-global">
         <div className="qj-st-head">
-          <span className="qj-st-title">全部待办进度</span>
+          <span className="qj-st-title">全部任务进度</span>
           <span className="qj-st-stat">
             {globalDone} / {globalTotal} · {globalPct}%
           </span>
@@ -294,7 +294,7 @@ export function SidebarTaskOverview({
                                 ) : (
                                   <Square size={12} />
                                 )}
-                                <span>{t.text || "空待办项"}</span>
+                                <span>{t.text || "空任务项"}</span>
                               </button>
                             ))}
                           </div>
@@ -320,7 +320,7 @@ export function SidebarTaskOverview({
                       ) : (
                         <Square size={12} />
                       )}
-                      <span>{t.text || "空待办项"}</span>
+                      <span>{t.text || "空任务项"}</span>
                     </button>
                   ))}
                 </div>
@@ -372,7 +372,7 @@ export function SidebarTaskOverview({
       )}
 
       {!loading && globalTotal === 0 && (
-        <p className="search-message">笔记库暂无待办项</p>
+        <p className="search-message">笔记库暂无任务项</p>
       )}
 
       <button

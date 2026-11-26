@@ -105,6 +105,44 @@ describe("仅看高亮提取 (highlights)", () => {
     editor.destroy();
   });
 
+  it("行内代码打断高亮时仍合并为同一处摘录", () => {
+    const editor = createTestEditor({
+      type: "doc",
+      content: [
+        {
+          type: "heading",
+          attrs: { level: 2 },
+          content: [{ type: "text", text: "评审结论" }],
+        },
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "text",
+              text: "测试全绿、零 ",
+              marks: [{ type: "highlight", attrs: { color: "#FEF0C7" } }],
+            },
+            { type: "text", text: "TODO", marks: [{ type: "code" }] },
+            {
+              type: "text",
+              text: "、自建评审流程，可讲的不是功能多少。",
+              marks: [{ type: "highlight", attrs: { color: "#FEF0C7" } }],
+            },
+          ],
+        },
+      ],
+    });
+
+    const result = extractHighlightsFromDoc(editor.state.doc);
+    expect(result.totalCount).toBe(1);
+    expect(result.groups).toHaveLength(1);
+    expect(result.groups[0].items).toHaveLength(1);
+    expect(result.groups[0].items[0].text).toBe(
+      "测试全绿、零 TODO、自建评审流程，可讲的不是功能多少。",
+    );
+    editor.destroy();
+  });
+
   it("支持从背诵答案的 Markdown ==高亮== 语法中提取高亮", () => {
     const item: QAItem = {
       id: "qa-1",
@@ -152,6 +190,21 @@ describe("待办进度条与章节微进度 (TodoProgressBar)", () => {
               attrs: { checked: true },
               content: [
                 { type: "paragraph", content: [{ type: "text", text: "护照" }] },
+                {
+                  type: "taskList",
+                  content: [
+                    {
+                      type: "taskItem",
+                      attrs: { checked: false },
+                      content: [
+                        {
+                          type: "paragraph",
+                          content: [{ type: "text", text: "护照照片" }],
+                        },
+                      ],
+                    },
+                  ],
+                },
               ],
             },
             {
@@ -370,7 +423,7 @@ describe("日历热力图与活跃日期筛选 (calendarHeatmap)", () => {
     const nov7 = nov.cells.find((c) => c?.dateKey === "2025-11-07");
     expect(nov7?.activity.level).toBe(3);
     expect(formatHeatmapTooltip("2025-11-07", nov7!.activity)).toBe(
-      "2025年11月7日 · 1 篇笔记 · 2 条随记 · 1 项待办",
+      "2025年11月7日 · 1 篇笔记 · 2 条闪念 · 1 项任务",
     );
 
     const visible = collectVisibleCalendarDates(["2025-11-07"], "2026-11-24");
@@ -407,8 +460,8 @@ describe("日历热力图与活跃日期筛选 (calendarHeatmap)", () => {
 describe("首页章节目录分组 (HomePane)", () => {
   it("按一级文件夹分组为章节卡片，并将根目录笔记排在最后", () => {
     const notes: Note[] = [
-      { path: "生活/给生活留一点空白.qingji", name: "给生活留一点空白", folder: "生活", format: "qingji" },
-      { path: "工作/项目计划.qingji", name: "项目计划", folder: "工作", format: "qingji" },
+      { path: "生活/给生活留一点空白.qnote", name: "给生活留一点空白", folder: "生活", format: "qingji" },
+      { path: "工作/项目计划.qnote", name: "项目计划", folder: "工作", format: "qingji" },
       { path: "生活/子目录/读书清单.md", name: "读书清单", folder: "生活/子目录", format: "md" },
       { path: "临时备忘.md", name: "临时备忘", folder: "", format: "md" },
     ];

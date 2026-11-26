@@ -7,9 +7,9 @@ import { encodeDocument } from "./model";
 import type { Note } from "./types";
 
 describe("fullTextSearch", () => {
-  it("matches body text in .qingji notes including qaBlock questions", () => {
+  it("matches body text in .qnote notes including qaBlock questions", () => {
     const note: Note = {
-      path: "数学/第一章.qingji",
+      path: "数学/第一章.qnote",
       name: "第一章",
       folder: "数学",
       format: "qingji",

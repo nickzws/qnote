@@ -151,7 +151,6 @@ export function AndroidApp() {
     seq: number;
     initialText?: string;
   } | null>(null);
-
   // Mobile on-demand outline drawer, lock, and save state
   const [noteDocBridge, setNoteDocBridge] = useState<EditorDocBridge | null>(
     null,
@@ -269,7 +268,7 @@ export function AndroidApp() {
     if (dt < 500 && Math.abs(dx) >= 64 && Math.abs(dx) > Math.abs(dy) * 1.5) {
       const idx = TAB_ORDER.indexOf(tab);
       if (idx < 0) return;
-      // Left-to-right swipe (dx > 0) cycles forward (e.g. 日历 -> 文件 -> 随记 -> 待办)
+      // Left-to-right swipe (dx > 0) cycles forward (e.g. 日历 -> 文件 -> 闪念 -> 任务)
       const nextIdx =
         dx > 0
           ? (idx + 1) % TAB_ORDER.length
@@ -528,7 +527,7 @@ export function AndroidApp() {
       }
 
       const targetFolder = kind === "qa" ? DIALOG_FOLDER_NAME : activeFolder;
-      const ext = kind === "qa" ? "qingji" : "md";
+      const ext = kind === "qa" ? "qnote" : "md";
       const filePath = targetFolder
         ? `${targetFolder}/${cleanName}.${ext}`
         : `${cleanName}.${ext}`;
@@ -553,7 +552,7 @@ export function AndroidApp() {
         path: filePath,
         name: cleanName,
         folder: targetFolder,
-        format: ext,
+        format: kind === "qa" ? "qingji" : "md",
       };
       setOverlay({
         kind: "note",
@@ -611,8 +610,6 @@ export function AndroidApp() {
             folders={folders}
             notes={notes}
             android={true}
-            sidebarCollapsed={true}
-            onToggleSidebar={() => {}}
             onOpenFolder={(sub) => setOverlay({ kind: "directory", folder: sub })}
             onOpenNote={(note, heading) => void handleOpenNote(note, heading)}
             onExportDirectory={async () => ""}
@@ -921,7 +918,7 @@ export function AndroidApp() {
         </div>
       </header>
 
-      {/* 4-Tab Segmented Nav: 文件 · 随记 · 待办 · 日历 */}
+      {/* 4-Tab Segmented Nav: 文件 · 闪念 · 任务 · 日历 */}
       <div className="and-nav-wrap">
         <nav
           className="and-segmented-nav"
@@ -946,7 +943,7 @@ export function AndroidApp() {
             onClick={() => setTab("suiji")}
           >
             <Sparkles size={14} />
-            <span>随记</span>
+            <span>闪念</span>
           </button>
           <button
             type="button"
@@ -956,7 +953,7 @@ export function AndroidApp() {
             onClick={() => setTab("tasks")}
           >
             <CircleCheck size={14} />
-            <span>待办</span>
+            <span>任务</span>
           </button>
           <button
             type="button"
@@ -1032,7 +1029,6 @@ export function AndroidApp() {
               root={root}
               android={true}
               query=""
-              sidebarCollapsed={true}
               filter={suijiFilter}
               savedTags={suijiSavedTags}
               tagLevels={suijiTagLevels}
@@ -1051,7 +1047,6 @@ export function AndroidApp() {
                 setSuijiSavedTags(next);
                 saveSuijiTagCollection(root, next);
               }}
-              onToggleSidebar={() => {}}
             />
           </div>
         ) : tab === "tasks" ? (
@@ -1060,8 +1055,6 @@ export function AndroidApp() {
               key={`tasks-${root}-${libraryVersion}`}
               root={root}
               android={true}
-              sidebarCollapsed={true}
-              onToggleSidebar={() => {}}
               onOpenNote={(n) => void handleOpenNote(n)}
             />
           </div>
@@ -1071,8 +1064,6 @@ export function AndroidApp() {
               key={`cal-${root}-${libraryVersion}`}
               root={root}
               android={true}
-              sidebarCollapsed={true}
-              onToggleSidebar={() => {}}
               onOpenNote={(n) => void handleOpenNote(n)}
               onOpenSuijiDate={(dateKey) => {
                 setTab("suiji");

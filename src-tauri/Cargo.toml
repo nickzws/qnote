@@ -25,3 +25,11 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 
 [target.'cfg(target_os = "android")'.dependencies]
 tauri-plugin-notes-saf = { path = "plugins/notes-saf" }
+
+# 以体积优先的 release 构建（桌面端应用不需要符号与回溯信息）
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

@@ -1,7 +1,7 @@
 /**
  * Find the nearest vertically scrollable ancestor container for an element.
  */
-export function findScrollContainer(el: Element): HTMLElement | null {
+function findScrollContainer(el: Element): HTMLElement | null {
   let cur = el.parentElement;
   while (cur) {
     const style = window.getComputedStyle(cur);

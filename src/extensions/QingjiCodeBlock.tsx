@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Node, mergeAttributes, textblockTypeInputRule } from "@tiptap/core";
 import {
   NodeViewContent,
@@ -6,7 +6,7 @@ import {
   ReactNodeViewRenderer,
   type NodeViewProps,
 } from "@tiptap/react";
-import { Check, ChevronDown, Copy } from "lucide-react";
+import { Check, ChevronDown, Copy, ListOrdered } from "lucide-react";
 
 const LANGUAGES = [
   { value: "plaintext", label: "纯文本" },
@@ -22,15 +22,26 @@ const LANGUAGES = [
   { value: "bash", label: "Bash" },
 ];
 
+function countLines(text: string) {
+  let lines = 1;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) lines += 1;
+  }
+  return lines;
+}
+
 function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps) {
   const language = String(node.attrs.language || "plaintext");
-  const showLineNumbers = node.attrs.showLineNumbers !== false;
+  const showLineNumbers = node.attrs.showLineNumbers === true;
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => () => clearTimeout(timerRef.current), []);
 
-  const lineCount = Math.max(1, node.textContent.split("\n").length);
+  const lineCount = useMemo(
+    () => (showLineNumbers ? countLines(node.textContent) : 1),
+    [showLineNumbers, node.textContent],
+  );
 
   const handleCopy = () => {
     const code = node.textContent;
@@ -39,7 +50,7 @@ function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps) {
     }
     setCopied(true);
     clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => setCopied(false), 1800);
+    timerRef.current = setTimeout(() => setCopied(false), 1600);
   };
 
   return (
@@ -63,40 +74,39 @@ function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps) {
         <div className="qj-code-actions">
           <button
             type="button"
-            className="qj-code-action-btn"
+            className={
+              "qj-code-action-btn" + (showLineNumbers ? " is-on" : "")
+            }
+            title={showLineNumbers ? "隐藏行号" : "显示行号"}
+            aria-label={showLineNumbers ? "隐藏行号" : "显示行号"}
+            aria-pressed={showLineNumbers}
             disabled={!editor.isEditable}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() =>
               updateAttributes({ showLineNumbers: !showLineNumbers })
             }
           >
-            行号 {showLineNumbers ? "开" : "关"}
+            <ListOrdered size={14} />
           </button>
           <button
             type="button"
             className="qj-code-copy-btn"
+            title={copied ? "已复制" : "复制代码"}
             aria-label={copied ? "已复制" : "复制代码"}
             onMouseDown={(e) => e.preventDefault()}
             onClick={handleCopy}
           >
-            {copied ? (
-              <>
-                <Check size={14} />
-                <span>已复制</span>
-              </>
-            ) : (
-              <Copy size={14} />
-            )}
+            {copied ? <Check size={14} /> : <Copy size={14} />}
           </button>
         </div>
       </div>
-      <div
-        className={
-          "qj-code-body " + (showLineNumbers ? "with-line-numbers" : "")
-        }
-      >
+      <div className="qj-code-body">
         {showLineNumbers && (
-          <div className="qj-code-gutter" contentEditable={false} aria-hidden="true">
+          <div
+            className="qj-code-gutter"
+            contentEditable={false}
+            aria-hidden="true"
+          >
             {Array.from({ length: lineCount }, (_, i) => (
               <span key={i + 1}>{i + 1}</span>
             ))}
@@ -121,7 +131,7 @@ export const QingjiCodeBlock = Node.create({
   addAttributes() {
     return {
       language: { default: "plaintext" },
-      showLineNumbers: { default: true },
+      showLineNumbers: { default: false },
     };
   },
 
@@ -130,11 +140,7 @@ export const QingjiCodeBlock = Node.create({
   },
 
   renderHTML({ HTMLAttributes }) {
-    return [
-      "pre",
-      mergeAttributes(HTMLAttributes),
-      ["code", {}, 0],
-    ];
+    return ["pre", mergeAttributes(HTMLAttributes), ["code", {}, 0]];
   },
 
   renderMarkdown(node) {
@@ -167,7 +173,10 @@ export const QingjiCodeBlock = Node.create({
       Backspace: () => {
         const { empty, $anchor } = this.editor.state.selection;
         if (!empty || $anchor.parent.type.name !== this.name) return false;
-        if ($anchor.parentOffset === 0 && $anchor.parent.textContent.length === 0) {
+        if (
+          $anchor.parentOffset === 0 &&
+          $anchor.parent.textContent.length === 0
+        ) {
           return this.editor.commands.clearNodes();
         }
         return false;

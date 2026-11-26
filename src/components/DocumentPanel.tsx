@@ -8,7 +8,7 @@ import {
   Highlighter,
   ListTree,
   Paperclip,
-  PanelLeftClose,
+  PanelLeft,
   Square,
   Files,
 } from "lucide-react";
@@ -82,7 +82,7 @@ export function DocumentPanel({
             aria-label="收起侧栏"
             onClick={onCollapse}
           >
-            <PanelLeftClose size={15} />
+            <PanelLeft size={15} />
             <ChevronLeft size={13} />
           </button>
         </div>
@@ -98,40 +98,44 @@ export function DocumentPanel({
           role="tab"
           aria-selected={tab === "outline"}
           className={tab === "outline" ? "active" : ""}
+          title="目录"
+          aria-label="目录"
           onClick={() => setTab("outline")}
         >
-          <ListTree size={embedded ? 13 : 15} />
-          <span>目录</span>
+          <ListTree size={embedded ? 14 : 16} />
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === "tasks"}
           className={tab === "tasks" ? "active" : ""}
+          title="任务"
+          aria-label="任务"
           onClick={() => setTab("tasks")}
         >
-          <CheckSquare size={embedded ? 13 : 15} />
-          <span>待办</span>
+          <CheckSquare size={embedded ? 14 : 16} />
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === "attachments"}
           className={tab === "attachments" ? "active" : ""}
+          title="附件"
+          aria-label="附件"
           onClick={() => setTab("attachments")}
         >
-          <Paperclip size={embedded ? 13 : 15} />
-          <span>附件</span>
+          <Paperclip size={embedded ? 14 : 16} />
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === "subpages"}
           className={tab === "subpages" ? "active" : ""}
+          title="子页面"
+          aria-label="子页面"
           onClick={() => setTab("subpages")}
         >
-          <Files size={embedded ? 13 : 15} />
-          <span>子页面</span>
+          <Files size={embedded ? 14 : 16} />
         </button>
       </div>
 
@@ -141,7 +145,7 @@ export function DocumentPanel({
             {tab === "outline"
               ? "目录"
               : tab === "tasks"
-                ? "待办"
+                ? "任务"
                 : tab === "attachments"
                   ? "附件"
                   : "子页面"}
@@ -161,7 +165,7 @@ export function DocumentPanel({
                 {highlightSections.length ? (
                   highlightSections.map((sec, idx) => (
                     <button
-                      key={`${sec.sectionKey}-${idx}`}
+                      key={`hl-${sec.sectionKey}-${idx}`}
                       type="button"
                       className={
                         "qj-doc-outline-item qj-outline-hl-row " +
@@ -233,7 +237,7 @@ export function DocumentPanel({
                                   ? "partial"
                                   : "empty")
                             }
-                            aria-label={`待办进度 ${done}/${total}`}
+                            aria-label={`任务进度 ${done}/${total}`}
                           >
                             <span className="qj-outline-fraction">
                               {done}/{total}
@@ -296,11 +300,11 @@ export function DocumentPanel({
                   ) : (
                     <Square size={15} className="qj-task-icon" />
                   )}
-                  <span>{item.text || "空待办项"}</span>
+                  <span>{item.text || "空任务项"}</span>
                 </button>
               ))
             ) : (
-              <p className="qj-doc-empty">当前笔记暂无待办</p>
+              <p className="qj-doc-empty">当前笔记暂无任务</p>
             )}
           </div>
         )}

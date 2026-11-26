@@ -13,6 +13,7 @@ import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Color, TextStyle } from "@tiptap/extension-text-style";
+import Code from "@tiptap/extension-code";
 import { Markdown } from "@tiptap/markdown";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { createTable, TableKit } from "@tiptap/extension-table";
@@ -24,8 +25,7 @@ import { QABlock } from "./QABlock";
 import { extractNoteSummary, type QAItem } from "./folderDirectory";
 import { countWordsAndReadingTime } from "./fullTextSearch";
 import {
-  containsTable,
-  preservedTrailingNewlines,
+  preservedMarkdown,
   restoreTrailingNewlines,
 } from "./markdown";
 import { pageCards } from "./PageCards";
@@ -33,14 +33,21 @@ import { ImageGrid } from "./ImageGrid";
 import { insertAfterCurrentBlock } from "./insertBlock";
 import { moveBlockToEdge, moveCurrentBlock } from "./moveBlock";
 import { decorateMarkdownAlerts } from "./markdownAlerts";
-import { isSuijiPath } from "./suiji";
 import { encodeAssetPath } from "./imageMarkdown";
 import { isExternalLink, resolveNoteLink } from "./links";
 import { DeferredSnapshot } from "./deferredSnapshot";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { CellSelection } from "@tiptap/pm/tables";
+import { TextSelection } from "@tiptap/pm/state";
+import {
+  loadPolishSettings,
+  polishDocument,
+  type PolishCounts,
+  type PolishRuleId,
+} from "./documentPolish";
+import { DocumentPolishDialog } from "./components/DocumentPolishDialog";
 import { readNote, writeAndroidNote } from "./storage";
 import { scrollElementToTop } from "./scrollToTop";
-import { markdownTableGuard } from "./markdownTableGuard";
 import {
   DocumentSearch,
   documentSearchKey,
@@ -55,31 +62,37 @@ import {
   Bold,
   CheckSquare,
   ChevronDown,
+  ChevronLeft,
   ChevronUp,
   ChevronsDownUp,
   ChevronsUpDown,
-  Columns2,
+  Eraser,
   Heading2,
   Highlighter,
   List,
   Lock,
-  Plus,
   Quote,
   Redo2,
   Search,
   SlidersHorizontal,
   Undo2,
+  Underline as UnderlineIcon,
   Unlock,
+  Wand2,
   X,
 } from "lucide-react";
 import { Highlight } from "./extensions/Highlight";
+import { Underline, flashUnderlineRange } from "./extensions/Underline";
 import { BlockStyle } from "./extensions/BlockStyle";
 import { mathFormula } from "./extensions/MathFormula";
 import { QingjiCodeBlock } from "./extensions/QingjiCodeBlock";
+import { CodeHighlight } from "./extensions/CodeHighlight";
 import { ToggleBlock } from "./extensions/ToggleBlock";
+import { LeadingEmptyBlock } from "./extensions/LeadingEmptyBlock";
 import {
   TodoProgressBar,
   computeSectionTaskStats,
+  countTasksForScope,
   type SectionTaskInfo,
 } from "./extensions/TodoProgressBar";
 import {
@@ -89,9 +102,15 @@ import {
   type HighlightExtractionResult,
   type HighlightTierId,
 } from "./highlights";
+import {
+  UNDERLINE_TIERS,
+  extractUnderlinesFromDoc,
+  type UnderlineExtractionResult,
+} from "./underlines";
 import { FormatPopover, type ContentWidth } from "./components/FormatPopover";
 import { SelectionToolbar } from "./components/SelectionToolbar";
 import { BlockControls } from "./components/BlockMenu";
+import { TableCellMenu } from "./components/TableCellMenu";
 import type {
   DocAttachmentItem,
   DocHighlightSection,
@@ -99,7 +118,11 @@ import type {
   DocSubpageItem,
   DocTaskItem,
 } from "./components/DocumentPanel";
+import { toggleZoomOnDoubleClick } from "./windowZoom";
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** 行内代码允许与划线等 mark 共存，划线经过代码时不会被跳过。 */
+const InlineCode = Code.extend({ excludes: "" });
 
 export type EditorDocBridge = {
   outline: DocOutlineItem[];
@@ -113,6 +136,13 @@ export type EditorDocBridge = {
   jumpToPos: (pos: number) => void;
   jumpToHighlightSection: (sectionKey: string) => void;
   toggleTask: (pos: number) => void;
+  // 双栏阅读状态（报纸式 CSS column-count: 2）
+  dualColumn: boolean;
+  dualColumnSupported: boolean;
+  toggleDualColumn: () => void;
+  // 滚动位置（用于回到顶部按钮）
+  scrollToTop: () => void;
+  atTop: boolean;
 };
 
 export default function EditorPane({
@@ -132,6 +162,8 @@ export default function EditorPane({
   canGoBack = false,
   backDisabled = false,
   onBack,
+  originBackLabel,
+  onOriginBack,
   onLibraryChanged,
   onDeleted,
   onSavedCopy,
@@ -149,6 +181,9 @@ export default function EditorPane({
   externalEditLocked,
   saveSignal,
   onClosePane,
+  docOutlineOpen = false,
+  onToggleDocOutline,
+  headerExtra,
 }: {
   root: string;
   note: Note;
@@ -166,6 +201,8 @@ export default function EditorPane({
   canGoBack?: boolean;
   backDisabled?: boolean;
   onBack?: () => void;
+  originBackLabel?: string;
+  onOriginBack?: () => void;
   onLibraryChanged: () => Promise<void>;
   onDeleted: () => void;
   onSavedCopy: (copy: Data & { path: string }) => void;
@@ -183,6 +220,10 @@ export default function EditorPane({
   externalEditLocked?: boolean;
   saveSignal?: number;
   onClosePane?: () => void;
+  docOutlineOpen?: boolean;
+  onToggleDocOutline?: () => void;
+  /** 标题栏内的附加控件（收藏星标、标签胶囊等） */
+  headerExtra?: React.ReactNode;
 }) {
   const initialRef = useRef(initial);
   const [originalDocument] = useState(() =>
@@ -263,11 +304,48 @@ export default function EditorPane({
   const [formulaOpen, setFormulaOpen] = useState(false);
   const [formulaLatex, setFormulaLatex] = useState("");
   const [formulaEditPos, setFormulaEditPos] = useState<number | null>(null);
+  const [tableMenu, setTableMenu] = useState<{
+    top: number;
+    left: number;
+  } | null>(null);
+  const [polishOpen, setPolishOpen] = useState(false);
+  const [polishRules, setPolishRules] = useState<PolishRuleId[]>([]);
+  const [polishTableFit, setPolishTableFit] = useState<
+    "narrow" | "standard" | "wide"
+  >("standard");
+  const [polishPreview, setPolishPreview] = useState<{
+    doc: ProseMirrorNode;
+    counts: PolishCounts;
+  } | null>(null);
   const editorContainerRef = useRef<HTMLDivElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const paperRef = useRef<HTMLDivElement>(null);
+  const [paperWidth, setPaperWidth] = useState(0);
   const formatMenuRef = useRef<HTMLDivElement>(null);
   const openPageRef = useRef(onOpenPage);
-  const localScrollRef = useRef<HTMLElement | null>(null);
-  const documentElementRef = scrollRef ?? localScrollRef;
+  const localScrollRef = useRef<HTMLDivElement | null>(null);
+  /** 真正发生垂直滚动的容器（.paper-workspace），在 JSX 里绑定 ref */
+  const scrollHostRef = useRef<HTMLDivElement | null>(null);
+  const documentElementRef = (scrollRef ?? localScrollRef) as React.RefObject<HTMLElement>;
+  const [scrollAtTop, setScrollAtTop] = useState(true);
+  const [scrollAtBottom, setScrollAtBottom] = useState(false);
+  // 监听文档滚动位置，驱动"回到顶部"按钮显隐
+  useEffect(() => {
+    const el = scrollHostRef.current;
+    if (!el) return;
+    const onScroll = () => {
+      const atTop = el.scrollTop <= 8;
+      // 用小数比较避免内容轻微变化造成来回抖动；bottom 阈值留 16px 余量
+      const atBottom =
+        el.scrollHeight - el.scrollTop - el.clientHeight <= 16;
+      setScrollAtTop((prev) => (prev === atTop ? prev : atTop));
+      setScrollAtBottom((prev) => (prev === atBottom ? prev : atBottom));
+    };
+    onScroll();
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [note.path]);
   openPageRef.current = onOpenPage;
   const onDocBridgeRef = useRef(onDocBridge);
   onDocBridgeRef.current = onDocBridge;
@@ -320,7 +398,6 @@ export default function EditorPane({
   const sourceStateRef = useRef(source);
   sourceStateRef.current = source;
   const [markdownSafe, setMarkdownSafe] = useState(false);
-  const [markdownHasTable, setMarkdownHasTable] = useState(false);
   const [insertMenu, setInsertMenu] = useState(false);
   const [insertCoords, setInsertCoords] = useState<{
     top: number;
@@ -350,7 +427,6 @@ export default function EditorPane({
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const outlineMenuRef = useRef<HTMLDivElement>(null);
   const fileMenuRef = useRef<HTMLDivElement>(null);
-  const [outline, setOutline] = useState<DocOutlineItem[]>([]);
   const [qaStats, setQaStats] = useState<{
     total: number;
     allCollapsed: boolean;
@@ -360,6 +436,34 @@ export default function EditorPane({
   >("full");
   const highlightOnly = highlightViewMode === "only";
   const highlightSplit = highlightViewMode === "split";
+  const [underlineViewMode, setUnderlineViewMode] = useState<
+    "full" | "split" | "only"
+  >("full");
+  const underlineOnly = underlineViewMode === "only";
+  const underlineSplit = underlineViewMode === "split";
+  const underlineOnlyRef = useRef(false);
+  underlineOnlyRef.current = underlineOnly;
+  // 进入「仅看高亮 / 仅看划线」时回到顶部，避免沿用正文的滚动位置
+  useEffect(() => {
+    if (!highlightOnly && !underlineOnly) return;
+    const el = scrollHostRef.current;
+    if (el) el.scrollTop = 0;
+  }, [highlightOnly, underlineOnly]);
+  // 两种"抽取视图"模式互斥
+  const setHighlightViewModeExclusive = useCallback(
+    (next: "full" | "split" | "only") => {
+      setHighlightViewMode(next);
+      if (next !== "full") setUnderlineViewMode("full");
+    },
+    [],
+  );
+  const setUnderlineViewModeExclusive = useCallback(
+    (next: "full" | "split" | "only") => {
+      setUnderlineViewMode(next);
+      if (next !== "full") setHighlightViewMode("full");
+    },
+    [],
+  );
   const [splitWidth, setSplitWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem("qingji.split-width"));
@@ -369,6 +473,11 @@ export default function EditorPane({
     }
   });
   const [activeExcerptId, setActiveExcerptId] = useState<string | null>(null);
+  const [activeUnderlineExcerptId, setActiveUnderlineExcerptId] = useState<
+    string | null
+  >(null);
+  const jumpFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpFlashElRef = useRef<Element | null>(null);
   const [dualColumn, setDualColumn] = useState<boolean>(() => {
     try {
       return localStorage.getItem("qingji.dual-column") === "1";
@@ -376,7 +485,23 @@ export default function EditorPane({
       return false;
     }
   });
-  const effectiveDualColumn = dualColumn && !mobileMode;
+  // 文件不支持预览、或当前面板放不下双栏时，不提供双栏阅读
+  const dualColumnSupported =
+    !mobileMode &&
+    !unsupported &&
+    !source &&
+    (paperWidth === 0 || paperWidth >= 700);
+  const effectiveDualColumn = dualColumn && dualColumnSupported;
+  useEffect(() => {
+    const element = paperRef.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? 0;
+      setPaperWidth((prev) => (Math.abs(prev - width) > 4 ? width : prev));
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   const toggleDualColumn = () => {
     setDualColumn((prev) => {
       const next = !prev;
@@ -424,6 +549,11 @@ export default function EditorPane({
       headingCounts: {},
       headingPosCounts: {},
     });
+  const [underlineSummary, setUnderlineSummary] =
+    useState<UnderlineExtractionResult>({
+      totalCount: 0,
+      groups: [],
+    });
   const highlightColorStats = useMemo(() => {
     const map = new Map<string, number>();
     for (const g of highlightSummary.groups) {
@@ -459,8 +589,8 @@ export default function EditorPane({
     ["heading4", "四级标题"],
     ["list", "列表"],
     ["ordered-list", "编号列表"],
-    ["task-list", "待办列表"],
-    ["progress-bar", "待办进度条"],
+    ["task-list", "任务列表"],
+    ["progress-bar", "任务进度条"],
     ["quote", "引用"],
     ["code", "代码块"],
     ["divider", "分隔线"],
@@ -510,6 +640,13 @@ export default function EditorPane({
       document.removeEventListener("keydown", closeOnEscape);
     };
   }, [outlineOpen, fileMenuOpen, formatOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (jumpFlashTimerRef.current) clearTimeout(jumpFlashTimerRef.current);
+      jumpFlashElRef.current?.classList.remove("qj-jump-flash");
+    };
+  }, []);
   const setSaveState = useCallback(
     (s: SaveState) => {
       statusRef.current = s;
@@ -570,7 +707,8 @@ export default function EditorPane({
     (value: string) => {
       if (reloadingRef.current) return;
       latest.current = value;
-      setText(value);
+      // .qnote 的 runtime 文本只用于保存，不必进入 React state 触发整页重渲染
+      if (note.format === "md") setText(value);
       setSaveState(
         value === saved.current &&
           !saving.current &&
@@ -583,13 +721,13 @@ export default function EditorPane({
         void save();
       }, 700);
     },
-    [save, setSaveState],
+    [save, setSaveState, note.format],
   );
   const queueRef = useRef(queue);
   queueRef.current = queue;
   if (!snapshotRef.current) {
     snapshotRef.current = new DeferredSnapshot(
-      150,
+      250,
       (doc: ProseMirrorNode) =>
         encodeDocument(doc.toJSON(), documentRef.current),
       (value) => queueRef.current(value),
@@ -715,12 +853,19 @@ export default function EditorPane({
       document.removeEventListener("visibilitychange", onVisibilityOrBlur);
     };
   }, [readOnly, android, save]);
+  const formulaExtension = mathFormula((pos, latex) => {
+    setFormulaEditPos(pos);
+    setFormulaLatex(latex);
+    setFormulaOpen(true);
+  });
   const editor = useEditor(
     {
       extensions: [
         StarterKit.configure({
+          underline: false,
           link: { openOnClick: false },
-          ...(note.format === "qingji" ? { codeBlock: false } : {}),
+          // 轻记笔记用自定义行内代码：允许叠加划线（默认 Code 会排斥所有其它 mark）
+          ...(note.format === "qingji" ? { codeBlock: false, code: false } : {}),
         }),
         Placeholder.configure({ placeholder: "开始写作…" }),
         ...(note.format === "qingji"
@@ -728,34 +873,27 @@ export default function EditorPane({
               TextStyle,
               Color,
               Highlight,
+              Underline,
+              InlineCode,
               BlockStyle,
               QingjiCodeBlock,
-              mathFormula((pos, latex) => {
-                setFormulaEditPos(pos);
-                setFormulaLatex(latex);
-                setFormulaOpen(true);
-              }),
+              formulaExtension,
             ]
           : mobileMode
-            ? [Highlight]
-            : []),
+            ? [Highlight, formulaExtension]
+            : [formulaExtension]),
         Markdown,
         DocumentSearch,
+        CodeHighlight,
         TaskList,
         TaskItem.configure({ nested: true }),
-        TableKit,
-        ...(note.format === "md"
-          ? [
-              markdownTableGuard(() =>
-                setExportMessage(
-                  "Markdown 表格请使用源码编辑；已保留当前内容。",
-                ),
-              ),
-            ]
-          : []),
+        TableKit.configure({
+          table: { resizable: true, cellMinWidth: 60, handleWidth: 8 },
+        }),
         Callout,
         QABlock,
         ToggleBlock,
+        LeadingEmptyBlock,
         TodoProgressBar,
         ImageGrid,
         noteImage(root, note.path, android || readOnly),
@@ -789,33 +927,19 @@ export default function EditorPane({
             latest.current === initialRef.current.content &&
             !saving.current
           ) {
-            let hasTable = false;
-            editor.state.doc.descendants((n) => {
-              if (n.type.name === "table") {
-                hasTable = true;
-                return false;
-              }
-              return true;
-            });
-            setMarkdownHasTable(hasTable);
-            if (hasTable) {
+            const suffix = preservedMarkdown(
+              initialRef.current.content,
+              editor.getMarkdown(),
+            );
+            if (suffix !== null || mobileMode) {
+              markdownSuffixRef.current = suffix ?? "";
+              markdownSafeRef.current = true;
+              setMarkdownSafe(true);
+              setSource(false);
+              editor.setEditable(true, false);
+            } else {
               setSource(false);
               editor.setEditable(false, false);
-            } else {
-              const suffix = preservedTrailingNewlines(
-                initialRef.current.content,
-                editor.getMarkdown(),
-              );
-              if (suffix !== null || mobileMode) {
-                markdownSuffixRef.current = suffix ?? "";
-                markdownSafeRef.current = true;
-                setMarkdownSafe(true);
-                setSource(false);
-                editor.setEditable(true, false);
-              } else {
-                setSource(false);
-                editor.setEditable(false, false);
-              }
             }
           }
         }
@@ -845,7 +969,13 @@ export default function EditorPane({
           );
       },
       editorProps: {
-        attributes: { class: "prose" },
+        // 关闭系统拼写检查：WKWebView 对长文逐次检查会显著拖慢中文输入
+        attributes: {
+          class: "prose",
+          spellcheck: "false",
+          autocorrect: "off",
+          autocapitalize: "off",
+        },
         handleClick(view, _pos, event) {
           const target =
             event.target instanceof Element ? event.target.closest("a") : null;
@@ -916,6 +1046,24 @@ export default function EditorPane({
           return true;
         },
         handleKeyDown(view, event) {
+          // 光标在正文最开头时按上键，回到标题输入框
+          if (
+            event.key === "ArrowUp" &&
+            !event.shiftKey &&
+            !event.metaKey &&
+            !event.ctrlKey &&
+            !event.altKey
+          ) {
+            const { selection } = view.state;
+            const titleInput = titleInputRef.current;
+            if (titleInput && selection.empty && selection.from <= 1) {
+              event.preventDefault();
+              titleInput.focus();
+              const end = titleInput.value.length;
+              titleInput.setSelectionRange(end, end);
+              return true;
+            }
+          }
           const isSlashKey =
             event.key === "/" ||
             (event.code === "Slash" &&
@@ -1039,15 +1187,62 @@ export default function EditorPane({
       sourceRef.current?.setSelectionRange(match.from, match.to);
     }
   };
+
+  // 高亮摘录跳转：把目标块滚到接近顶部，并用短促的强调动效提示位置
+  const flashJumpTarget = (el: Element | null) => {
+    if (!(el instanceof HTMLElement)) return;
+    if (jumpFlashTimerRef.current) clearTimeout(jumpFlashTimerRef.current);
+    const previous = jumpFlashElRef.current;
+    if (previous && previous !== el) previous.classList.remove("qj-jump-flash");
+    el.classList.remove("qj-jump-flash");
+    // 强制 reflow，保证连续点击同一块时动画会重新播放
+    void el.offsetWidth;
+    el.classList.add("qj-jump-flash");
+    jumpFlashElRef.current = el;
+    jumpFlashTimerRef.current = setTimeout(() => {
+      el.classList.remove("qj-jump-flash");
+      if (jumpFlashElRef.current === el) jumpFlashElRef.current = null;
+      jumpFlashTimerRef.current = null;
+    }, 1600);
+  };
+
+  const jumpToHighlightPos = (pos: number) => {
+    if (!editor || editor.isDestroyed) return;
+    const safe = Math.min(pos + 1, editor.state.doc.content.size);
+    if (editor.isEditable && !mobileMode) {
+      editor.commands.setTextSelection(safe);
+      if (editor.view.dom instanceof HTMLElement) {
+        editor.view.dom.focus({ preventScroll: true });
+      }
+    }
+    requestAnimationFrame(() => {
+      if (!editor || editor.isDestroyed) return;
+      let domNode: Node | null = null;
+      try {
+        domNode = editor.view.nodeDOM(pos);
+      } catch {
+        domNode = null;
+      }
+      const base =
+        domNode instanceof Element ? domNode : domNode?.parentElement ?? null;
+      const block =
+        base?.closest("p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, td, th") ??
+        base;
+      if (!block || !editor.view.dom.contains(block)) return;
+      scrollElementToTop(block, 28);
+      flashJumpTarget(block);
+    });
+  };
+
   useLayoutEffect(() => {
-    const element = documentElementRef.current;
+    const element = scrollHostRef.current;
     if (!editor || !element) return;
     element.scrollTop = initialScrollTop;
     const frame = requestAnimationFrame(() => {
       element.scrollTop = initialScrollTop;
     });
     return () => cancelAnimationFrame(frame);
-  }, [editor, documentElementRef, initialScrollTop]);
+  }, [editor, initialScrollTop]);
   useEffect(() => {
     if (!editor) {
       onDocBridgeRef.current?.(null);
@@ -1065,6 +1260,8 @@ export default function EditorPane({
       );
       const hl = extractHighlightsFromDoc(editor.state.doc);
       setHighlightSummary(hl);
+      const ul = extractUnderlinesFromDoc(editor.state.doc);
+      setUnderlineSummary(ul);
       let qaTotal = 0;
       let qaCollapsedCount = 0;
       editor.state.doc.descendants((node, pos) => {
@@ -1154,12 +1351,10 @@ export default function EditorPane({
         total: qaTotal,
         allCollapsed: qaTotal > 0 && qaCollapsedCount === qaTotal,
       });
-      setDocTaskStats({
-        done: tasks.filter((t) => t.checked).length,
-        total: tasks.length,
-      });
+      setDocTaskStats(
+        countTasksForScope(editor.state.doc, 0, "document"),
+      );
       setWordStats(countWordsAndReadingTime(editor.getText()));
-      setOutline(headings);
       const highlightSections: DocHighlightSection[] = hl.groups.map((g) => ({
         sectionKey: g.sectionKey,
         sectionTitle: g.sectionTitle,
@@ -1167,6 +1362,7 @@ export default function EditorPane({
         level: g.headingLevel,
         pos: g.sectionPos,
       }));
+      const ulRes = extractUnderlinesFromDoc(editor.state.doc);
       const scrollEditorPosToTop = (pos: number, shouldFocus = true) => {
         if (editor.isDestroyed) return;
         const safe = Math.min(pos + 1, editor.state.doc.content.size);
@@ -1204,7 +1400,11 @@ export default function EditorPane({
         highlightSections,
         jumpToPos: (pos: number) => {
           const wasHighlightOnly = highlightOnly;
-          setHighlightViewMode("full");
+          const wasUnderlineOnly = underlineOnlyRef.current;
+          setHighlightViewModeExclusive("full");
+          if (wasUnderlineOnly) {
+            setUnderlineViewMode("full");
+          }
           const runJump = () => {
             // Auto-expand collapsed qaBlock if jumping to it or a heading inside it
             let expandedQa = false;
@@ -1242,7 +1442,7 @@ export default function EditorPane({
               doScroll();
             }
           };
-          if (wasHighlightOnly) {
+          if (wasHighlightOnly || wasUnderlineOnly) {
             requestAnimationFrame(() => requestAnimationFrame(runJump));
           } else {
             requestAnimationFrame(runJump);
@@ -1267,11 +1467,21 @@ export default function EditorPane({
             }),
           );
         },
+        dualColumn,
+        dualColumnSupported,
+        toggleDualColumn: toggleDualColumn,
+        scrollToTop: () => {
+          const el = scrollHostRef.current;
+          if (!el) return;
+          el.scrollTo({ top: 0, behavior: "smooth" });
+        },
+        atTop: scrollAtTop,
       });
     };
     const schedule = () => {
       clearTimeout(timerId);
-      timerId = setTimeout(extractAndPublish, 220);
+      // 目录 / 高亮 / 字数等统计与输入解耦，避免打字过程中做全量扫描
+      timerId = setTimeout(extractAndPublish, 600);
     };
     const initRaf = requestAnimationFrame(extractAndPublish);
     editor.on("update", schedule);
@@ -1281,7 +1491,7 @@ export default function EditorPane({
       editor.off("update", schedule);
       onDocBridgeRef.current?.(null);
     };
-  }, [editor, editLocked, highlightOnly]);
+  }, [editor, editLocked, highlightOnly, dualColumn, scrollAtTop]);
   const importImages = async (files: string[], grouped: boolean) => {
     if (
       !editor ||
@@ -1377,6 +1587,77 @@ export default function EditorPane({
     if (!insertAfterCurrentBlock(editor, table.toJSON()))
       setExportMessage("无法在当前位置插入表格。");
   };
+
+  const runPolishPreview = useCallback(
+    (ids: PolishRuleId[]) => {
+      if (!editor || editor.isDestroyed) return;
+      const settings = loadPolishSettings();
+      const result = polishDocument(editor.state.doc, editor.schema, {
+        rules: ids,
+        tableFit: settings.tableFit,
+        availableWidth:
+          (editor.view.dom as HTMLElement).clientWidth - 8,
+      });
+      setPolishRules(ids);
+      setPolishTableFit(settings.tableFit);
+      setPolishPreview(result);
+    },
+    [editor],
+  );
+
+  const openPolish = useCallback(() => {
+    if (!editor || editor.isDestroyed || !editor.isEditable) return;
+    setFileMenuOpen(false);
+    setFormatOpen(false);
+    setInsertMenu(false);
+    setOutlineOpen(false);
+    setPolishOpen(true);
+    runPolishPreview(loadPolishSettings().rules);
+  }, [editor, runPolishPreview]);
+
+  const openPolishRef = useRef(openPolish);
+  openPolishRef.current = openPolish;
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || !event.shiftKey) return;
+      if (event.key.toLowerCase() !== "l") return;
+      event.preventDefault();
+      openPolishRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const togglePolishRule = (rule: PolishRuleId) => {
+    const next = polishRules.includes(rule)
+      ? polishRules.filter((item) => item !== rule)
+      : [...polishRules, rule];
+    runPolishPreview(next);
+  };
+
+  const applyPolish = () => {
+    if (!editor || editor.isDestroyed || !polishPreview) return;
+    const { state, view } = editor;
+    if (polishPreview.doc.eq(state.doc)) {
+      setPolishOpen(false);
+      setPolishPreview(null);
+      return;
+    }
+    const position = state.selection.from;
+    const tr = state.tr.replaceWith(
+      0,
+      state.doc.content.size,
+      polishPreview.doc.content,
+    );
+    tr.setSelection(
+      TextSelection.near(tr.doc.resolve(Math.min(position, tr.doc.content.size))),
+    );
+    view.dispatch(tr);
+    setPolishOpen(false);
+    setPolishPreview(null);
+    setPolishRules([]);
+  };
   const insertBlock = (kind: string) => {
     if (!editor) return;
     const chain = editor.chain().focus();
@@ -1412,7 +1693,7 @@ export default function EditorPane({
     else if (kind === "progress-bar")
       insertAfterCurrentBlock(editor, {
         type: "todoProgressBar",
-        attrs: { title: `${note.name} · 待办进度`, scope: "document" },
+        attrs: { title: `${note.name} · 任务进度`, scope: "document" },
       });
     else if (kind === "quote") chain.toggleBlockquote().run();
     else if (kind === "code") chain.toggleCodeBlock().run();
@@ -1920,6 +2201,18 @@ export default function EditorPane({
     !unsupported &&
     Boolean(editor) &&
     (note.format === "qingji" || (!source && markdownSafe));
+  // 锁定阅读时仍允许划词标记高亮（只改标记，不改正文）
+  const highlightWhileLocked =
+    editLocked &&
+    !readOnly &&
+    !isPresentation &&
+    !reloading &&
+    !imageImporting &&
+    !creatingPages &&
+    !unsupported &&
+    Boolean(editor) &&
+    note.format === "qingji" &&
+    !source;
 
   const openLinkDialog = () => {
     if (!editor) return;
@@ -1959,11 +2252,12 @@ export default function EditorPane({
   return (
     <main
       className={
-        "document " +
+        "document qj-note-doc " +
         (writingMode ? "is-writing-mode " : "") +
         (isPresentation ? "is-presentation-mode" : "")
       }
       ref={documentElementRef}
+      data-tauri-drag-region="false"
     >
       {writingMode && onToggleWritingMode && (
         <div className="qj-writing-exit-zone">
@@ -1988,8 +2282,25 @@ export default function EditorPane({
         </div>
       )}
       {!(writingMode || isPresentation) && (
-      <header className="document-bar">
+      <header
+        className="document-bar qj-note-bar"
+        data-tauri-drag-region="deep"
+        onDoubleClick={toggleZoomOnDoubleClick}
+      >
         <div className="document-location">
+          {onOriginBack && (
+            <button
+              type="button"
+              className="qj-origin-back"
+              aria-label={`返回${originBackLabel || "上一页"}`}
+              title={`返回${originBackLabel || "上一页"}`}
+              disabled={backDisabled}
+              onClick={onOriginBack}
+            >
+              <ChevronLeft size={14} />
+              <span>{originBackLabel || "返回"}</span>
+            </button>
+          )}
           {canGoBack && (
             <button
               className="back-page"
@@ -2004,6 +2315,7 @@ export default function EditorPane({
           <span>
             {note.folder || "我的笔记"} / {note.name}
           </span>
+          {headerExtra}
           <span
             title={
               readOnly
@@ -2128,6 +2440,19 @@ export default function EditorPane({
               )}
             </div>
           )}
+          {canVisualEdit && editor && !mobileMode && (
+            <button
+              type="button"
+              className="qj-format-btn qj-polish-btn"
+              title="整理文档格式（⌘⇧L）"
+              aria-label="整理文档格式"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={openPolish}
+            >
+              <Wand2 size={15} />
+              <span>整理</span>
+            </button>
+          )}
           {!source && editor && qaStats.total > 0 && (
             <button
               type="button"
@@ -2201,6 +2526,18 @@ export default function EditorPane({
             </button>
             {fileMenuOpen && (
               <div className="outline-list">
+                {onToggleDocOutline && (
+                  <button
+                    type="button"
+                    className={docOutlineOpen ? "active" : ""}
+                    onClick={() => {
+                      setFileMenuOpen(false);
+                      onToggleDocOutline();
+                    }}
+                  >
+                    {docOutlineOpen ? "隐藏目录" : "显示目录"}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -2214,7 +2551,18 @@ export default function EditorPane({
                 >
                   查找当前笔记（⌘F）
                 </button>
-                {onToggleWritingMode && !mobileMode && (
+                {canVisualEdit && editor && !editLocked && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFileMenuOpen(false);
+                      openPolish();
+                    }}
+                  >
+                    整理文档格式（⌘⇧L）
+                  </button>
+                )}
+                {onToggleWritingMode && !mobileMode && !editLocked && (
                   <button
                     type="button"
                     className={writingMode ? "active" : ""}
@@ -2238,10 +2586,12 @@ export default function EditorPane({
                     {isPresentation ? "退出展示模式" : "展示模式（全屏预览）"}
                   </button>
                 )}
-                {!source && editor && !mobileMode && (
+                {!source && editor && dualColumnSupported && (
                   <button
                     type="button"
-                    className={dualColumn ? "active" : ""}
+                    className={
+                      "qj-fm-dual-column" + (dualColumn ? " is-active" : "")
+                    }
                     onClick={() => {
                       setFileMenuOpen(false);
                       toggleDualColumn();
@@ -2260,8 +2610,8 @@ export default function EditorPane({
                         className={highlightOnly ? "active" : ""}
                         onClick={() => {
                           setFileMenuOpen(false);
-                          setHighlightViewMode((m) =>
-                            m === "only" ? "full" : "only",
+                          setHighlightViewModeExclusive(
+                            highlightOnly ? "full" : "only",
                           );
                         }}
                       >
@@ -2274,8 +2624,8 @@ export default function EditorPane({
                         className={highlightSplit ? "active" : ""}
                         onClick={() => {
                           setFileMenuOpen(false);
-                          setHighlightViewMode((m) =>
-                            m === "split" ? "full" : "split",
+                          setHighlightViewModeExclusive(
+                            highlightSplit ? "full" : "split",
                           );
                         }}
                       >
@@ -2283,6 +2633,36 @@ export default function EditorPane({
                       </button>
                     </>
                   )}
+                {!source && editor && underlineSummary.totalCount > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      className={underlineOnly ? "active" : ""}
+                      onClick={() => {
+                        setFileMenuOpen(false);
+                        setUnderlineViewModeExclusive(
+                          underlineOnly ? "full" : "only",
+                        );
+                      }}
+                    >
+                      {underlineOnly
+                        ? "返回全文"
+                        : `仅看划线（${underlineSummary.totalCount}）`}
+                    </button>
+                    <button
+                      type="button"
+                      className={underlineSplit ? "active" : ""}
+                      onClick={() => {
+                        setFileMenuOpen(false);
+                        setUnderlineViewModeExclusive(
+                          underlineSplit ? "full" : "split",
+                        );
+                      }}
+                    >
+                      {underlineSplit ? "退出划线对照" : "划线对照"}
+                    </button>
+                  </>
+                )}
                 {onStartNoteRecitation &&
                   editor &&
                   (qaStats.total > 0 || hasMdQa) && (
@@ -2312,7 +2692,7 @@ export default function EditorPane({
                       背诵模式
                     </button>
                   )}
-                {!readOnly && (
+                {!readOnly && !editLocked && (
                   <>
                     <div className="qj-menu-divider" />
                     <button
@@ -2386,13 +2766,11 @@ export default function EditorPane({
                     decorateMarkdownAlerts(editor.getJSON()),
                     { emitUpdate: false },
                   );
-                  const suffix = preservedTrailingNewlines(
+                  const suffix = preservedMarkdown(
                     text,
                     editor.getMarkdown(),
                   );
-                  const hasTable = containsTable(editor.getJSON());
-                  setMarkdownHasTable(hasTable);
-                  const safe = suffix !== null && !hasTable;
+                  const safe = suffix !== null;
                   markdownSuffixRef.current = suffix || "";
                   markdownSafeRef.current = safe;
                   setMarkdownSafe(safe);
@@ -2851,12 +3229,15 @@ export default function EditorPane({
       <div
         className={
           "qj-editor-split-wrap" +
-          (highlightSplit && !source && editor ? " is-split" : "")
+          ((highlightSplit || underlineSplit) && !source && editor
+            ? " is-split"
+            : "")
         }
       >
-        <div className="paper-workspace">
+        <div ref={scrollHostRef} className="paper-workspace">
         <article className="paper-sheet">
           <div
+            ref={paperRef}
             className={
               "paper paper-" +
               contentWidth +
@@ -2874,6 +3255,7 @@ export default function EditorPane({
             {!readOnly && !editLocked ? (
               <input
                 type="text"
+                ref={titleInputRef}
                 className="paper-title paper-title-input"
                 aria-label="笔记标题"
                 value={inlineTitle}
@@ -2889,6 +3271,14 @@ export default function EditorPane({
                   if (e.key === "Enter") {
                     e.preventDefault();
                     e.currentTarget.blur();
+                  } else if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    if (source) {
+                      sourceRef.current?.focus();
+                      sourceRef.current?.setSelectionRange(0, 0);
+                    } else if (editor && !editor.isDestroyed) {
+                      editor.chain().focus("start").run();
+                    }
                   } else if (e.key === "Escape") {
                     setInlineTitle(note.name);
                     e.currentTarget.blur();
@@ -2909,7 +3299,7 @@ export default function EditorPane({
                   className={
                     "qj-doc-todo-indicator " + (allDone ? "complete" : "")
                   }
-                  aria-label={`本文待办进度 ${pct}%（${docTaskStats.done}/${docTaskStats.total}）`}
+                  aria-label={`本文任务进度 ${pct}%（${docTaskStats.done}/${docTaskStats.total}）`}
                 >
                   <span
                     className={
@@ -2948,16 +3338,15 @@ export default function EditorPane({
               <>
                 {note.format === "md" && !readOnly && !markdownSafe && (
                   <p className="hint">
-                    {markdownHasTable
-                      ? "Markdown 表格暂以只读方式预览；请切换源码编辑。"
-                      : "当前不能确认转换后原文完全一致，暂以只读预览显示；请切换源码编辑。"}
+                    当前不能确认转换后原文完全一致，暂以只读预览显示；请切换源码编辑。
                   </p>
                 )}
                 {editor && (
                   <SelectionToolbar
                     editor={editor}
                     isQingji={note.format === "qingji"}
-                    editable={canVisualEdit}
+                    editable={canVisualEdit || highlightWhileLocked}
+                    highlightOnly={highlightWhileLocked}
                     onOpenLink={openLinkDialog}
                     formulaOpen={formulaOpen}
                     formulaLatex={formulaLatex}
@@ -3156,7 +3545,30 @@ export default function EditorPane({
                 )}
                 <div
                   ref={editorContainerRef}
-                  className={"editor-host" + (highlightOnly ? " is-hidden" : "")}
+                  className={
+                    "editor-host" +
+                    (highlightOnly || underlineOnly ? " is-hidden" : "")
+                  }
+                  onContextMenu={(e) => {
+                    if (!editor || editor.isDestroyed || !canVisualEdit) return;
+                    const target = e.target as HTMLElement | null;
+                    if (!target?.closest("table")) return;
+                    const coords = editor.view.posAtCoords({
+                      left: e.clientX,
+                      top: e.clientY,
+                    });
+                    if (!coords) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setFormatOpen(false);
+                    setInsertMenu(false);
+                    setOutlineOpen(false);
+                    setFileMenuOpen(false);
+                    if (!(editor.state.selection instanceof CellSelection)) {
+                      editor.commands.setTextSelection(coords.pos);
+                    }
+                    setTableMenu({ top: e.clientY, left: e.clientX });
+                  }}
                   style={{
                     color:
                       note.format === "qingji" &&
@@ -3191,8 +3603,91 @@ export default function EditorPane({
                     />
                   )}
                   <EditorContent editor={editor} />
+                  {tableMenu && editor && isInTable && (
+                    <TableCellMenu
+                      editor={editor}
+                      position={tableMenu}
+                      onClose={() => setTableMenu(null)}
+                      onInsertFormula={() => {
+                        setTableMenu(null);
+                        openFormula();
+                      }}
+                    />
+                  )}
                 </div>
-                {canVisualEdit && !highlightOnly && (
+                {underlineOnly && (
+                  <div className="qj-highlight-summary qj-editor-highlight-summary qj-underline-summary">
+                    <div className="qj-highlight-banner">
+                      <div className="qj-highlight-banner-left">
+                        <UnderlineIcon size={14} />
+                        <span>
+                          {underlineSummary.totalCount > 0
+                            ? `已汇总本文 ${underlineSummary.totalCount} 处划线标注 · 当前为只读复盘视图`
+                            : "当前笔记暂无划线标注 · 当前为只读复盘视图"}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="qj-highlight-banner-action"
+                        onClick={() => setUnderlineViewModeExclusive("full")}
+                      >
+                        返回全文编辑
+                      </button>
+                    </div>
+                    <div className="qj-highlight-groups">
+                      {underlineSummary.groups.length === 0 ? (
+                        <p className="qj-highlight-empty">
+                          当前笔记暂无划线标注
+                        </p>
+                      ) : (
+                        underlineSummary.groups.map((group) => (
+                          <section
+                            key={group.sectionKey}
+                            className="qj-highlight-group"
+                          >
+                            <div className="qj-highlight-group-head">
+                              <span className="qj-highlight-group-title">
+                                {group.sectionPath}
+                              </span>
+                              <span className="qj-highlight-group-count">
+                                {group.items.length}
+                              </span>
+                            </div>
+                            <ul className="qj-highlight-section-list">
+                              {group.items.map((item) => {
+                                const block = item.blockKind === "codeBlock";
+                                return (
+                                  <li
+                                    key={item.id}
+                                    className={
+                                      "qj-highlight-row qj-underline-row" +
+                                      (block ? " is-code" : "")
+                                    }
+                                    style={
+                                      {
+                                        ["--qj-ul-color" as string]:
+                                          item.color,
+                                        ["--qj-ul-style" as string]:
+                                          item.style,
+                                        ["--qj-ul-thickness" as string]:
+                                          item.thickness,
+                                      } as React.CSSProperties
+                                    }
+                                  >
+                                    <span className="qj-highlight-row-text qj-underline-row-text">
+                                      {item.text}
+                                    </span>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </section>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+                {canVisualEdit && !highlightOnly && !underlineOnly && (
                   <div className="insert-prompt-wrap">
                     <button
                       type="button"
@@ -3207,10 +3702,7 @@ export default function EditorPane({
                         setInsertQuery("");
                         setInsertIndex(0);
                       }}
-                    >
-                      <Plus size={15} />
-                      <span>继续写</span>
-                    </button>
+                    />
                   </div>
                 )}
                 {insertMenu && canVisualEdit && (
@@ -3429,16 +3921,7 @@ export default function EditorPane({
                               onDoubleClick={() => {
                                 if (!editor) return;
                                 setActiveExcerptId(null);
-                                const safe = Math.min(
-                                  (hl.pos ?? 0) + 1,
-                                  editor.state.doc.content.size,
-                                );
-                                editor
-                                  .chain()
-                                  .focus()
-                                  .setTextSelection(safe)
-                                  .scrollIntoView()
-                                  .run();
+                                jumpToHighlightPos(hl.pos ?? 0);
                               }}
                             >
                               <div
@@ -3501,6 +3984,250 @@ export default function EditorPane({
           </aside>
           </>
         )}
+        {underlineSplit && !source && editor && (
+          <>
+          <div
+            className="qj-split-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="拖动调整划线对照边栏宽度"
+            title="左右拖动调整宽度"
+            onMouseDown={startSplitResize}
+          />
+          <aside
+            className="qj-highlight-margin qj-underline-margin"
+            style={{ width: splitWidth }}
+            aria-label="划线对照边栏"
+          >
+            <div className="qj-highlight-margin-head">
+              <div className="qj-highlight-margin-title">
+                <UnderlineIcon size={14} />
+                <span>划线摘录</span>
+                <span className="qj-highlight-margin-count">
+                  共 {underlineSummary.totalCount} 处
+                </span>
+              </div>
+              <button
+                type="button"
+                className="qj-highlight-margin-close"
+                title="关闭划线对照边栏"
+                aria-label="关闭划线对照边栏"
+                onClick={() => setUnderlineViewModeExclusive("full")}
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div className="qj-highlight-margin-list">
+              {underlineSummary.groups.length === 0 ? (
+                <p className="qj-highlight-margin-empty">
+                  当前笔记暂无划线标注
+                </p>
+              ) : (
+                underlineSummary.groups.map((group) => (
+                  <div
+                    key={group.sectionKey}
+                    className="qj-highlight-margin-group"
+                  >
+                    <div className="qj-highlight-margin-group-head">
+                      {group.sectionTitle}
+                      <span>{group.items.length}</span>
+                    </div>
+                    <div className="qj-highlight-margin-cards">
+                      {group.items.map((item) => {
+                        const block = item.blockKind === "codeBlock";
+                        const isPickerOpen = activeUnderlineExcerptId === item.id;
+                        const updateUnderlineAtPos = (
+                          newAttrs:
+                            | { color?: string; style?: string; thickness?: string }
+                            | null,
+                        ) => {
+                          if (!editor || !editor.isEditable || item.pos === undefined)
+                            return;
+                          const markType = editor.state.schema.marks.underline;
+                          if (!markType) return;
+                          const doc = editor.state.doc;
+                          const probePos = Math.max(0, Math.min(item.pos, doc.content.size));
+                          const $pos = doc.resolve(probePos);
+                          const parent = $pos.parent;
+                          const parentStart = $pos.start();
+                          let targetIdx = -1;
+                          let offset = 0;
+                          for (let i = 0; i < parent.childCount; i++) {
+                            const child = parent.child(i);
+                            const from = parentStart + offset;
+                            const to = from + child.nodeSize;
+                            if (
+                              probePos >= from &&
+                              probePos <= to &&
+                              markType.isInSet(child.marks)
+                            ) {
+                              targetIdx = i;
+                              break;
+                            }
+                            offset += child.nodeSize;
+                          }
+                          if (targetIdx === -1) return;
+                          const targetChild = parent.child(targetIdx);
+                          const origAttrs = markType.isInSet(targetChild.marks)?.attrs;
+                          const attrsEqual = (a: any, b: any) =>
+                            a?.color === b?.color &&
+                            a?.style === b?.style &&
+                            a?.thickness === b?.thickness;
+                          let startIdx = targetIdx;
+                          while (
+                            startIdx > 0 &&
+                            attrsEqual(
+                              markType.isInSet(parent.child(startIdx - 1).marks)?.attrs,
+                              origAttrs,
+                            )
+                          ) startIdx--;
+                          let endIdx = targetIdx;
+                          while (
+                            endIdx + 1 < parent.childCount &&
+                            attrsEqual(
+                              markType.isInSet(parent.child(endIdx + 1).marks)?.attrs,
+                              origAttrs,
+                            )
+                          ) endIdx++;
+                          let fromPos = parentStart;
+                          for (let i = 0; i < startIdx; i++) fromPos += parent.child(i).nodeSize;
+                          let toPos = fromPos;
+                          for (let i = startIdx; i <= endIdx; i++) toPos += parent.child(i).nodeSize;
+                          const tr = editor.state.tr;
+                          tr.removeMark(fromPos, toPos, markType);
+                          if (newAttrs !== null) {
+                            tr.addMark(fromPos, toPos, markType.create(newAttrs));
+                          }
+                          editor.view.dispatch(tr);
+                        };
+                        return (
+                          <div
+                            key={item.id}
+                            className={
+                              "qj-highlight-margin-card-wrap" +
+                              (block ? " is-code" : "") +
+                              (isPickerOpen ? " is-open" : "")
+                            }
+                          >
+                            <button
+                              type="button"
+                              className="qj-highlight-margin-card qj-underline-margin-card"
+                              style={
+                                {
+                                  ["--qj-ul-color" as string]: item.color,
+                                  ["--qj-ul-style" as string]: item.style,
+                                  ["--qj-ul-thickness" as string]: item.thickness,
+                                  textDecorationThickness:
+                                    item.thickness === "bold" ? "2px" : "1.5px",
+                                } as React.CSSProperties
+                              }
+                              onClick={() => {
+                                setActiveUnderlineExcerptId(
+                                  isPickerOpen ? null : item.id,
+                                );
+                                if (
+                                  item.from === undefined ||
+                                  item.to === undefined
+                                )
+                                  return;
+                                const from = item.from;
+                                const to = item.to;
+                                requestAnimationFrame(() => {
+                                  if (!editor || editor.isDestroyed) return;
+                                  let domNode: Node | null = null;
+                                  try {
+                                    domNode = editor.view.nodeDOM(from);
+                                  } catch {
+                                    domNode = null;
+                                  }
+                                  if (!domNode) {
+                                    try {
+                                      domNode = editor.view.domAtPos(from).node;
+                                    } catch {
+                                      domNode = null;
+                                    }
+                                  }
+                                  const base =
+                                    domNode instanceof Element
+                                      ? domNode
+                                      : domNode?.parentElement ?? null;
+                                  const block =
+                                    base?.closest(
+                                      "p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, td, th",
+                                    ) ?? base;
+                                  if (
+                                    block &&
+                                    editor.view.dom.contains(block)
+                                  ) {
+                                    scrollElementToTop(block, 28);
+                                  }
+                                  flashUnderlineRange(editor, from, to);
+                                });
+                              }}
+                              title="点击定位并闪烁原文 · 再次点击切换颜色"
+                            >
+                              {item.text}
+                            </button>
+                            {isPickerOpen && !readOnly && !editLocked && (
+                              <div
+                                className="qj-underline-tier-popover"
+                                role="toolbar"
+                                aria-label="切换划线颜色"
+                              >
+                                {UNDERLINE_TIERS.map((tier) => (
+                                  <button
+                                    key={tier.id}
+                                    type="button"
+                                    className={
+                                      "qj-ul-line-swatch " +
+                                      (item.color.toLowerCase() ===
+                                      tier.color.toLowerCase()
+                                        ? "active"
+                                        : "")
+                                    }
+                                    title={`${tier.label} · ${tier.desc}`}
+                                    aria-label={tier.label}
+                                    onClick={() => {
+                                      updateUnderlineAtPos({
+                                        color: tier.color,
+                                        style: "solid",
+                                        thickness: "normal",
+                                      });
+                                      setActiveUnderlineExcerptId(null);
+                                    }}
+                                  >
+                                    <span
+                                      className="qj-ul-line"
+                                      style={{ backgroundColor: tier.color }}
+                                    />
+                                  </button>
+                                ))}
+                                <button
+                                  type="button"
+                                  className="qj-ul-remove"
+                                  onClick={() => {
+                                    updateUnderlineAtPos(null);
+                                    setActiveUnderlineExcerptId(null);
+                                  }}
+                                >
+                                  取消划线
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="qj-highlight-margin-foot">
+              单击定位并闪烁原文 · 再次点击切换颜色
+            </div>
+          </aside>
+          </>
+        )}
       </div>
 
       {/* Feishu-style Mobile Compact Dock Toolbar (Highlights work even when locked; pinned above keyboard) */}
@@ -3540,6 +4267,32 @@ export default function EditorPane({
             chain.setHighlightColor(color).run();
           } else {
             chain.unsetHighlightColor().run();
+          }
+          lastMobileSelectionRef.current = range;
+          if (!wasEditable) {
+            editor.setEditable(false, false);
+          }
+        };
+
+        const applyMobileUnderline = (
+          style: "solid" | "wavy" | null,
+          thickness: "normal" | "bold" = "normal",
+        ) => {
+          const range = resolveHighlightRange();
+          if (!range || range.from === range.to) return;
+          const markType = editor.state.schema.marks.underline;
+          if (!markType) return;
+          const wasEditable = editor.isEditable;
+          if (!wasEditable) {
+            editor.setEditable(true, false);
+          }
+          const chain = editor.chain().setTextSelection(range);
+          if (style) {
+            chain
+              .setMark("underline", { color: "#161922", style, thickness })
+              .run();
+          } else {
+            chain.unsetMark("underline").run();
           }
           lastMobileSelectionRef.current = range;
           if (!wasEditable) {
@@ -3592,8 +4345,63 @@ export default function EditorPane({
                 <Highlighter size={16} />
               </button>
             </div>
+            <span className="qj-mobile-dock-sep" />
+            <div className="qj-mobile-dock-group">
+              {(
+                [
+                  { key: "normal", label: "下划线", style: "solid", thickness: "normal" },
+                  { key: "bold", label: "粗下划线", style: "solid", thickness: "bold" },
+                  { key: "wavy", label: "波浪下划线", style: "wavy", thickness: "normal" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  className="qj-mobile-dock-btn"
+                  title={opt.label}
+                  aria-label={opt.label}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    const r = resolveHighlightRange();
+                    if (r) lastMobileSelectionRef.current = r;
+                  }}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyMobileUnderline(opt.style, opt.thickness)}
+                >
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      textDecorationLine: "underline",
+                      textDecorationStyle: opt.style,
+                      textDecorationThickness:
+                        opt.thickness === "bold" ? "2px" : "1px",
+                      textUnderlineOffset: 3,
+                      fontSize: 15,
+                      fontWeight: 600,
+                    }}
+                  >
+                    U
+                  </span>
+                </button>
+              ))}
+              <button
+                type="button"
+                className="qj-mobile-dock-btn"
+                title="清除下划线"
+                aria-label="清除下划线"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  const r = resolveHighlightRange();
+                  if (r) lastMobileSelectionRef.current = r;
+                }}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applyMobileUnderline(null)}
+              >
+                <Eraser size={16} />
+              </button>
+            </div>
             {editLocked ? (
-              <span className="qj-mobile-dock-lock-hint">已锁定 · 划词可高亮</span>
+              <span className="qj-mobile-dock-lock-hint">已锁定 · 划词可高亮 / 下划线</span>
             ) : (
               <>
                 <span className="qj-mobile-dock-sep" />
@@ -3631,8 +4439,8 @@ export default function EditorPane({
                       "qj-mobile-dock-btn " +
                       (editor.isActive("taskList") ? "active" : "")
                     }
-                    title="待办清单"
-                    aria-label="待办清单"
+                    title="任务清单"
+                    aria-label="任务清单"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => editor.chain().focus().toggleTaskList().run()}
                   >
@@ -3693,6 +4501,35 @@ export default function EditorPane({
           </div>
         );
       })()}
+      {polishOpen && polishPreview && (
+        <DocumentPolishDialog
+          counts={polishPreview.counts}
+          enabled={polishRules}
+          tableFit={polishTableFit}
+          onToggle={togglePolishRule}
+          onApply={applyPolish}
+          onClose={() => {
+            setPolishOpen(false);
+            setPolishPreview(null);
+          }}
+        />
+      )}
+      {!scrollAtTop && !highlightOnly && (
+        <button
+          type="button"
+          className={
+            "qj-back-to-top" + (scrollAtBottom ? " at-bottom" : " in-middle")
+          }
+          title="回到顶部"
+          aria-label="回到顶部"
+          onClick={() => {
+            const el = scrollHostRef.current;
+            if (el) el.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+        >
+          <ChevronUp size={18} />
+        </button>
+      )}
     </main>
   );
 }

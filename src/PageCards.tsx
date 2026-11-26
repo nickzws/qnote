@@ -68,7 +68,7 @@ export function usePagePreview(
             setSummary(
               previewOf(
                 data.content,
-                filename.endsWith(".qingji") ? "qingji" : "md",
+                filename.endsWith(".qnote") ? "qingji" : "md",
               ),
             );
         })

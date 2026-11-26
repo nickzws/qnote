@@ -1,4 +1,4 @@
-import { Node, mergeAttributes } from "@tiptap/core";
+import { Node, mergeAttributes, type MarkdownToken } from "@tiptap/core";
 import {
   NodeViewWrapper,
   ReactNodeViewRenderer,
@@ -185,6 +185,28 @@ export function mathFormula(
     renderMarkdown(node) {
       const latex = String(node.attrs?.latex || "");
       return `$${latex}$`;
+    },
+
+    parseMarkdown(token: MarkdownToken) {
+      const latex = String((token as { latex?: string }).latex ?? "");
+      return { type: "mathFormula", attrs: { latex } };
+    },
+
+    markdownTokenizer: {
+      name: "mathFormula",
+      level: "inline" as const,
+      start(src: string) {
+        return src.indexOf("$");
+      },
+      tokenize(src: string) {
+        const match = /^\$([^$\n]+?)\$/.exec(src);
+        if (!match) return undefined;
+        return {
+          type: "mathFormula",
+          raw: match[0],
+          latex: match[1],
+        };
+      },
     },
 
     addNodeView() {
