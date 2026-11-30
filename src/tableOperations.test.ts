@@ -198,3 +198,24 @@ describe("表格操作", () => {
     destroy();
   });
 });
+
+describe("非表格选区", () => {
+  it("菜单动作全部安全返回，不抛异常也不改动文档", () => {
+    const { editor, destroy } = makeEditor("正文段落，没有表格。\n");
+    const before = editor.getHTML();
+    expect(isInTable(editor)).toBe(false);
+    expect(() => {
+      expect(moveRow(editor, 1)).toBe(false);
+      expect(moveColumn(editor, 1)).toBe(false);
+      expect(resetColumnWidths(editor)).toBe(false);
+      expect(autoFitColumnWidths(editor)).toBe(false);
+      expect(setColumnAlign(editor, "right")).toBe(false);
+      expect(clearCellContent(editor)).toBe(false);
+      expect(clearCellStyle(editor)).toBe(false);
+      expect(selectedCellsText(editor)).toBe("");
+      expect(pasteCellsText(editor, "a\tb")).toBe(false);
+    }).not.toThrow();
+    expect(editor.getHTML()).toBe(before);
+    destroy();
+  });
+});

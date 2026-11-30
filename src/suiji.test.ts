@@ -1,19 +1,45 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const invokeMock = vi.fn();
+const isTauriMock = vi.fn(() => false);
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+  isTauri: () => isTauriMock(),
+}));
+
+const listNotesMock = vi.fn(async (..._args: unknown[]) => []);
+const readNoteMock = vi.fn();
+const writeAndroidNoteMock = vi.fn();
+const createAndroidDirectoryMock = vi.fn();
+vi.mock("./storage", () => ({
+  listNotes: (...args: unknown[]) => listNotesMock(...args),
+  readNote: (...args: unknown[]) => readNoteMock(...args),
+  writeAndroidNote: (...args: unknown[]) => writeAndroidNoteMock(...args),
+  createAndroidDirectory: (...args: unknown[]) =>
+    createAndroidDirectoryMock(...args),
+}));
+
 import {
   composeSuijiContentWithTags,
   computeSuijiTagSummary,
+  ensureSuijiRootFolder,
   extractSuijiTags,
   getSuijiTagLevel,
+  loadAllSuijiDays,
   loadSuijiTagCollection,
   loadSuijiTagLevels,
   mergeSuijiTagStats,
   normalizeFeishuMarkdownLine,
   normalizeSuijiTag,
+  parseSuijiMarkdown,
+  saveSuijiDay,
   saveSuijiTagCollection,
   saveSuijiTagLevels,
+  serializeSuijiDay,
   type SuijiDayGroup,
 } from "./suiji";
+import { suijiPlainText } from "./suijiShareImage";
 
 describe("Suiji tag collection and aggregation summary", () => {
   beforeEach(() => {
@@ -171,5 +197,191 @@ describe("Suiji tag collection and aggregation summary", () => {
       "正文内容 #灵感",
     ].join("\n");
     expect(extractSuijiTags(md)).toEqual(["灵感"]);
+  });
+
+  it("parses and serializes flat 碎碎念 replies cleanly without nesting", () => {
+    const raw = [
+      "# 2026-11-27",
+      "",
+      "## 15:47",
+      "我不明白人和人应该怎么相处",
+      "#思考",
+      "",
+      "### ↳ 2026-11-27 16:10",
+      "今天觉得边界感比讨好更重要。",
+      "",
+      "### ↳ 2026-12-02 22:30",
+      "过了一周回头看，真诚表达需求反而轻松很多。",
+      "",
+    ].join("\n");
+
+    const parsed = parseSuijiMarkdown("2026-11-27", "随记/2026/2026-11/2026-11-27.md", raw);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].content).toBe("我不明白人和人应该怎么相处\n#思考");
+    expect(parsed[0].replies).toHaveLength(2);
+    expect(parsed[0].replies?.[0]).toMatchObject({
+      timestamp: "2026-11-27 16:10",
+      content: "今天觉得边界感比讨好更重要。",
+    });
+    expect(parsed[0].replies?.[1]).toMatchObject({
+      timestamp: "2026-12-02 22:30",
+      content: "过了一周回头看，真诚表达需求反而轻松很多。",
+    });
+
+    const roundtrip = serializeSuijiDay("2026-11-27", parsed);
+    expect(roundtrip).toContain("### ↳ 2026-11-27 16:10\n今天觉得边界感比讨好更重要。");
+    expect(roundtrip).toContain("### ↳ 2026-12-02 22:30\n过了一周回头看，真诚表达需求反而轻松很多。");
+  });
+
+  it("round-trips Markdown formatting inside 碎碎念 replies", () => {
+    const replyMarkdown = [
+      "## 小标题",
+      "",
+      "**加粗** 和 `inline code`，还有 ~~删除线~~",
+      "",
+      "- 第一项",
+      "- 第二项",
+      "",
+      "```js",
+      "const a = 1;",
+      "```",
+    ].join("\n");
+    const raw = [
+      "# 2026-12-01",
+      "",
+      "## 09:10",
+      "主闪念内容",
+      "",
+      "### ↳ 2026-12-01 09:20",
+      replyMarkdown,
+      "",
+      "### ↳ 2026-12-01 10:05",
+      "> 引用里也有 **格式**",
+      "",
+    ].join("\n");
+
+    const parsed = parseSuijiMarkdown(
+      "2026-12-01",
+      "闪念/2026/2026-12/2026-12-01.md",
+      raw,
+    );
+    expect(parsed[0].replies).toHaveLength(2);
+    expect(parsed[0].replies?.[0].content).toBe(replyMarkdown);
+    expect(parsed[0].replies?.[1].content).toBe("> 引用里也有 **格式**");
+
+    const again = parseSuijiMarkdown(
+      "2026-12-01",
+      "闪念/2026/2026-12/2026-12-01.md",
+      serializeSuijiDay("2026-12-01", parsed),
+    );
+    expect(again[0].replies?.map((r) => r.content)).toEqual(
+      parsed[0].replies?.map((r) => r.content),
+    );
+  });
+
+  it("分享图把碎碎念 Markdown 还原为纯文本，同时保留 #话题 原文", () => {
+    expect(
+      suijiPlainText("## 小标题\n**加粗** 和 `code`\n#灵感", {
+        stripTags: false,
+      }),
+    ).toBe("小标题\n加粗 和 code\n#灵感");
+  });
+
+  it("碎碎念置顶标记可以解析并原样序列化", () => {
+    const raw = [
+      "# 2026-12-01",
+      "",
+      "## 09:00",
+      "正文",
+      "",
+      "### ↳ 2026-12-01 10:00",
+      "普通碎碎念",
+      "",
+      "### ↳ [pin] 2026-12-01 11:00",
+      "置顶碎碎念",
+    ].join("\n");
+    const parsed = parseSuijiMarkdown(
+      "2026-12-01",
+      "闪念/2026/2026-12/2026-12-01.md",
+      raw,
+    );
+    expect(parsed[0].replies?.[0].pinned).toBeUndefined();
+    expect(parsed[0].replies?.[1].pinned).toBe(true);
+
+    const serialized = serializeSuijiDay("2026-12-01", parsed);
+    expect(serialized).toContain("### ↳ [pin] 2026-12-01 11:00");
+    const again = parseSuijiMarkdown(
+      "2026-12-01",
+      "闪念/2026/2026-12/2026-12-01.md",
+      serialized,
+    );
+    expect(again[0].replies?.[1].pinned).toBe(true);
+  });
+
+  it("auto-recreates deleted 随记 folder on load and retries on save", async () => {
+    isTauriMock.mockReturnValue(true);
+    invokeMock.mockReset();
+    listNotesMock.mockReset();
+    readNoteMock.mockReset();
+    createAndroidDirectoryMock.mockReset();
+    writeAndroidNoteMock.mockReset();
+
+    // 1. Desktop: 加载时若「闪念」目录已被删除（无任何闪念笔记），自动补建「闪念」
+    listNotesMock.mockResolvedValueOnce([]);
+    invokeMock.mockResolvedValue(undefined);
+    const loaded = await loadAllSuijiDays(false, "/vault");
+    expect(loaded).toEqual([]);
+    expect(invokeMock).toHaveBeenCalledWith("create_directory", {
+      root: "/vault",
+      folder: "",
+      name: "闪念",
+    });
+
+    // 2. Android: ensureSuijiRootFolder 自动补建「闪念」
+    await ensureSuijiRootFolder(true, "content://tree");
+    expect(createAndroidDirectoryMock).toHaveBeenCalledWith(
+      "content://tree",
+      "",
+      "闪念",
+    );
+
+    // 3. Desktop: 保存途中若原文件/目录被删除导致 save_note 首次失败，自动重建目录并重试成功
+    invokeMock.mockReset();
+    readNoteMock.mockReset();
+    let saveAttempts = 0;
+    readNoteMock
+      .mockResolvedValueOnce({ content: "", revision: "stale-rev" })
+      .mockRejectedValueOnce(new Error("not found"))
+      .mockResolvedValueOnce({ content: "", revision: "fresh-rev" });
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "save_note") {
+        saveAttempts += 1;
+        if (saveAttempts === 1) throw new Error("目录不存在");
+        return "saved";
+      }
+      return undefined;
+    });
+
+    await saveSuijiDay(false, "/vault", "2026-11-28", [
+      {
+        id: "e1",
+        date: "2026-11-28",
+        time: "20:15",
+        content: "删除文件夹后继续写闪念",
+        tags: [],
+        hasTodo: false,
+        hasImage: false,
+        filePath: "闪念/2026/2026-11/2026-11-28.md",
+      },
+    ]);
+    expect(saveAttempts).toBe(2);
+    expect(invokeMock).toHaveBeenCalledWith("create_note", {
+      root: "/vault",
+      folder: "闪念/2026/2026-11",
+      name: "2026-11-28",
+      format: "md",
+    });
+
+    isTauriMock.mockReturnValue(false);
   });
 });

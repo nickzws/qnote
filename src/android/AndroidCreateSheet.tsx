@@ -1,18 +1,22 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
+  ChevronLeft,
   ChevronRight,
   FileText,
+  Folder,
   FolderPlus,
   MessageSquare,
   Sparkles,
+  X,
 } from "lucide-react";
-import { DIALOG_FOLDER_NAME } from "../folderDirectory";
+import { DIALOG_FOLDER_NAME, isDialogPath } from "../folderDirectory";
 
 export type AndroidCreateKind = "normal" | "qa" | "folder";
 
 export function AndroidCreateSheet({
   open,
   targetFolder,
+  availableFolders = [],
   busy,
   error,
   onClose,
@@ -21,14 +25,26 @@ export function AndroidCreateSheet({
 }: {
   open: boolean;
   targetFolder: string;
+  availableFolders?: string[];
   busy: boolean;
   error: string;
   onClose: () => void;
   onStartSuiji: () => void;
-  onCreate: (kind: AndroidCreateKind, name: string) => Promise<void>;
+  onCreate: (
+    kind: AndroidCreateKind,
+    name: string,
+    folderOverride?: string,
+  ) => Promise<boolean>;
 }) {
   const [step, setStep] = useState<"menu" | AndroidCreateKind>("menu");
   const [name, setName] = useState("");
+  const [chosenFolder, setChosenFolder] = useState(targetFolder);
+
+  useEffect(() => {
+    if (open) {
+      setChosenFolder(targetFolder);
+    }
+  }, [open, targetFolder]);
 
   if (!open) return null;
 
@@ -39,13 +55,30 @@ export function AndroidCreateSheet({
     onClose();
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (step === "menu" || !name.trim() || busy) return;
-    await onCreate(step, name.trim());
+  const handleBackToMenu = () => {
+    if (busy) return;
     setStep("menu");
     setName("");
   };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (step === "menu" || !name.trim() || busy) return;
+    const ok = await onCreate(step, name.trim(), chosenFolder);
+    if (ok) {
+      setStep("menu");
+      setName("");
+    }
+  };
+
+  const inQaFolder = isDialogPath(targetFolder);
+  const folderOptions = Array.from(
+    new Set(
+      [targetFolder, ...availableFolders].filter(
+        (f) => Boolean(f) && !isDialogPath(f),
+      ),
+    ),
+  );
 
   return (
     <div
@@ -60,15 +93,28 @@ export function AndroidCreateSheet({
           <span />
         </div>
         <div className="and-sheet-head">
-          <strong>
-            {step === "menu"
-              ? "新建内容"
-              : step === "normal"
-                ? "新建普通笔记"
-                : step === "qa"
-                  ? "新建对话笔记"
-                  : "新建文件夹"}
-          </strong>
+          <div className="and-sheet-head-left">
+            {step !== "menu" && (
+              <button
+                type="button"
+                className="and-sheet-back-btn"
+                aria-label="返回上一步"
+                disabled={busy}
+                onClick={handleBackToMenu}
+              >
+                <ChevronLeft size={18} />
+              </button>
+            )}
+            <strong>
+              {step === "menu"
+                ? "新建内容"
+                : step === "normal"
+                  ? "新建普通笔记"
+                  : step === "qa"
+                    ? "新建问答笔记"
+                    : "新建文件夹"}
+            </strong>
+          </div>
           <button
             type="button"
             className="and-sheet-cancel"
@@ -81,20 +127,22 @@ export function AndroidCreateSheet({
 
         {step === "menu" ? (
           <div className="and-sheet-list">
-            <button
-              type="button"
-              className="and-sheet-option"
-              onClick={() => setStep("normal")}
-            >
-              <span className="and-sheet-opt-icon">
-                <FileText size={18} />
-              </span>
-              <span className="and-sheet-opt-text">
-                <strong>新建普通笔记</strong>
-                <span>自由排版、标题、任务与图片</span>
-              </span>
-              <ChevronRight size={15} color="var(--sage-light)" />
-            </button>
+            {!inQaFolder && (
+              <button
+                type="button"
+                className="and-sheet-option"
+                onClick={() => setStep("normal")}
+              >
+                <span className="and-sheet-opt-icon">
+                  <FileText size={18} />
+                </span>
+                <span className="and-sheet-opt-text">
+                  <strong>新建普通笔记</strong>
+                  <span>轻记格式，支持标题、任务、高亮与公式</span>
+                </span>
+                <ChevronRight size={15} color="var(--faint)" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -110,9 +158,9 @@ export function AndroidCreateSheet({
               </span>
               <span className="and-sheet-opt-text">
                 <strong>记一条闪念</strong>
-                <span>自动按天归档到「闪念」，支持标签分类</span>
+                <span>按天自动归档，随时捕捉灵感</span>
               </span>
-              <ChevronRight size={15} color="var(--sage-light)" />
+              <ChevronRight size={15} color="var(--faint)" />
             </button>
 
             <button
@@ -124,10 +172,10 @@ export function AndroidCreateSheet({
                 <MessageSquare size={18} />
               </span>
               <span className="and-sheet-opt-text">
-                <strong>新建对话笔记</strong>
-                <span>自动归档至「{DIALOG_FOLDER_NAME}/」，支持问答与背诵</span>
+                <strong>新建问答笔记</strong>
+                <span>归档至「{DIALOG_FOLDER_NAME}」，支持逐题复习与背诵</span>
               </span>
-              <ChevronRight size={15} color="var(--sage-light)" />
+              <ChevronRight size={15} color="var(--faint)" />
             </button>
 
             <button
@@ -140,45 +188,102 @@ export function AndroidCreateSheet({
               </span>
               <span className="and-sheet-opt-text">
                 <strong>新建文件夹</strong>
-                <span>在当前目录整理子分类</span>
+                <span>在指定目录下整理分类</span>
               </span>
-              <ChevronRight size={15} color="var(--sage-light)" />
+              <ChevronRight size={15} color="var(--faint)" />
             </button>
           </div>
         ) : (
           <form className="and-sheet-form" onSubmit={(e) => void handleSubmit(e)}>
-            <p>
-              {step === "qa"
-                ? `将自动保存在「${DIALOG_FOLDER_NAME}」文件夹中。`
-                : targetFolder
-                  ? `将保存在「${targetFolder}」中。`
-                  : "将保存在根目录中。"}
-            </p>
-            <input
-              className="and-sheet-input"
-              autoFocus
-              value={name}
-              disabled={busy}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={
-                step === "folder"
-                  ? "输入文件夹名称"
+            <div className="and-sheet-field-group">
+              <label className="and-sheet-field-label" htmlFor="and-create-name">
+                {step === "folder"
+                  ? "文件夹名称"
                   : step === "qa"
-                    ? "输入对话或背诵主题"
-                    : "输入笔记名称"
-              }
-            />
+                    ? "问答主题"
+                    : "笔记名称"}
+              </label>
+              <div className="and-sheet-input-wrap">
+                <input
+                  id="and-create-name"
+                  className="and-sheet-input"
+                  autoFocus
+                  value={name}
+                  disabled={busy}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder={
+                    step === "folder"
+                      ? "例如：读书笔记"
+                      : step === "qa"
+                        ? "例如：计算机网络核心问答"
+                        : "输入笔记标题…"
+                  }
+                />
+                {name && !busy && (
+                  <button
+                    type="button"
+                    className="and-sheet-input-clear"
+                    aria-label="清空名称"
+                    onClick={() => setName("")}
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {step === "qa" ? (
+              <div className="and-sheet-location-hint">
+                <Folder size={13} />
+                <span>自动保存在「{DIALOG_FOLDER_NAME}」文件夹</span>
+              </div>
+            ) : (
+              <div className="and-sheet-field-group">
+                <span className="and-sheet-field-label">保存位置</span>
+                <div className="and-sheet-folder-chips" role="radiogroup" aria-label="保存位置">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={chosenFolder === ""}
+                    className={
+                      "and-sheet-folder-chip " +
+                      (chosenFolder === "" ? "active" : "")
+                    }
+                    onClick={() => setChosenFolder("")}
+                  >
+                    根目录
+                  </button>
+                  {folderOptions.map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      role="radio"
+                      aria-checked={chosenFolder === f}
+                      className={
+                        "and-sheet-folder-chip " +
+                        (chosenFolder === f ? "active" : "")
+                      }
+                      onClick={() => setChosenFolder(f)}
+                    >
+                      {f.split("/").pop() || f}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {error && (
-              <p role="alert" style={{ color: "var(--red-pen, #c25e4c)" }}>
+              <p className="and-sheet-error" role="alert">
                 {error}
               </p>
             )}
+
             <button
               type="submit"
               className="and-sheet-submit"
               disabled={busy || !name.trim()}
             >
-              {busy ? "正在创建…" : "创建"}
+              {busy ? "正在创建…" : "确认创建"}
             </button>
           </form>
         )}

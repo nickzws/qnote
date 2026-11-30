@@ -14,6 +14,16 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// 自用发布签名：keystore.properties 与 keystore/ 均已 gitignore。
+// 文件不在时回退为不签名（方便在别的机器上只跑 debug）。
+val keystoreProperties = Properties().apply {
+    val propFile = rootProject.file("keystore.properties")
+    if (propFile.exists()) {
+        propFile.inputStream().use { load(it) }
+    }
+}
+val hasReleaseKeystore = keystoreProperties.containsKey("storeFile")
+
 android {
     compileSdk = 36
     namespace = "app.qingji.notes"
@@ -24,23 +34,49 @@ android {
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        ndk {
+            // 不额外产出 native 调试符号包
+            debugSymbolLevel = "none"
+        }
+    }
+    androidResources {
+        // 仅保留中英文系统资源，裁剪 AndroidX / Material 数十种未使用语言包
+        localeFilters += listOf("zh", "en")
+    }
+    packaging {
+        jniLibs {
+            // 压缩 APK 内的 native .so 库，大幅减小安装包体积且不影响运行功能
+            useLegacyPackaging = true
+        }
+    }
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
             manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
-            isJniDebuggable = true
+            // 不再保留 native 调试符号：Rust debug 库带符号时有 180MB，
+            // 关掉后 AGP 会在 strip 任务里剥离，APK 可压到几十 MB。
+            isJniDebuggable = false
             isMinifyEnabled = false
-            packaging {
-                jniLibs.keepDebugSymbols.add("*/arm64-v8a/*.so")
-                jniLibs.keepDebugSymbols.add("*/armeabi-v7a/*.so")
-                jniLibs.keepDebugSymbols.add("*/x86/*.so")
-                jniLibs.keepDebugSymbols.add("*/x86_64/*.so")
-            }
+            isShrinkResources = false
         }
         getByName("release") {
             optimization {
                enable = true
+            }
+            // R8 裁剪未使用代码与资源，release 包因此能降到十几 MB
+            isShrinkResources = true
+            if (hasReleaseKeystore) {
+                signingConfig = signingConfigs.getByName("release")
             }
             proguardFiles(
                 *fileTree(".") {

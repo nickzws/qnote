@@ -11,6 +11,7 @@ import {
   type PolishRuleId,
 } from "./documentPolish";
 import { decodeDocument, encodeDocument } from "./model";
+import { mapWithLimit } from "./libraryViews";
 import { listNotes, readNote } from "./storage";
 import type { Note } from "./types";
 import { Highlight } from "./extensions/Highlight";
@@ -25,7 +26,7 @@ import { ImageGrid } from "./ImageGrid";
 import { noteImage } from "./NoteImage";
 import { pageCards } from "./PageCards";
 
-/** 整库批量整理：只处理轻记格式（.qnote），Markdown 笔记保持只读不动。 */
+/** 整库批量整理：只处理轻记格式（.qn），Markdown 笔记保持只读不动。 */
 
 export type LibraryPolishCandidate = {
   note: Note;
@@ -82,17 +83,18 @@ export async function scanLibraryPolish(
   candidates: LibraryPolishCandidate[];
   scanned: number;
   skipped: number;
+  skippedDetails: { path: string; reason: string }[];
 }> {
   const notes = await listNotes(false, root);
   const targets = notes.filter(
     (note) => note.format === "qingji" && note.path !== options.excludePath,
   );
   const schema = polishSchema();
-  const candidates: LibraryPolishCandidate[] = [];
-  let skipped = 0;
-  for (let index = 0; index < targets.length; index++) {
-    const note = targets[index];
-    options.onProgress?.(index, targets.length);
+  let done = 0;
+  // 原来逐篇 await，1000 篇就是 1000 次串行 IPC。按结果下标收集，
+  // 并发跑完仍保持与 targets 相同的顺序，候选列表顺序不变。
+  const outcomes = await mapWithLimit(targets, 6, async (note) => {
+    options.onProgress?.(done++, targets.length);
     try {
       const data = await readNote(false, root, note.path);
       const original = decodeDocument(data.content);
@@ -106,26 +108,47 @@ export async function scanLibraryPolish(
         (sum, value) => sum + (value || 0),
         0,
       );
-      if (total === 0) continue;
+      if (total === 0) return { candidate: null, failure: null };
       const next = encodeDocument(
         result.doc.toJSON() as JSONContent,
         original,
       );
-      if (next === data.content) continue;
-      candidates.push({
-        note,
-        revision: data.revision,
-        original: data.content,
-        next,
-        counts: result.counts,
-        total,
-      });
-    } catch {
-      skipped++;
+      if (next === data.content) return { candidate: null, failure: null };
+      return {
+        candidate: {
+          note,
+          revision: data.revision,
+          original: data.content,
+          next,
+          counts: result.counts,
+          total,
+        } as LibraryPolishCandidate,
+        failure: null,
+      };
+    } catch (reason) {
+      // 吞掉异常会让「格式升级后整库被跳过」无从发现，保留路径与原因。
+      return {
+        candidate: null,
+        failure: {
+          path: note.path,
+          reason: reason instanceof Error ? reason.message : String(reason),
+        },
+      };
     }
-  }
+  });
+  const candidates = outcomes.flatMap((item) =>
+    item.candidate ? [item.candidate] : [],
+  );
+  const failures = outcomes.flatMap((item) =>
+    item.failure ? [item.failure] : [],
+  );
   options.onProgress?.(targets.length, targets.length);
-  return { candidates, scanned: targets.length, skipped };
+  return {
+    candidates,
+    scanned: targets.length,
+    skipped: failures.length,
+    skippedDetails: failures,
+  };
 }
 
 export type DiffRow = {

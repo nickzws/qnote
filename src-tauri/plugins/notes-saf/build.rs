@@ -6,6 +6,12 @@ const COMMANDS: &[&str] = &[
     "read_asset",
     "write_note",
     "create_directory",
+    "delete_note",
+    "notify_sync",
+    "pick_and_import_image",
+    "list_assets",
+    "read_asset_b64",
+    "write_asset_b64",
 ];
 fn main() {
     tauri_plugin::Builder::new(COMMANDS)

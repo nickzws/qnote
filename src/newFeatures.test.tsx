@@ -270,7 +270,7 @@ describe("待办进度条与章节微进度 (TodoProgressBar)", () => {
 describe("随记按天 Markdown 解析与序列化 (suiji)", () => {
   it("按天生成标准存储路径并解析/序列化条目、标签与待办", () => {
     const pathInfo = getSuijiDayPath("2026-11-24");
-    expect(pathInfo.filePath).toBe("随记/2026/2026-11/2026-11-24.md");
+    expect(pathInfo.filePath).toBe("闪念/2026/2026-11/2026-11-24.md");
 
     const sampleMd = [
       "# 2026-11-24",
@@ -411,6 +411,7 @@ describe("日历热力图与活跃日期筛选 (calendarHeatmap)", () => {
         noteCount: 1,
         suijiCount: 2,
         taskCount: 1,
+        scheduleCount: 0,
         totalCount: 4,
         level: computeHeatmapLevel(4),
       },
@@ -460,8 +461,8 @@ describe("日历热力图与活跃日期筛选 (calendarHeatmap)", () => {
 describe("首页章节目录分组 (HomePane)", () => {
   it("按一级文件夹分组为章节卡片，并将根目录笔记排在最后", () => {
     const notes: Note[] = [
-      { path: "生活/给生活留一点空白.qnote", name: "给生活留一点空白", folder: "生活", format: "qingji" },
-      { path: "工作/项目计划.qnote", name: "项目计划", folder: "工作", format: "qingji" },
+      { path: "生活/给生活留一点空白.qn", name: "给生活留一点空白", folder: "生活", format: "qingji" },
+      { path: "工作/项目计划.qn", name: "项目计划", folder: "工作", format: "qingji" },
       { path: "生活/子目录/读书清单.md", name: "读书清单", folder: "生活/子目录", format: "md" },
       { path: "临时备忘.md", name: "临时备忘", folder: "", format: "md" },
     ];

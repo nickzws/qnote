@@ -60,7 +60,7 @@ async function mountPane(
       <EditorPane
         root="/test"
         note={{
-          path: markdown === undefined ? "note.qnote" : "note.md",
+          path: markdown === undefined ? "note.qn" : "note.md",
           name: "note",
           folder: "",
           format: markdown === undefined ? "qingji" : "md",
@@ -72,7 +72,6 @@ async function mountPane(
         onStatus={onStatus}
         onReload={async () => false}
         readOnly={false}
-        defaultFormat="qingji"
         onOpenPage={() => {}}
         {...backControl}
         onLibraryChanged={async () => {}}
@@ -272,7 +271,7 @@ describe("编辑器自动保存", () => {
         .click();
     });
     await act(async () => {
-      Array.from(host!.querySelectorAll("button"))
+      Array.from(document.querySelectorAll("button"))
         .find((item) => item.textContent === "插入图片")!
         .click();
     });
@@ -305,6 +304,11 @@ describe("编辑器自动保存", () => {
     await act(async () => {
       Array.from(host!.querySelectorAll("button"))
         .find((item) => item.getAttribute("aria-label") === "继续写")!
+        .click();
+    });
+    await act(async () => {
+      Array.from(host!.querySelectorAll("button"))
+        .find((item) => item.textContent === "媒体")!
         .click();
     });
     await act(async () => {
@@ -343,6 +347,11 @@ describe("编辑器自动保存", () => {
     });
     await act(async () => {
       Array.from(host!.querySelectorAll("button"))
+        .find((item) => item.textContent === "媒体")!
+        .click();
+    });
+    await act(async () => {
+      Array.from(host!.querySelectorAll("button"))
         .find((item) => item.textContent === "单张图片")!
         .click();
     });
@@ -368,6 +377,11 @@ describe("编辑器自动保存", () => {
     await act(async () => {
       Array.from(host!.querySelectorAll("button"))
         .find((item) => item.getAttribute("aria-label") === "继续写")!
+        .click();
+    });
+    await act(async () => {
+      Array.from(host!.querySelectorAll("button"))
+        .find((item) => item.textContent === "媒体")!
         .click();
     });
     await act(async () => {
@@ -403,6 +417,11 @@ describe("编辑器自动保存", () => {
     await act(async () => {
       Array.from(host!.querySelectorAll("button"))
         .find((item) => item.getAttribute("aria-label") === "继续写")!
+        .click();
+    });
+    await act(async () => {
+      Array.from(host!.querySelectorAll("button"))
+        .find((item) => item.textContent === "媒体")!
         .click();
     });
     await act(async () => {
@@ -455,7 +474,12 @@ describe("编辑器自动保存", () => {
         .click();
     });
     await act(async () => {
-      Array.from(host!.querySelectorAll("button"))
+      Array.from(host!.querySelectorAll<HTMLButtonElement>("button.qj-insert-group-btn"))
+        .find((item) => item.textContent === "页面")!
+        .click();
+    });
+    await act(async () => {
+      Array.from(host!.querySelectorAll<HTMLButtonElement>("button.qj-insert-leaf"))
         .find((item) => item.textContent === "页面")!
         .click();
     });
@@ -487,7 +511,7 @@ describe("编辑器自动保存", () => {
     });
     expect(onStatus.mock.calls.at(-1)?.[0]).toBe("正在保存");
     await act(async () => {
-      finish("测试页面.qnote");
+      finish("测试页面.qn");
     });
     expect(capturedEditor!.isEditable).toBe(true);
     expect(
@@ -776,6 +800,11 @@ describe("编辑器自动保存", () => {
     });
     await act(async () => {
       Array.from(host!.querySelectorAll("button"))
+        .find((item) => item.textContent?.startsWith("划线"))!
+        .click();
+    });
+    await act(async () => {
+      Array.from(host!.querySelectorAll("button"))
         .find((item) => item.textContent === "划线对照")!
         .click();
     });
@@ -821,6 +850,11 @@ describe("编辑器自动保存", () => {
     });
     await act(async () => {
       Array.from(host!.querySelectorAll("button"))
+        .find((item) => item.textContent?.startsWith("划线"))!
+        .click();
+    });
+    await act(async () => {
+      Array.from(host!.querySelectorAll("button"))
         .find((item) => item.textContent?.startsWith("仅看划线"))!
         .click();
     });
@@ -836,7 +870,7 @@ describe("编辑器自动保存", () => {
         if (command === "save_note") return Promise.reject("外部修改");
         if (command === "save_copy")
           return Promise.resolve({
-            path: "note - 副本.qnote",
+            path: "note - 副本.qn",
             content: args.content,
             revision: "copy-revision",
           });

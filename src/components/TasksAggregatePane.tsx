@@ -1,27 +1,150 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  CalendarDays,
   Check,
   ChevronDown,
   ChevronRight,
-  FileText,
-  Tag,
+  Plus,
+  Trash2,
+  Undo2,
+  X,
 } from "lucide-react";
+import { SwipeDeleteRow } from "../android/SwipeDeleteRow";
 import {
   invalidateTaskIndex,
   loadLibraryTasks,
-  setTaskTagsInContent,
   toggleTaskInContent,
   type LibraryTaskItem,
 } from "../libraryViews";
-import { readNote } from "../storage";
-import type { SuijiTagLevel } from "../suiji";
+import { readNote, writeAndroidNote } from "../storage";
+import {
+  createTask,
+  deleteTask,
+  restoreTask,
+  updateTaskDates,
+  updateTaskText,
+} from "../taskLibrary";
+import {
+  datePart,
+  daysBetween,
+  taskBucket,
+  taskDateChip,
+  timePart,
+  todayKey,
+  type TaskBucket,
+  type TaskDates,
+} from "../taskDates";
 import type { Note } from "../types";
 import { SidebarExpandButton } from "./SidebarExpandButton";
-import { TagChip, TagPicker } from "./TagPicker";
-import { toggleZoomOnDoubleClick } from "../windowZoom";
+import { TaskDatePopover } from "./TaskDatePopover";
 
-type TaskFilter = "all" | "todo" | "done";
+/** 日历待办按天分组时的日期标题，跨年时带上年份 */
+function formatDiaryDateLabel(key: string, today: string): string {
+  if (!key) return "未标注日期";
+  if (key === today) return "今天";
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+  if (!m) return key;
+  const sameYear = key.slice(0, 4) === today.slice(0, 4);
+  return `${sameYear ? "" : `${m[1]}年`}${Number(m[2])}月${Number(m[3])}日`;
+}
+
+const GROUP_ORDER: TaskBucket[] = [
+  "overdue",
+  "today",
+  "active",
+  "planned",
+  "undated",
+];
+
+const GROUP_LABELS: Record<TaskBucket, string> = {
+  overdue: "已逾期",
+  today: "今天",
+  active: "进行中",
+  planned: "计划中",
+  undated: "无日期",
+};
+
+type TaskGroup = {
+  key: string;
+  label: string;
+  isOverdue?: boolean;
+  items: LibraryTaskItem[];
+};
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function itemDueKey(item: LibraryTaskItem): string {
+  return item.dueDate ?? item.dateKey ?? "";
+}
+
+/** 新建框里的日期胶囊：今天 / 明天 / 11/30（带时刻就附在后面） */
+function draftDateLabel(dates: TaskDates, today: string): string {
+  const due = dates.dueDate ?? dates.startDate;
+  if (!due) return "";
+  const day = datePart(due);
+  const time = timePart(due);
+  const diff = daysBetween(today, day);
+  const base =
+    diff === 0
+      ? "今天"
+      : diff === 1
+        ? "明天"
+        : `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`;
+  return time ? `${base} ${time}` : base;
+}
+
+function sortGroup(key: TaskBucket, items: LibraryTaskItem[]): LibraryTaskItem[] {
+  if (key === "undated") return items;
+  if (key === "planned") {
+    return [...items].sort(
+      (a, b) =>
+        (a.startDate ?? "9999-99-99").localeCompare(
+          b.startDate ?? "9999-99-99",
+        ) || a.text.localeCompare(b.text, "zh"),
+    );
+  }
+  return [...items].sort(
+    (a, b) =>
+      (itemDueKey(a) || "9999-99-99").localeCompare(
+        itemDueKey(b) || "9999-99-99",
+      ) || a.text.localeCompare(b.text, "zh"),
+  );
+}
+
+const tasksMemoryCache = new Map<string, LibraryTaskItem[]>();
+const TASKS_DISK_CACHE_PREFIX = "qingji.tasks-cache.v1:";
+
+function loadCachedTasks(cacheKey: string): LibraryTaskItem[] | null {
+  const mem = tasksMemoryCache.get(cacheKey);
+  if (mem) return mem;
+  try {
+    const raw = localStorage.getItem(`${TASKS_DISK_CACHE_PREFIX}${cacheKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      tasksMemoryCache.set(cacheKey, parsed as LibraryTaskItem[]);
+      return parsed as LibraryTaskItem[];
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+function saveCachedTasks(cacheKey: string, items: LibraryTaskItem[]): void {
+  tasksMemoryCache.set(cacheKey, items);
+  try {
+    localStorage.setItem(
+      `${TASKS_DISK_CACHE_PREFIX}${cacheKey}`,
+      JSON.stringify(items),
+    );
+  } catch {
+    /* ignore */
+  }
+}
 
 export function TasksAggregatePane({
   root,
@@ -29,394 +152,1038 @@ export function TasksAggregatePane({
   sidebarCollapsed = false,
   onToggleSidebar,
   onOpenNote,
-  tags = [],
-  tagLevels = {},
-  onCreateTag,
+  composerSignal,
 }: {
   root: string;
   android: boolean;
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
-  onOpenNote: (note: Note) => void;
-  tags?: string[];
-  tagLevels?: Record<string, SuijiTagLevel>;
-  onCreateTag?: (tag: string) => boolean;
+  onOpenNote: (note: Note, targetHeading?: string) => void;
+  /** ⌘N 触发：数值自增时把焦点放到新建输入框 */
+  composerSignal?: number;
 }) {
-  const [tasks, setTasks] = useState<LibraryTaskItem[]>([]);
-  const [loading, setLoading] = useState(false);
+  const cacheKey = `${android ? "and" : "mac"}:${root}`;
+  const [tasks, setTasks] = useState<LibraryTaskItem[]>(
+    () => loadCachedTasks(cacheKey) ?? [],
+  );
+  const [loading, setLoading] = useState(
+    () => loadCachedTasks(cacheKey) === null,
+  );
   const [togglingId, setTogglingId] = useState<string | null>(null);
-  const [tagSavingId, setTagSavingId] = useState<string | null>(null);
-  const [tagPicker, setTagPicker] = useState<{
-    x: number;
-    y: number;
-    id: string;
-  } | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<
     Record<string, boolean>
   >({});
+  const [groupBy, setGroupBy] = useState<"date" | "source">("date");
+  const [expandedGroupLimits, setExpandedGroupLimits] = useState<
+    Record<string, boolean>
+  >({});
   const [error, setError] = useState("");
-  const [filter, setFilter] = useState<TaskFilter>("all");
+  // 完成后先保留一小段时间做淡出，再从列表移除
+  const [recentlyCompleted, setRecentlyCompleted] = useState<
+    Record<string, boolean>
+  >({});
+  const [undoTask, setUndoTask] = useState<{ id: string; text: string } | null>(
+    null,
+  );
+  const removeTimers = useRef<Record<string, number>>({});
+  const undoTimer = useRef<number | undefined>(undefined);
+
+  const [draft, setDraft] = useState("");
+  const [draftDates, setDraftDates] = useState<TaskDates>({
+    startDate: null,
+    dueDate: null,
+  });
+  const [dateMenuOpen, setDateMenuOpen] = useState(false);
+  const [draftDateEditor, setDraftDateEditor] = useState<DOMRect | null>(null);
+  const dateBtnRef = useRef<HTMLButtonElement>(null);
+  const [creating, setCreating] = useState(false);
+  const composerRef = useRef<HTMLInputElement>(null);
+  const [mobileComposerOpen, setMobileComposerOpen] = useState(false);
+  const [mobileSheetVvStyle, setMobileSheetVvStyle] = useState<{
+    height?: string;
+    top?: string;
+  }>({});
+
+  useEffect(() => {
+    if (!android || !mobileComposerOpen) {
+      setMobileSheetVvStyle({});
+      return;
+    }
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const sync = () => {
+      setMobileSheetVvStyle({
+        height: `${Math.round(vv.height)}px`,
+        top: `${Math.round(vv.offsetTop)}px`,
+      });
+    };
+    sync();
+    vv.addEventListener("resize", sync);
+    vv.addEventListener("scroll", sync);
+    return () => {
+      vv.removeEventListener("resize", sync);
+      vv.removeEventListener("scroll", sync);
+    };
+  }, [android, mobileComposerOpen]);
+
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const cancelEditRef = useRef(false);
+
+  const [dateEditor, setDateEditor] = useState<{
+    itemId: string;
+    rect: DOMRect;
+  } | null>(null);
+
+  const [deletedTask, setDeletedTask] = useState<LibraryTaskItem | null>(null);
+  const deleteUndoTimer = useRef<number | undefined>(undefined);
+
+  const today = useMemo(() => todayKey(), []);
+
+  const reload = useCallback(
+    async (showLoading: boolean) => {
+      if (showLoading) setLoading(true);
+      setError("");
+      try {
+        const items = await loadLibraryTasks(android, root);
+        setTasks(items);
+      } catch (e) {
+        setError(errorMessage(e));
+      } finally {
+        if (showLoading) setLoading(false);
+      }
+    },
+    [root, android],
+  );
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
+    const cached = loadCachedTasks(cacheKey);
+    if (cached) {
+      setTasks(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError("");
-
-    const scan = async () => {
-      try {
-        const items = await loadLibraryTasks(android, root);
+    void loadLibraryTasks(android, root)
+      .then((items) => {
         if (!active) return;
         setTasks(items);
+        saveCachedTasks(cacheKey, items);
         setLoading(false);
-      } catch (e) {
+      })
+      .catch((e) => {
         if (!active) return;
-        setError(e instanceof Error ? e.message : String(e));
+        setError(errorMessage(e));
         setLoading(false);
-      }
-    };
-
-    void scan();
+      });
     return () => {
       active = false;
     };
-  }, [root, android]);
+  }, [root, android, cacheKey]);
+
+  useEffect(() => {
+    if (!loading) {
+      saveCachedTasks(cacheKey, tasks);
+    }
+  }, [cacheKey, tasks, loading]);
+
+  useEffect(
+    () => () => {
+      for (const timer of Object.values(removeTimers.current)) {
+        window.clearTimeout(timer);
+      }
+      if (undoTimer.current) window.clearTimeout(undoTimer.current);
+      if (deleteUndoTimer.current) window.clearTimeout(deleteUndoTimer.current);
+    },
+    [],
+  );
+
+  const clearUndo = () => {
+    if (undoTimer.current) {
+      window.clearTimeout(undoTimer.current);
+      undoTimer.current = undefined;
+    }
+    setUndoTask(null);
+  };
+
+  const clearDeleteUndo = () => {
+    if (deleteUndoTimer.current) {
+      window.clearTimeout(deleteUndoTimer.current);
+      deleteUndoTimer.current = undefined;
+    }
+    setDeletedTask(null);
+  };
+
+  const scheduleRemoval = (id: string) => {
+    setRecentlyCompleted((prev) => ({ ...prev, [id]: true }));
+    if (removeTimers.current[id]) window.clearTimeout(removeTimers.current[id]);
+    removeTimers.current[id] = window.setTimeout(() => {
+      delete removeTimers.current[id];
+      setRecentlyCompleted((prev) => {
+        if (!prev[id]) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }, 340);
+  };
+
+  const showUndo = (item: LibraryTaskItem) => {
+    if (undoTimer.current) window.clearTimeout(undoTimer.current);
+    setUndoTask({ id: item.id, text: item.text });
+    undoTimer.current = window.setTimeout(() => {
+      undoTimer.current = undefined;
+      setUndoTask(null);
+    }, 5000);
+  };
 
   const handleToggle = async (item: LibraryTaskItem) => {
-    if (android || togglingId) return;
+    if (togglingId) return;
     setTogglingId(item.id);
     setError("");
     try {
-      const latest = await readNote(false, root, item.note.path);
+      const latest = await readNote(android, root, item.note.path);
       const updated = toggleTaskInContent(item.note, latest.content, item.index);
       if (updated === null) {
         throw new Error("未能在原文件中定位该任务项，请刷新后重试。");
       }
-      await invoke<string>("save_note", {
-        root,
-        path: item.note.path,
-        content: updated,
-        expectedRevision: latest.revision,
-      });
+      if (android) {
+        await writeAndroidNote(root, item.note.path, updated);
+      } else {
+        await invoke<string>("save_note", {
+          root,
+          path: item.note.path,
+          content: updated,
+          expectedRevision: latest.revision,
+        });
+      }
       invalidateTaskIndex(root);
+      const nextChecked = !item.checked;
       setTasks((prev) =>
         prev.map((t) =>
-          t.id === item.id ? { ...t, checked: !t.checked } : t,
+          t.id === item.id ? { ...t, checked: nextChecked } : t,
         ),
       );
+      if (nextChecked) {
+        scheduleRemoval(item.id);
+        showUndo(item);
+      } else {
+        if (removeTimers.current[item.id]) {
+          window.clearTimeout(removeTimers.current[item.id]);
+          delete removeTimers.current[item.id];
+        }
+        setRecentlyCompleted((prev) => {
+          if (!prev[item.id]) return prev;
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
+        if (undoTask?.id === item.id) clearUndo();
+      }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorMessage(e));
     } finally {
       setTogglingId(null);
     }
   };
 
-  const handleToggleTag = async (item: LibraryTaskItem, tag: string) => {
-    if (android || tagSavingId) return;
-    const nextTags = item.tags.includes(tag)
-      ? item.tags.filter((t) => t !== tag)
-      : [...item.tags, tag];
-    setTagSavingId(item.id);
+  const handleUndo = () => {
+    if (!undoTask) return;
+    const item = tasks.find((t) => t.id === undoTask.id);
+    clearUndo();
+    if (!item) return;
+    void handleToggle(item);
+  };
+
+  const handleCreate = async () => {
+    const text = draft.trim();
+    if (!text || creating) return;
+    setCreating(true);
     setError("");
     try {
-      const latest = await readNote(false, root, item.note.path);
-      const updated = setTaskTagsInContent(
-        item.note,
-        latest.content,
-        item.index,
-        nextTags,
-      );
-      if (updated === null) {
-        throw new Error("未能在原文件中定位该任务项，请刷新后重试。");
-      }
-      await invoke<string>("save_note", {
-        root,
-        path: item.note.path,
-        content: updated,
-        expectedRevision: latest.revision,
-      });
-      invalidateTaskIndex(root);
-      setTasks((prev) =>
-        prev.map((t) => (t.id === item.id ? { ...t, tags: nextTags } : t)),
-      );
+      const created = await createTask(android, root, text, draftDates);
+      setTasks((prev) => [...prev, created]);
+      setDraft("");
+      setDraftDates({ startDate: null, dueDate: null });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorMessage(e));
     } finally {
-      setTagSavingId(null);
+      setCreating(false);
+      composerRef.current?.focus();
     }
   };
+
+  // 新建任务时的快捷日期：今天 / 明天 / 一周后
+  const pickQuickDate = (offsetDays: number) => {
+    const date = new Date();
+    date.setDate(date.getDate() + offsetDays);
+    const key = todayKey(date);
+    setDraftDates((prev) => ({ ...prev, dueDate: key }));
+    setDateMenuOpen(false);
+    composerRef.current?.focus();
+  };
+
+  const openDraftDateEditor = () => {
+    const rect = dateBtnRef.current?.getBoundingClientRect();
+    setDateMenuOpen(false);
+    if (rect) setDraftDateEditor(rect);
+  };
+
+  const draftChip = taskDateChip(draftDates, today);
+  const draftDue = draftDates.dueDate ?? draftDates.startDate;
+  const draftTone =
+    draftDue && datePart(draftDue) < today
+      ? " is-overdue"
+      : draftDue && datePart(draftDue) === today
+        ? " is-today"
+        : "";
+
+  // 每个分类默认只显示 10 条，超出的部分折叠起来，点击后按需展开
+  const INITIAL_TASK_BATCH = 10;
+
+  // ⌘N：把焦点放到「新建任务」，并且只响应真正的自增（挂载时不抢焦点）
+  const lastComposerSignal = useRef(composerSignal ?? 0);
+  useEffect(() => {
+    if (composerSignal === undefined) return;
+    if (composerSignal === lastComposerSignal.current) return;
+    lastComposerSignal.current = composerSignal;
+    composerRef.current?.focus();
+  }, [composerSignal]);
+
+  useEffect(() => {
+    if (!dateMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest(".qj-task-date-quick")) return;
+      if (target?.closest(".qj-task-composer-date")) return;
+      setDateMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDateMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [dateMenuOpen]);
+
+  const beginEdit = (item: LibraryTaskItem) => {
+    if (item.source !== "tasklib") return;
+    setEditingId(item.id);
+    setEditDraft(item.text);
+  };
+
+  const commitEdit = async (item: LibraryTaskItem) => {
+    const text = editDraft.trim();
+    setEditingId(null);
+    if (!text || text === item.text) return;
+    const previous = item.text;
+    setTasks((prev) =>
+      prev.map((t) => (t.id === item.id ? { ...t, text } : t)),
+    );
+    try {
+      await updateTaskText(android, root, item, text);
+    } catch (e) {
+      setTasks((prev) =>
+        prev.map((t) => (t.id === item.id ? { ...t, text: previous } : t)),
+      );
+      setError(errorMessage(e));
+    }
+  };
+
+  const openDateEditor = (
+    item: LibraryTaskItem,
+    event: React.MouseEvent<HTMLButtonElement>,
+  ) => {
+    setDateEditor({
+      itemId: item.id,
+      rect: event.currentTarget.getBoundingClientRect(),
+    });
+  };
+
+  const dateEditorItem = dateEditor
+    ? tasks.find((task) => task.id === dateEditor.itemId)
+    : undefined;
+
+  const handleDatesChange = async (dates: TaskDates) => {
+    if (!dateEditorItem) return;
+    const item = dateEditorItem;
+    const previous: TaskDates = {
+      startDate: item.startDate ?? null,
+      dueDate: item.dueDate ?? null,
+    };
+    setTasks((prev) =>
+      prev.map((task) =>
+        task.id === item.id ? { ...task, ...dates } : task,
+      ),
+    );
+    try {
+      await updateTaskDates(android, root, item, dates);
+    } catch (e) {
+      setTasks((prev) =>
+        prev.map((task) =>
+          task.id === item.id ? { ...task, ...previous } : task,
+        ),
+      );
+      setError(errorMessage(e));
+    }
+  };
+
+  const handleDelete = async (item: LibraryTaskItem) => {
+    setError("");
+    try {
+      await deleteTask(android, root, item);
+      setTasks((prev) => prev.filter((task) => task.id !== item.id));
+      if (deleteUndoTimer.current) {
+        window.clearTimeout(deleteUndoTimer.current);
+      }
+      setDeletedTask(item);
+      deleteUndoTimer.current = window.setTimeout(() => {
+        deleteUndoTimer.current = undefined;
+        setDeletedTask(null);
+      }, 5000);
+      // 删除会改变后续任务的索引，重新加载保证写回定位正确。
+      void reload(false);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+
+  const handleDeleteUndo = async () => {
+    const item = deletedTask;
+    clearDeleteUndo();
+    if (!item) return;
+    try {
+      const restored = await restoreTask(android, root, item);
+      setTasks((prev) => [...prev, restored]);
+      void reload(false);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+
+  const visibleTasks = useMemo(
+    () => tasks.filter((t) => !t.checked || recentlyCompleted[t.id]),
+    [tasks, recentlyCompleted],
+  );
 
   const stats = useMemo(() => {
     const total = tasks.length;
     const done = tasks.filter((t) => t.checked).length;
-    const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-    return { total, done, todo: total - done, pct };
+    return { total, done, todo: total - done };
   }, [tasks]);
-
-  const noteProgressMap = useMemo(() => {
-    const map = new Map<string, { done: number; total: number; pct: number }>();
-    for (const item of tasks) {
-      const cur = map.get(item.note.path) || { done: 0, total: 0, pct: 0 };
-      cur.total += 1;
-      if (item.checked) cur.done += 1;
-      cur.pct = cur.total > 0 ? Math.round((cur.done / cur.total) * 100) : 0;
-      map.set(item.note.path, cur);
-    }
-    return map;
-  }, [tasks]);
-
-  const visible = useMemo(() => {
-    if (filter === "todo") return tasks.filter((t) => !t.checked);
-    if (filter === "done") return tasks.filter((t) => t.checked);
-    return tasks;
-  }, [tasks, filter]);
 
   const groups = useMemo(() => {
-    const map = new Map<string, { note: Note; items: LibraryTaskItem[] }>();
-    for (const item of visible) {
-      const existing = map.get(item.note.path);
-      if (existing) {
-        existing.items.push(item);
-      } else {
-        map.set(item.note.path, { note: item.note, items: [item] });
+    if (groupBy === "source") {
+      const unarchived: LibraryTaskItem[] = [];
+      const diary: LibraryTaskItem[] = [];
+      const byDoc = new Map<string, { label: string; items: LibraryTaskItem[] }>();
+      for (const item of visibleTasks) {
+        if (item.source === "tasklib" || !item.note?.path) {
+          unarchived.push(item);
+        } else if (item.source === "diary") {
+          diary.push(item);
+        } else {
+          const docKey = `doc:${item.note.path}`;
+          const existing = byDoc.get(docKey);
+          if (existing) existing.items.push(item);
+          else byDoc.set(docKey, { label: item.note.name, items: [item] });
+        }
       }
+      const result: TaskGroup[] = [];
+      if (unarchived.length > 0) {
+        result.push({ key: "source:unarchived", label: "未归档", items: unarchived });
+      }
+      if (diary.length > 0) {
+        result.push({ key: "source:diary", label: "日历日记", items: diary });
+      }
+      const docGroups = Array.from(byDoc.entries()).sort((a, b) =>
+        a[1].label.localeCompare(b[1].label, "zh-CN"),
+      );
+      for (const [key, val] of docGroups) {
+        result.push({ key, label: val.label, items: val.items });
+      }
+      return result;
     }
-    return Array.from(map.values());
-  }, [visible]);
 
-  const isMockRoot = !root || root.startsWith("mock://");
-  const libName = isMockRoot ? "我的笔记" : root.split("/").pop() || "我的笔记";
+    const buckets = new Map<TaskBucket, LibraryTaskItem[]>();
+    for (const item of visibleTasks) {
+      const key = taskBucket(
+        {
+          startDate: item.startDate ?? null,
+          dueDate: item.dueDate ?? null,
+          dateKey: item.dateKey ?? null,
+        },
+        today,
+      );
+      const list = buckets.get(key);
+      if (list) list.push(item);
+      else buckets.set(key, [item]);
+    }
+    const result: TaskGroup[] = [];
+    for (const key of GROUP_ORDER) {
+      const items = buckets.get(key);
+      if (!items || items.length === 0) continue;
+      result.push({
+        key,
+        label: GROUP_LABELS[key],
+        isOverdue: key === "overdue",
+        items: sortGroup(key, items),
+      });
+    }
+    return result;
+  }, [visibleTasks, today, groupBy]);
+
+  const hasVisible = groups.length > 0;
+
+  const renderTaskRow = (item: LibraryTaskItem) => {
+    const displayDates: TaskDates = {
+      startDate: item.startDate ?? null,
+      dueDate: item.dueDate ?? item.dateKey ?? null,
+    };
+    const chip = taskDateChip(displayDates, today);
+    const editing = editingId === item.id;
+    const sourceLabel =
+      item.source === "diary"
+        ? `来自日历 · ${formatDiaryDateLabel(item.dateKey || "", today)}`
+        : item.source === "note"
+          ? `来自《${item.note.name}》`
+          : "未归档";
+    return (
+      <div
+        key={item.id}
+        className={
+          "qj-task-row" +
+          (item.checked ? " is-done" : "") +
+          (recentlyCompleted[item.id] ? " is-vanishing" : "")
+        }
+      >
+        <button
+          type="button"
+          className={"pen-checkbox " + (item.checked ? "checked" : "")}
+          disabled={togglingId === item.id}
+          aria-label={item.checked ? "标记为未完成" : "标记为已完成"}
+          onClick={() => void handleToggle(item)}
+        >
+          {item.checked && <Check size={12} strokeWidth={3} />}
+        </button>
+
+        <div className="qj-task-row-body">
+          <div className="qj-task-row-line">
+            {editing ? (
+              <input
+                className="qj-task-edit-input"
+                value={editDraft}
+                autoFocus
+                onChange={(event) => setEditDraft(event.target.value)}
+                onBlur={() => {
+                  if (cancelEditRef.current) {
+                    cancelEditRef.current = false;
+                    return;
+                  }
+                  void commitEdit(item);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    event.currentTarget.blur();
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    cancelEditRef.current = true;
+                    setEditingId(null);
+                    event.currentTarget.blur();
+                  }
+                }}
+              />
+            ) : (
+              <button
+                type="button"
+                className="qj-task-row-text"
+                onClick={() =>
+                  item.source === "tasklib"
+                    ? beginEdit(item)
+                    : onOpenNote(
+                        item.note,
+                        item.source === "diary" ? item.dateKey : undefined,
+                      )
+                }
+                title={
+                  item.source === "tasklib"
+                    ? "点击修改任务"
+                    : "打开来源笔记"
+                }
+              >
+                {item.text}
+              </button>
+            )}
+
+            {chip ? (
+              <button
+                type="button"
+                className={
+                  "qj-task-date-chip is-" +
+                  chip.tone +
+                  (item.source === "diary" && !item.dueDate
+                    ? " is-inherited"
+                    : "")
+                }
+                aria-label={`任务日期：${chip.text}，点击修改`}
+                title="修改开始与截止日期"
+                onClick={(event) => openDateEditor(item, event)}
+              >
+                {chip.text}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="qj-task-date-add"
+                aria-label="设置任务日期"
+                onClick={(event) => openDateEditor(item, event)}
+              >
+                日期
+              </button>
+            )}
+          </div>
+
+          {sourceLabel && <span className="qj-task-row-source">{sourceLabel}</span>}
+        </div>
+
+        {item.source === "tasklib" && !android && (
+          <button
+            type="button"
+            className="qj-task-row-delete"
+            aria-label="删除任务"
+            title="删除任务"
+            onClick={() => void handleDelete(item)}
+          >
+            <Trash2 size={14} />
+          </button>
+        )}
+      </div>
+    );
+  };
 
   return (
     <main className="workspace-card">
-      <div
-        className="pen-top-nav"
-        data-tauri-drag-region="deep"
-        onDoubleClick={toggleZoomOnDoubleClick}
-      >
-        <div className="pen-nav-left">
-          {sidebarCollapsed && onToggleSidebar && (
-            <SidebarExpandButton onClick={onToggleSidebar} />
-          )}
-          <span className="pen-nav-title">任务</span>
-        </div>
-        <span className="pen-nav-lib">{libName} · 本地文件夹</span>
-      </div>
-
       <div className="pen-page-body">
-        <header className="pen-section-head">
-          <div>
-            <h1>任务</h1>
-            <p className="dir-meta">来自笔记中的任务事项</p>
-          </div>
-          <div className="pen-seg-tabs" role="tablist" aria-label="任务筛选">
-            <button
-              type="button"
-              className={filter === "all" ? "active" : ""}
-              onClick={() => setFilter("all")}
-            >
-              全部{stats.total > 0 ? ` ${stats.total}` : ""}
-            </button>
-            <button
-              type="button"
-              className={filter === "todo" ? "active" : ""}
-              onClick={() => setFilter("todo")}
-            >
-              未完成{stats.todo > 0 ? ` ${stats.todo}` : ""}
-            </button>
-            <button
-              type="button"
-              className={filter === "done" ? "active" : ""}
-              onClick={() => setFilter("done")}
-            >
-              已完成{stats.done > 0 ? ` ${stats.done}` : ""}
-            </button>
-          </div>
-        </header>
-
-        {stats.total > 0 && (
-          <div
-            className={
-              "qj-tasks-progress-card" +
-              (stats.pct === 100 ? " is-complete" : "")
-            }
-          >
-            <div className="qj-tasks-progress-head">
-              <span className="qj-tasks-progress-title">全部任务进度</span>
-              <span className="qj-tasks-progress-num">
-                {stats.pct === 100
-                  ? `✓ 全部完成 · ${stats.done} / ${stats.total}`
-                  : `${stats.done} / ${stats.total} · ${stats.pct}%`}
-              </span>
+        {android ? (
+          <header className="and-tasks-header">
+            <div className="and-tasks-title-group">
+              <h1>任务</h1>
+              <span className="and-tasks-subtitle">未完成 {stats.todo} 项</span>
             </div>
-            <div className="qj-tasks-progress-track">
-              <div
-                className="qj-tasks-progress-fill"
-                style={{ width: `${stats.pct}%` }}
-              />
+            <div className="qj-task-groupby" role="group" aria-label="任务分组方式">
+              <button
+                type="button"
+                className={groupBy === "date" ? "active" : ""}
+                onClick={() => setGroupBy("date")}
+              >
+                按时间
+              </button>
+              <button
+                type="button"
+                className={groupBy === "source" ? "active" : ""}
+                onClick={() => setGroupBy("source")}
+              >
+                按来源
+              </button>
             </div>
-          </div>
+          </header>
+        ) : (
+          <header className="pen-section-head">
+            <div className="qj-title-row">
+              {sidebarCollapsed && onToggleSidebar && (
+                <SidebarExpandButton onClick={onToggleSidebar} />
+              )}
+              <p className="dir-meta">
+                默认每类显示前 10 条 · 独立任务归入「未归档」 · ⌘N 新建
+              </p>
+            </div>
+            <div className="qj-task-head-right">
+              <div className="qj-task-groupby" role="group" aria-label="任务分组方式">
+                <button
+                  type="button"
+                  className={groupBy === "date" ? "active" : ""}
+                  onClick={() => setGroupBy("date")}
+                >
+                  按时间
+                </button>
+                <button
+                  type="button"
+                  className={groupBy === "source" ? "active" : ""}
+                  onClick={() => setGroupBy("source")}
+                >
+                  按来源
+                </button>
+              </div>
+              <span className="qj-task-open-count">未完成 {stats.todo}</span>
+            </div>
+          </header>
         )}
 
         {error && <p className="error">{error}</p>}
 
+        {!android && (
+        <div className="qj-task-composer">
+          <button
+            type="button"
+            ref={dateBtnRef}
+            className={
+              "qj-task-composer-date" + (draftChip ? " has-date" : "")
+            }
+            aria-label="设置任务日期"
+            aria-haspopup="menu"
+            aria-expanded={dateMenuOpen}
+            title="设置任务日期"
+            onClick={() => setDateMenuOpen((v) => !v)}
+          >
+            <CalendarDays size={15} />
+          </button>
+          {draftChip && (
+            <span className={"qj-task-draft-date" + draftTone}>
+              {draftDateLabel(draftDates, today)}
+              <button
+                type="button"
+                aria-label="清除任务日期"
+                title="清除日期"
+                onClick={() => setDraftDates({ startDate: null, dueDate: null })}
+              >
+                <X size={11} />
+              </button>
+            </span>
+          )}
+          <input
+            ref={composerRef}
+            value={draft}
+            disabled={!root || creating}
+            placeholder={creating ? "正在保存…" : "新建任务，回车保存"}
+            aria-label="新建任务"
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void handleCreate();
+              } else if (event.key === "Escape") {
+                setDraft("");
+                setDraftDates({ startDate: null, dueDate: null });
+              }
+            }}
+          />
+          {dateMenuOpen && (
+            <div className="qj-task-date-quick" role="menu">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => pickQuickDate(0)}
+              >
+                今天
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => pickQuickDate(1)}
+              >
+                明天
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => pickQuickDate(7)}
+              >
+                一周后
+              </button>
+              <div className="qj-task-date-quick-sep" role="separator" />
+              <button type="button" role="menuitem" onClick={openDraftDateEditor}>
+                更多…
+              </button>
+            </div>
+          )}
+        </div>
+        )}
+
         {loading && tasks.length === 0 ? (
-          <p className="hint">正在汇聚笔记中的任务事项…</p>
-        ) : groups.length === 0 ? (
-          <p className="hint">
-            {tasks.length === 0
-              ? "暂无任务事项。在笔记中输入 / 插入「任务列表」或使用 - [ ] 即可自动汇聚。"
-              : "当前筛选下没有任务事项。"}
-          </p>
+          <p className="hint">正在汇聚任务事项…</p>
         ) : (
-          <div className="pen-task-groups">
-            {groups.map(({ note, items }) => {
-              const collapsed = Boolean(collapsedGroups[note.path]);
-              const noteProg = noteProgressMap.get(note.path);
+          <>
+            {groups.map((group) => {
+              const collapsed = Boolean(collapsedGroups[group.key]);
               return (
-                <section key={note.path} className="pen-task-group">
-                  <div className="pen-task-group-head">
+                <section
+                  key={group.key}
+                  className={
+                    "qj-task-group" +
+                    (group.key === "overdue" ? " is-overdue" : "")
+                  }
+                >
+                  <div className="qj-task-group-head">
                     <button
                       type="button"
-                      className="pen-task-group-toggle"
+                      className="qj-task-group-toggle"
+                      aria-expanded={!collapsed}
                       aria-label={collapsed ? "展开分组" : "收起分组"}
                       onClick={() =>
                         setCollapsedGroups((prev) => ({
                           ...prev,
-                          [note.path]: !prev[note.path],
+                          [group.key]: !prev[group.key],
                         }))
                       }
                     >
                       {collapsed ? (
-                        <ChevronRight size={15} />
+                        <ChevronRight size={14} />
                       ) : (
-                        <ChevronDown size={15} />
+                        <ChevronDown size={14} />
                       )}
                     </button>
-                    <FileText size={16} className="pen-task-group-icon" />
-                    <button
-                      type="button"
-                      className="pen-task-group-title"
-                      onClick={() => onOpenNote(note)}
-                    >
-                      {note.name}
-                    </button>
-                    {noteProg && (
-                      <span
-                        className={
-                          "qj-note-task-ratio" +
-                          (noteProg.pct === 100 ? " is-complete" : "")
-                        }
-                      >
-                        {noteProg.done} / {noteProg.total}
-                      </span>
+                    {group.key === "overdue" && (
+                      <span className="qj-task-group-dot" aria-hidden="true" />
                     )}
-                    <span className="pen-task-group-folder">
-                      {note.folder || "根目录"}
+                    <span className="qj-task-group-title">{group.label}</span>
+                    <span className="qj-task-group-count">
+                      {group.items.length}
                     </span>
                   </div>
-                  {noteProg && (
-                    <div className="qj-note-task-bar">
-                      <div
-                        className="qj-note-task-bar-fill"
-                        style={{ width: `${noteProg.pct}%` }}
-                      />
-                    </div>
-                  )}
-                  {!collapsed &&
-                    items.map((item) => (
-                      <div
-                        key={item.id}
-                        className={
-                          "pen-task-item " + (item.checked ? "done" : "")
-                        }
-                      >
-                        <button
-                          type="button"
-                          className={
-                            "pen-checkbox " + (item.checked ? "checked" : "")
-                          }
-                          disabled={android || togglingId === item.id}
-                          aria-label={
-                            item.checked ? "标记为未完成" : "标记为已完成"
-                          }
-                          onClick={() => void handleToggle(item)}
-                        >
-                          {item.checked && <Check size={12} strokeWidth={3} />}
-                        </button>
-                        <button
-                          type="button"
-                          className="pen-task-content"
-                          onClick={() => onOpenNote(item.note)}
-                        >
-                          <span className="pen-task-text">{item.text}</span>
-                          <small className="pen-task-meta">
-                            来自《{item.note.name}》
-                          </small>
-                        </button>
-                        {item.tags.length > 0 && (
-                          <span className="qj-task-tags">
-                            {item.tags.map((tag) => (
-                              <TagChip
-                                key={tag}
-                                tag={tag}
-                                levels={tagLevels}
-                                pool={tags}
-                              />
-                            ))}
-                          </span>
+                  {!collapsed && (() => {
+                    const isExpandedAll = Boolean(expandedGroupLimits[group.key]);
+                    const visibleItems = isExpandedAll
+                      ? group.items
+                      : group.items.slice(0, INITIAL_TASK_BATCH);
+                    const remaining = group.items.length - visibleItems.length;
+                    return (
+                      <>
+                        {visibleItems.map((item) =>
+                          android && item.source === "tasklib" ? (
+                            <SwipeDeleteRow
+                              key={item.id}
+                              itemLabel={item.text}
+                              onConfirmDelete={() => handleDelete(item)}
+                            >
+                              {renderTaskRow(item)}
+                            </SwipeDeleteRow>
+                          ) : (
+                            renderTaskRow(item)
+                          ),
                         )}
-                        {!android && (
+                        {group.items.length > INITIAL_TASK_BATCH && (
                           <button
                             type="button"
-                            className={
-                              "qj-task-tag-add" +
-                              (tagSavingId === item.id ? " is-saving" : "")
+                            className="qj-task-load-more"
+                            onClick={() =>
+                              setExpandedGroupLimits((prev) => ({
+                                ...prev,
+                                [group.key]: !prev[group.key],
+                              }))
                             }
-                            title="给任务加标签"
-                            aria-label="给任务加标签"
-                            onClick={(event) => {
-                              const rect =
-                                event.currentTarget.getBoundingClientRect();
-                              setTagPicker({
-                                x: rect.left,
-                                y: rect.bottom + 6,
-                                id: item.id,
-                              });
-                            }}
                           >
-                            <Tag size={12} />
+                            <span>
+                              {remaining > 0
+                                ? `展开其余 ${remaining} 条`
+                                : `收起（仅显示前 ${INITIAL_TASK_BATCH} 条）`}
+                            </span>
+                            {remaining > 0 ? (
+                              <ChevronDown size={13} />
+                            ) : (
+                              <ChevronRight size={13} />
+                            )}
                           </button>
                         )}
-                      </div>
-                    ))}
+                      </>
+                    );
+                  })()}
                 </section>
               );
             })}
-          </div>
+
+            {!hasVisible && (
+              <div className="qj-task-empty">
+                <p className="hint">
+                  {tasks.length === 0
+                    ? android
+                      ? "还没有任务，点击右下角「+」新建一个。"
+                      : "还没有任务。在上方输入框新建一个，或在笔记里用任务清单记录。"
+                    : "没有未完成任务。"}
+                </p>
+              </div>
+            )}
+          </>
         )}
       </div>
-      {tagPicker &&
-        (() => {
-          const item = tasks.find((t) => t.id === tagPicker.id);
-          if (!item) return null;
-          return (
-            <TagPicker
-              x={tagPicker.x}
-              y={tagPicker.y}
-              tags={tags}
-              selected={item.tags}
-              levels={tagLevels}
-              title="任务标签"
-              onToggle={(tag) => void handleToggleTag(item, tag)}
-              onCreate={(tag) => {
-                if (!onCreateTag?.(tag)) return false;
-                void handleToggleTag(item, tag);
-                return true;
-              }}
-              onClose={() => setTagPicker(null)}
-            />
-          );
-        })()}
+
+      {(undoTask || deletedTask) && (
+        <div className="qj-task-toasts">
+          {undoTask && (
+            <div className="qj-task-undo" role="status">
+              <Check size={13} />
+              <span className="qj-task-undo-text" title={undoTask.text}>
+                已完成「{undoTask.text}」
+              </span>
+              <button type="button" onClick={handleUndo}>
+                <Undo2 size={12} />
+                <span>撤销</span>
+              </button>
+            </div>
+          )}
+          {deletedTask && (
+            <div className="qj-task-undo" role="status">
+              <Trash2 size={13} />
+              <span className="qj-task-undo-text" title={deletedTask.text}>
+                已删除「{deletedTask.text}」
+              </span>
+              <button type="button" onClick={() => void handleDeleteUndo()}>
+                <Undo2 size={12} />
+                <span>撤销</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {dateEditor && dateEditorItem && (
+        <TaskDatePopover
+          anchorRect={dateEditor.rect}
+          dates={{
+            startDate: dateEditorItem.startDate ?? null,
+            dueDate: dateEditorItem.dueDate ?? null,
+          }}
+          onChange={(dates) => void handleDatesChange(dates)}
+          onClose={() => setDateEditor(null)}
+        />
+      )}
+
+      {android && (
+        <>
+          <button
+            type="button"
+            className="and-fab"
+            aria-label="新建任务"
+            title="新建任务"
+            disabled={!root}
+            onClick={() => {
+              setDraft("");
+              setDraftDates({ startDate: null, dueDate: null });
+              setMobileComposerOpen(true);
+            }}
+          >
+            <Plus size={22} />
+          </button>
+
+          {mobileComposerOpen && (
+            <div
+              className="and-sheet-backdrop"
+              style={mobileSheetVvStyle}
+              role="dialog"
+              aria-modal="true"
+              aria-label="新建任务"
+              onClick={() => setMobileComposerOpen(false)}
+            >
+              <div
+                className="and-sheet and-task-create-sheet"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="and-sheet-handle">
+                  <span />
+                </div>
+                <div className="and-sheet-head">
+                  <strong>新建任务</strong>
+                  <button
+                    type="button"
+                    className="and-sheet-cancel"
+                    onClick={() => setMobileComposerOpen(false)}
+                  >
+                    取消
+                  </button>
+                </div>
+                <div className="and-task-sheet-body">
+                  <input
+                    ref={composerRef}
+                    autoFocus
+                    className="and-task-sheet-input"
+                    value={draft}
+                    disabled={creating}
+                    placeholder="准备做什么？"
+                    aria-label="任务内容"
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleCreate().then(() => {
+                          setMobileComposerOpen(false);
+                        });
+                      }
+                    }}
+                  />
+                  <div className="and-task-sheet-dates">
+                    {[
+                      { label: "今天", offset: 0 },
+                      { label: "明天", offset: 1 },
+                      { label: "一周后", offset: 7 },
+                    ].map(({ label, offset }) => {
+                      const targetDate = new Date();
+                      targetDate.setDate(targetDate.getDate() + offset);
+                      const key = todayKey(targetDate);
+                      const active = draftDates.dueDate === key;
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          className={
+                            "and-task-date-pill" + (active ? " active" : "")
+                          }
+                          onClick={() =>
+                            setDraftDates((prev) => ({
+                              ...prev,
+                              dueDate: prev.dueDate === key ? null : key,
+                            }))
+                          }
+                        >
+                          <CalendarDays size={12} />
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
+                    {draftDates.dueDate && (
+                      <button
+                        type="button"
+                        className="and-task-date-pill is-clear"
+                        onClick={() =>
+                          setDraftDates({ startDate: null, dueDate: null })
+                        }
+                      >
+                        <X size={12} />
+                        <span>不设日期</span>
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="and-sheet-submit"
+                    disabled={!draft.trim() || creating}
+                    onClick={() => {
+                      void handleCreate().then(() => {
+                        setMobileComposerOpen(false);
+                      });
+                    }}
+                  >
+                    {creating ? "保存中…" : "添加任务"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {draftDateEditor && (
+        <TaskDatePopover
+          anchorRect={draftDateEditor}
+          dates={draftDates}
+          onChange={(dates) => setDraftDates(dates)}
+          onClose={() => setDraftDateEditor(null)}
+        />
+      )}
     </main>
   );
 }

@@ -99,15 +99,20 @@ export function TableCellMenu({
     null,
   );
   const wrapRef = useRef<HTMLDivElement>(null);
+  const [menuError, setMenuError] = useState("");
 
-  const submenuOnLeft =
-    position.left + MENU_WIDTH + 6 + SUBMENU_WIDTH > window.innerWidth;
   const clampedLeft = Math.max(
     8,
     Math.min(position.left, window.innerWidth - MENU_WIDTH - 8),
   );
+  // 用实际渲染位置判断子菜单方向，原始 left 在右边缘会被 clamp，
+  // 拿它算会把子菜单翻到错误的一侧。
+  const submenuOnLeft =
+    clampedLeft + MENU_WIDTH + 6 + SUBMENU_WIDTH > window.innerWidth;
 
   useEffect(() => {
+    // 键盘用户打开菜单后，焦点必须落在菜单里而不是留在编辑器正文。
+    wrapRef.current?.querySelector<HTMLElement>("button")?.focus();
     const onPointerDown = (e: PointerEvent) => {
       if (wrapRef.current?.contains(e.target as Node)) return;
       onClose();
@@ -126,8 +131,11 @@ export function TableCellMenu({
   const run = (action: () => void) => {
     try {
       action();
-    } finally {
       onClose();
+    } catch (reason) {
+      // 事件处理器里的异常不会进 ErrorBoundary；就地提示，避免
+      // 「菜单消失、什么都没发生」这种静默失败。
+      setMenuError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -138,13 +146,25 @@ export function TableCellMenu({
 
   const cut = () => {
     const text = selectedCellsText(editor);
+    const captured = editor;
+    const doc = editor.state.doc;
+    const selection = editor.state.selection;
     void writeClipboard(text).then((ok) => {
-      if (ok) clearCellContent(editor);
+      // 剪贴板 Promise 完成时，用户可能已点了别的单元格或换了笔记。
+      // 文档/选区任一变化都不再清空，否则会清错内容。
+      if (!ok || captured.isDestroyed) return;
+      if (captured.state.doc !== doc || !captured.state.selection.eq(selection)) {
+        return;
+      }
+      clearCellContent(captured);
     });
     return true;
   };
 
   const paste = () => {
+    const captured = editor;
+    const doc = editor.state.doc;
+    const selection = editor.state.selection;
     void (async () => {
       let text = "";
       try {
@@ -152,9 +172,12 @@ export function TableCellMenu({
       } catch {
         text = "";
       }
-      if (!text) return;
-      if (!pasteCellsText(editor, text)) {
-        editor.chain().focus().insertContent(text).run();
+      if (!text || captured.isDestroyed) return;
+      if (captured.state.doc !== doc || !captured.state.selection.eq(selection)) {
+        return;
+      }
+      if (!pasteCellsText(captured, text)) {
+        captured.chain().focus().insertContent(text).run();
       }
     })();
     return true;
@@ -337,7 +360,7 @@ export function TableCellMenu({
             >
               <MenuItem
                 icon={<AlignLeft size={15} />}
-                label="偏左"
+                label="左对齐"
                 onClick={() => run(() => setColumnAlign(editor, "left"))}
               />
               <MenuItem
@@ -347,7 +370,7 @@ export function TableCellMenu({
               />
               <MenuItem
                 icon={<AlignRight size={15} />}
-                label="居右"
+                label="右对齐"
                 onClick={() => run(() => setColumnAlign(editor, "right"))}
               />
             </div>
@@ -365,6 +388,11 @@ export function TableCellMenu({
           danger
           onClick={() => run(() => clearCellContent(editor))}
         />
+        {menuError && (
+          <div className="qj-table-menu-error" role="alert">
+            操作未完成：{menuError}
+          </div>
+        )}
       </div>
     </div>
   );

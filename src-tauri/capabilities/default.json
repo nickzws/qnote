@@ -1,1 +1,18 @@
-{"identifier":"default","description":"轻记主窗口权限","windows":["main"],"permissions":["core:default","dialog:allow-open"]}
+{
+  "identifier": "default",
+  "description": "轻记主窗口与独立悬浮窗权限",
+  "windows": ["main", "float-*"],
+  "permissions": [
+    "core:default",
+    "core:webview:allow-create-webview-window",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-set-focus",
+    "core:window:allow-close",
+    "core:window:allow-show",
+    "core:window:allow-unminimize",
+    "core:window:allow-set-title",
+    "core:window:allow-start-dragging",
+    "core:window:allow-toggle-maximize",
+    "dialog:allow-open"
+  ]
+}

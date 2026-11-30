@@ -12,6 +12,7 @@ type Props = {
   results: Note[];
   bodyMatches: Record<string, FullTextMatch>;
   loading: boolean;
+  bodySearching: boolean;
   failed: boolean;
   scope: SearchScope;
   folderLabel: string;
@@ -22,23 +23,39 @@ type Props = {
   onOpenNote: (note: Note) => void;
 };
 
+/**
+ * 大小写折叠可能改变字符串长度（如 "İ" → "i̇"），直接用折叠后的
+ * 索引去切原文会错位。这里保留一张「折叠位置 → 原文位置」的映射。
+ */
+function foldWithMap(value: string): { folded: string; map: number[] } {
+  let folded = "";
+  const map: number[] = [];
+  for (let index = 0; index < value.length; index++) {
+    const piece = value[index].toLocaleLowerCase();
+    folded += piece;
+    for (let offset = 0; offset < piece.length; offset++) map.push(index);
+  }
+  return { folded, map };
+}
+
 function Highlighted({ text, query }: { text: string; query: string }) {
   const q = query.trim();
   if (!q) return <>{text}</>;
-  const source = text.toLocaleLowerCase();
-  const needle = q.toLocaleLowerCase();
+  const { folded: source, map } = foldWithMap(text);
+  const needle = foldWithMap(q).folded;
+  if (!needle) return <>{text}</>;
   const parts: ReactNode[] = [];
   let from = 0;
   let hit = source.indexOf(needle);
   while (hit >= 0) {
-    if (hit > from) parts.push(text.slice(from, hit));
+    const start = map[hit];
+    const end = map[hit + needle.length - 1] + 1;
+    if (start > from) parts.push(text.slice(from, start));
     parts.push(
-      <mark key={`${hit}-${parts.length}`}>
-        {text.slice(hit, hit + q.length)}
-      </mark>,
+      <mark key={`${hit}-${parts.length}`}>{text.slice(start, end)}</mark>,
     );
-    from = hit + q.length;
-    hit = source.indexOf(needle, from);
+    from = end;
+    hit = source.indexOf(needle, hit + needle.length);
   }
   if (from < text.length) parts.push(text.slice(from));
   return <>{parts}</>;
@@ -49,6 +66,7 @@ export function SearchOverlay({
   results,
   bodyMatches,
   loading,
+  bodySearching,
   failed,
   scope,
   folderLabel,
@@ -82,7 +100,11 @@ export function SearchOverlay({
 
   useEffect(() => {
     setActive(0);
-  }, [query, results]);
+  }, [query]);
+
+  useEffect(() => {
+    setActive((index) => Math.min(index, Math.max(0, flat.length - 1)));
+  }, [flat.length]);
 
   useEffect(() => {
     const previous =
@@ -143,6 +165,23 @@ export function SearchOverlay({
             if (!(event.target instanceof HTMLInputElement)) return;
             event.preventDefault();
             openActive();
+          } else if (event.key === "Tab") {
+            // aria-modal="true" 的浮层里，Tab 不应逃到被遮罩挡住的背景控件。
+            const items = Array.from(
+              event.currentTarget.querySelectorAll<HTMLElement>(
+                'button:not([disabled]), input, [tabindex]:not([tabindex="-1"])',
+              ),
+            );
+            if (items.length === 0) return;
+            const first = items[0];
+            const last = items[items.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+              event.preventDefault();
+              last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+              event.preventDefault();
+              first.focus();
+            }
           }
         }}
       >
@@ -153,7 +192,14 @@ export function SearchOverlay({
             className="qj-search-input"
             value={query}
             placeholder="搜索笔记标题或正文，也支持闪念"
+            role="combobox"
             aria-label="搜索笔记与闪念"
+            aria-expanded={flat.length > 0}
+            aria-controls="qj-search-listbox"
+            aria-autocomplete="list"
+            aria-activedescendant={
+              flat.length > 0 ? `qj-search-opt-${active}` : undefined
+            }
             onChange={(event) => onQueryChange(event.target.value)}
           />
           {hasQuery && (
@@ -170,7 +216,7 @@ export function SearchOverlay({
               <X size={14} />
             </button>
           )}
-          <kbd>esc</kbd>
+          <kbd title="按 Esc 关闭搜索">退出</kbd>
         </div>
 
         {showScope && (
@@ -200,7 +246,13 @@ export function SearchOverlay({
           </div>
         )}
 
-        <div className="qj-search-results" ref={listRef}>
+        <div
+          className="qj-search-results"
+          ref={listRef}
+          id="qj-search-listbox"
+          role="listbox"
+          aria-label="搜索结果"
+        >
           {!hasQuery ? (
             <p className="qj-search-empty">
               输入关键词，搜索全部笔记与闪念的标题和正文。
@@ -209,6 +261,8 @@ export function SearchOverlay({
             <p className="qj-search-empty">正在搜索…</p>
           ) : failed ? (
             <p className="qj-search-empty">搜索失败，请检查笔记库访问权限。</p>
+          ) : flat.length === 0 && bodySearching ? (
+            <p className="qj-search-empty">正在检索正文…</p>
           ) : flat.length === 0 ? (
             <p className="qj-search-empty">没有找到相关笔记</p>
           ) : (
@@ -227,6 +281,9 @@ export function SearchOverlay({
                       <button
                         key={note.path}
                         type="button"
+                        id={`qj-search-opt-${flatIndex}`}
+                        role="option"
+                        aria-selected={flatIndex === active}
                         data-search-index={flatIndex}
                         className={
                           "qj-search-result" +
@@ -266,7 +323,9 @@ export function SearchOverlay({
         <div className="qj-search-foot">
           <span>↑↓ 选择 · ↵ 打开 · esc 关闭</span>
           {hasQuery && !loading && !failed && (
-            <span>{flat.length} 个结果</span>
+            <span>
+              {bodySearching ? "正在检索正文…" : `${flat.length} 个结果`}
+            </span>
           )}
         </div>
       </div>

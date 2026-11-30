@@ -7,13 +7,21 @@ import {
 } from "@tiptap/react";
 import { invoke } from "@tauri-apps/api/core";
 import { renderImageMarkdown } from "./imageMarkdown";
+import { isInlineDataImageSrc, isRemoteImageSrc } from "./markdownPaste";
 
 export function noteImage(root: string, path: string, android: boolean) {
   function View({ node }: NodeViewProps) {
     const source = String(node.attrs.src || "");
-    const [image, setImage] = useState("");
+    const directSrc =
+      isRemoteImageSrc(source) || isInlineDataImageSrc(source) ? source : "";
+    const [image, setImage] = useState(directSrc);
     const [error, setError] = useState("");
     useEffect(() => {
+      if (directSrc) {
+        setImage(directSrc);
+        setError("");
+        return;
+      }
       let active = true;
       setImage("");
       setError("");
@@ -34,11 +42,15 @@ export function noteImage(root: string, path: string, android: boolean) {
       return () => {
         active = false;
       };
-    }, [source]);
+    }, [source, directSrc]);
     return (
       <NodeViewWrapper className="note-image">
-        {image ? (
-          <img src={image} alt={node.attrs.alt || ""} />
+        {image && !error ? (
+          <img
+            src={image}
+            alt={node.attrs.alt || ""}
+            onError={() => setError("图片无法读取")}
+          />
         ) : (
           <span className="hint">{error || "图片加载中…"}</span>
         )}

@@ -1,15 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
   countWordsAndReadingTime,
+  extractPlainText,
   matchNoteQuery,
+  matchPlainText,
 } from "./fullTextSearch";
 import { encodeDocument } from "./model";
 import type { Note } from "./types";
 
 describe("fullTextSearch", () => {
-  it("matches body text in .qnote notes including qaBlock questions", () => {
+  it("matches body text in .qn notes including qaBlock questions", () => {
     const note: Note = {
-      path: "数学/第一章.qnote",
+      path: "数学/第一章.qn",
       name: "第一章",
       folder: "数学",
       format: "qingji",
@@ -54,5 +56,22 @@ describe("fullTextSearch", () => {
     expect(words).toBe(8); // 6 CJK + 2 Latin words
     expect(minutes).toBe(1);
     expect(countWordsAndReadingTime("")).toEqual({ words: 0, minutes: 0 });
+  });
+
+  it("正文缓存路径与直接读盘匹配的结果完全一致", () => {
+    const note: Note = {
+      path: "随笔/生活.md",
+      name: "生活",
+      folder: "随笔",
+      format: "md",
+    };
+    const md = "# 随笔\n\n最近想把日子过得慢一点，给自己留一点可以呼吸的空间。";
+    const plain = extractPlainText(note, md);
+    expect(matchPlainText(note, plain, "呼吸的空间")).toEqual(
+      matchNoteQuery(note, md, "呼吸的空间"),
+    );
+    // 同一份缓存换关键词仍应命中，且不残留上一次的结果
+    expect(matchPlainText(note, plain, "慢一点")?.snippet).toContain("慢一点");
+    expect(matchPlainText(note, plain, "不存在的词")).toBeNull();
   });
 });

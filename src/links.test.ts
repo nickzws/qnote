@@ -7,8 +7,11 @@ describe("笔记链接", () => {
       resolveNoteLink("生活/计划", "../%E6%B8%85%E5%8D%95.md#标题")?.path,
     ).toBe("生活/清单.md");
     expect(
-      resolveNoteLink("生活", "子目录/%E7%AC%94%E8%AE%B0.qnote")?.folder,
+      resolveNoteLink("生活", "子目录/%E7%AC%94%E8%AE%B0.qn")?.folder,
     ).toBe("生活/子目录");
+    // 扩展名统一为 .qn，旧扩展名不再当作笔记，避免多格式并存
+    expect(resolveNoteLink("生活", "子目录/旧笔记.qnote")).toBeNull();
+    expect(resolveNoteLink("生活", "子目录/更旧.qingji")).toBeNull();
   });
   it("拒绝越界、绝对路径、无效编码和非笔记", () => {
     for (const link of [

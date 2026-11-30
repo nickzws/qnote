@@ -10,6 +10,88 @@ import {
   mockWriteNote,
 } from "./android/mockStorage";
 import type { Data, Note } from "./types";
+import type { CreatedSubpageResult } from "./subpages";
+import { isTaskLibraryPath } from "./taskDates";
+
+// ===== 轻量安全内存缓存（LRU 笔记内容 + 短 TTL 目录/列表缓存，写入与同步时精确失效） =====
+const NOTE_CACHE_LIMIT = 80;
+const LIST_CACHE_TTL_MS = 2500;
+
+const noteContentCache = new Map<string, Data>();
+const dirListingCache = new Map<
+  string,
+  { at: number; value: { folders: string[]; notes: Note[] } }
+>();
+const notesListCache = new Map<string, { at: number; value: Note[] }>();
+
+function noteCacheKey(root: string, path: string): string {
+  return `${root}::${path}`;
+}
+
+export function primeNoteCache(root: string, path: string, data: Data): void {
+  if (!root || !path) return;
+  const key = noteCacheKey(root, path);
+  if (noteContentCache.has(key)) noteContentCache.delete(key);
+  noteContentCache.set(key, data);
+  if (noteContentCache.size > NOTE_CACHE_LIMIT) {
+    const oldest = noteContentCache.keys().next().value;
+    if (oldest !== undefined) noteContentCache.delete(oldest);
+  }
+}
+
+export function invalidateNoteCache(root?: string, path?: string): void {
+  if (!root) {
+    noteContentCache.clear();
+    return;
+  }
+  if (path) {
+    noteContentCache.delete(noteCacheKey(root, path));
+    return;
+  }
+  const prefix = `${root}::`;
+  for (const key of Array.from(noteContentCache.keys())) {
+    if (key.startsWith(prefix)) noteContentCache.delete(key);
+  }
+}
+
+export function invalidateLibraryCache(root?: string): void {
+  if (!root) {
+    dirListingCache.clear();
+    notesListCache.clear();
+    return;
+  }
+  const prefix = `${root}::`;
+  for (const key of Array.from(dirListingCache.keys())) {
+    if (key.startsWith(prefix)) dirListingCache.delete(key);
+  }
+  for (const key of Array.from(notesListCache.keys())) {
+    if (key.startsWith(prefix)) notesListCache.delete(key);
+  }
+}
+
+/** 任务库文件默认不出现在文件树、搜索、标签与统计里。 */
+function withoutTaskLibrary(notes: Note[]): Note[] {
+  return notes.filter(
+    (note) =>
+      !isTaskLibraryPath(note.path) && !isTaskLibraryPath(note.folder),
+  );
+}
+export function createSubpage(
+  root: string,
+  folder: string,
+  title: string,
+  content: string,
+): Promise<CreatedSubpageResult> {
+  return invoke<CreatedSubpageResult>("create_subpage", {
+    root,
+    folder,
+    title,
+    content,
+  }).then((res) => {
+    invalidateLibraryCache(root);
+    return res;
+  });
+}
 export async function chooseLibrary(android: boolean): Promise<string | null> {
   if (isAndroidWebPreview()) return MOCK_ANDROID_ROOT;
   if (android) {
@@ -20,46 +102,159 @@ export async function chooseLibrary(android: boolean): Promise<string | null> {
   return typeof result === "string" ? result : null;
 }
 export function listDirectory(android: boolean, root: string, folder: string) {
-  if (isAndroidWebPreview()) return mockListDirectory(folder);
-  return invoke<{ folders: string[]; notes: Note[] }>(
-    android ? "plugin:notes-saf|list_directory" : "list_directory",
-    { root, folder },
-  );
+  const cacheKey = `${root}::${android ? "a" : "d"}::${folder}`;
+  const cached = dirListingCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < LIST_CACHE_TTL_MS) {
+    return Promise.resolve({
+      folders: [...cached.value.folders],
+      notes: [...cached.value.notes],
+    });
+  }
+  const request = isAndroidWebPreview()
+    ? mockListDirectory(folder)
+    : invoke<{ folders: string[]; notes: Note[] }>(
+        android ? "plugin:notes-saf|list_directory" : "list_directory",
+        { root, folder },
+      );
+  return request.then((listing) => {
+    const value = {
+      folders: listing.folders.filter((item) => !isTaskLibraryPath(item)),
+      notes: withoutTaskLibrary(listing.notes),
+    };
+    dirListingCache.set(cacheKey, { at: Date.now(), value });
+    return value;
+  });
 }
 export async function listNotes(
   android: boolean,
   root: string,
+  options: { includeTaskFiles?: boolean } = {},
 ): Promise<Note[]> {
-  if (isAndroidWebPreview()) return mockListNotes();
-  if (android)
-    return (
+  const cacheKey = `${root}::${android ? "a" : "d"}::${options.includeTaskFiles ? "all" : "std"}`;
+  const cached = notesListCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < LIST_CACHE_TTL_MS) {
+    return [...cached.value];
+  }
+  let notes: Note[];
+  if (isAndroidWebPreview()) {
+    notes = await mockListNotes();
+  } else if (android) {
+    notes = (
       await invoke<{ notes: Note[] }>("plugin:notes-saf|list_notes", { root })
     ).notes;
-  return invoke<Note[]>("list_notes", { root });
+  } else {
+    notes = await invoke<Note[]>("list_notes", { root });
+  }
+  const result = options.includeTaskFiles ? notes : withoutTaskLibrary(notes);
+  notesListCache.set(cacheKey, { at: Date.now(), value: result });
+  return result;
 }
-export function readNote(android: boolean, root: string, path: string) {
-  if (isAndroidWebPreview()) return mockReadNote(path);
-  return invoke<Data>(android ? "plugin:notes-saf|read_note" : "read_note", {
-    root,
-    path,
+export function readNote(
+  android: boolean,
+  root: string,
+  path: string,
+  options: { useCache?: boolean } = {},
+) {
+  const key = noteCacheKey(root, path);
+  if (options.useCache) {
+    const cached = noteContentCache.get(key);
+    if (cached) {
+      noteContentCache.delete(key);
+      noteContentCache.set(key, cached);
+      return Promise.resolve(cached);
+    }
+  }
+  const req = isAndroidWebPreview()
+    ? mockReadNote(path)
+    : invoke<Data>(android ? "plugin:notes-saf|read_note" : "read_note", {
+        root,
+        path,
+      });
+  return req.then((data) => {
+    primeNoteCache(root, path, data);
+    return data;
   });
 }
-export function writeAndroidNote(root: string, path: string, content: string) {
-  if (isAndroidWebPreview()) return mockWriteNote(path, content);
-  return invoke<{ path: string; revision: string }>(
-    "plugin:notes-saf|write_note",
-    { root, path, content },
-  );
+export class NoteSaveConflictError extends Error {
+  constructor(public readonly currentRevision: string) {
+    super("REVISION_CONFLICT");
+    this.name = "NoteSaveConflictError";
+  }
+}
+
+export function isNoteSaveConflict(error: unknown): error is NoteSaveConflictError {
+  return error instanceof NoteSaveConflictError;
+}
+
+export function writeAndroidNote(
+  root: string,
+  path: string,
+  content: string,
+  expectedRevision = "",
+) {
+  const req = isAndroidWebPreview()
+    ? mockWriteNote(path, content)
+    : invoke<{ path: string; revision: string }>(
+        "plugin:notes-saf|write_note",
+        { root, path, content, expectedRevision },
+      ).catch((error) => {
+        const text = typeof error === "string" ? error : String(error ?? "");
+        const match = /REVISION_CONFLICT\|([^\s"']+)/.exec(text);
+        if (match) throw new NoteSaveConflictError(match[1]);
+        throw error;
+      });
+  return req.then((res) => {
+    // 只有底层确认写入成功后才更新缓存，避免“缓存里是新内容、磁盘上还是旧内容”
+    primeNoteCache(root, path, { content, revision: res.revision });
+    invalidateLibraryCache(root);
+    return res;
+  });
 }
 export function createAndroidDirectory(
   root: string,
   folder: string,
   name: string,
 ) {
-  if (isAndroidWebPreview()) return mockCreateDirectory(folder, name);
-  return invoke<{ path: string }>("plugin:notes-saf|create_directory", {
-    root,
-    folder,
-    name,
+  const req = isAndroidWebPreview()
+    ? mockCreateDirectory(folder, name)
+    : invoke<{ path: string }>("plugin:notes-saf|create_directory", {
+        root,
+        folder,
+        name,
+      });
+  return req.then((res) => {
+    invalidateLibraryCache(root);
+    return res;
   });
+}
+export function deleteAndroidNote(root: string, path: string) {
+  const req = isAndroidWebPreview()
+    ? Promise.resolve({ deleted: true })
+    : invoke<{ deleted: boolean }>("plugin:notes-saf|delete_note", {
+        root,
+        path,
+      });
+  return req.then((res) => {
+    invalidateNoteCache(root, path);
+    invalidateLibraryCache(root);
+    return res;
+  });
+}
+
+export type NoteSnapshot = {
+  id: string;
+  createdAtMs: number;
+  bytes: number;
+};
+
+export function listNoteSnapshots(root: string, path: string) {
+  return invoke<NoteSnapshot[]>("list_note_snapshots", { root, path });
+}
+
+export function readNoteSnapshot(root: string, path: string, id: string) {
+  return invoke<string>("read_note_snapshot", { root, path, id });
+}
+
+export function recordNoteSnapshot(root: string, path: string, content: string) {
+  return invoke<boolean>("record_note_snapshot", { root, path, content });
 }

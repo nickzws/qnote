@@ -1,15 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Node, mergeAttributes, textblockTypeInputRule } from "@tiptap/core";
+import {
+  Node,
+  mergeAttributes,
+  textblockTypeInputRule,
+  type MarkdownToken,
+} from "@tiptap/core";
 import {
   NodeViewContent,
   NodeViewWrapper,
   ReactNodeViewRenderer,
   type NodeViewProps,
 } from "@tiptap/react";
-import { Check, ChevronDown, Copy, ListOrdered } from "lucide-react";
+import { Check, ChevronDown, Code2, Copy, Eye, ListOrdered } from "lucide-react";
+import { renderMermaidSvg } from "./mermaidRender";
 
 const LANGUAGES = [
   { value: "plaintext", label: "纯文本" },
+  { value: "mermaid", label: "Mermaid 图表" },
   { value: "go", label: "Go" },
   { value: "typescript", label: "TypeScript" },
   { value: "javascript", label: "JavaScript" },
@@ -32,11 +39,19 @@ function countLines(text: string) {
 
 function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps) {
   const language = String(node.attrs.language || "plaintext");
+  const isMermaid = language.toLowerCase() === "mermaid";
   const showLineNumbers = node.attrs.showLineNumbers === true;
   const [copied, setCopied] = useState(false);
+  const [mermaidMode, setMermaidMode] = useState<"preview" | "code">("preview");
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => () => clearTimeout(timerRef.current), []);
+
+  const mermaidSvg = useMemo(
+    () => (isMermaid ? renderMermaidSvg(node.textContent) : null),
+    [isMermaid, node.textContent],
+  );
+  const showMermaidPreview = isMermaid && mermaidMode === "preview" && Boolean(mermaidSvg);
 
   const lineCount = useMemo(
     () => (showLineNumbers ? countLines(node.textContent) : 1),
@@ -68,10 +83,39 @@ function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps) {
                 {lang.label}
               </option>
             ))}
+            {!LANGUAGES.some((lang) => lang.value === language) && (
+              <option value={language}>{language}</option>
+            )}
           </select>
           <ChevronDown size={12} className="qj-code-lang-arrow" />
         </label>
         <div className="qj-code-actions">
+          {isMermaid && (
+            <button
+              type="button"
+              className={
+                "qj-code-action-btn qj-mermaid-toggle" +
+                (mermaidMode === "preview" ? " is-on" : "")
+              }
+              title={mermaidMode === "preview" ? "查看并编辑 Mermaid 源码" : "渲染 Mermaid 预览"}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() =>
+                setMermaidMode((m) => (m === "preview" ? "code" : "preview"))
+              }
+            >
+              {mermaidMode === "preview" ? (
+                <>
+                  <Code2 size={13} />
+                  <span>源码</span>
+                </>
+              ) : (
+                <>
+                  <Eye size={13} />
+                  <span>预览</span>
+                </>
+              )}
+            </button>
+          )}
           <button
             type="button"
             className={
@@ -100,7 +144,20 @@ function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps) {
           </button>
         </div>
       </div>
-      <div className="qj-code-body">
+      {showMermaidPreview && mermaidSvg && (
+        <div
+          className="qj-mermaid-preview"
+          contentEditable={false}
+          title="双击编辑 Mermaid 源码"
+          onDoubleClick={() => editor.isEditable && setMermaidMode("code")}
+          dangerouslySetInnerHTML={{ __html: mermaidSvg }}
+        />
+      )}
+      <div
+        className={
+          "qj-code-body" + (showMermaidPreview ? " is-hidden-source" : "")
+        }
+      >
         {showLineNumbers && (
           <div
             className="qj-code-gutter"
@@ -136,11 +193,50 @@ export const QingjiCodeBlock = Node.create({
   },
 
   parseHTML() {
-    return [{ tag: "pre", preserveWhitespace: "full" }];
+    return [
+      {
+        tag: "pre",
+        preserveWhitespace: "full",
+        getAttrs: (node) => {
+          if (!(node instanceof HTMLElement)) return null;
+          const code = node.querySelector("code");
+          const cls =
+            code?.getAttribute("class") || node.getAttribute("class") || "";
+          const match = /\blanguage-([a-zA-Z0-9_+-]+)\b/.exec(cls);
+          const dataLang =
+            node.getAttribute("data-language") ||
+            code?.getAttribute("data-language") ||
+            "";
+          const lang = (match?.[1] || dataLang || "").trim();
+          return lang ? { language: lang } : {};
+        },
+      },
+    ];
   },
 
   renderHTML({ HTMLAttributes }) {
     return ["pre", mergeAttributes(HTMLAttributes), ["code", {}, 0]];
+  },
+
+  markdownTokenName: "code",
+
+  parseMarkdown(token: MarkdownToken) {
+    const rawLang =
+      typeof (token as { lang?: string }).lang === "string"
+        ? (token as { lang?: string }).lang!.trim().split(/\s+/)[0] || ""
+        : "";
+    const text =
+      typeof (token as { text?: string }).text === "string"
+        ? (token as { text?: string }).text!
+        : "";
+    return {
+      type: "codeBlock",
+      attrs: {
+        language: rawLang || "plaintext",
+        showLineNumbers: false,
+      },
+      content: text ? [{ type: "text", text }] : [],
+    };
   },
 
   renderMarkdown(node) {

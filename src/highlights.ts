@@ -177,6 +177,53 @@ export function extractHighlightsFromDoc(
       return false;
     }
 
+    if (node.type.name === "qaBlock") {
+      const qDoc = node.attrs?.questionDoc as JSONContent | null | undefined;
+      if (qDoc && qDoc.type === "doc" && Array.isArray(qDoc.content)) {
+        const sec = currentSectionInfo(stack);
+        for (const para of qDoc.content) {
+          if (!Array.isArray(para.content)) continue;
+          let runText = "";
+          let runColor = "";
+          let gapText = "";
+          const flushQRun = () => {
+            if (runText.trim()) {
+              pushHighlight(runText, runColor, pos, sec);
+            }
+            runText = "";
+            runColor = "";
+            gapText = "";
+          };
+          for (const child of para.content) {
+            if (child.type === "text") {
+              const marks = Array.isArray(child.marks) ? child.marks : [];
+              const hlMark = marks.find((m) => m.type === "highlight");
+              if (hlMark) {
+                const color = normalizeColor(
+                  (hlMark.attrs as Record<string, unknown> | undefined)?.color,
+                );
+                if (runText && runColor !== color) flushQRun();
+                if (!runText) runColor = color;
+                runText += gapText + (child.text || "");
+                gapText = "";
+              } else if (marks.some((m) => m.type === "code")) {
+                if (runText) gapText += child.text || "";
+              } else {
+                flushQRun();
+              }
+            } else if (child.type === "hardBreak") {
+              if (runText) runText += "\n";
+            } else {
+              flushQRun();
+            }
+          }
+          flushQRun();
+        }
+      }
+      // 继续递归扫描问答块的答案正文
+      return true;
+    }
+
     if (
       node.type.name === "paragraph" ||
       node.type.name === "blockquote" ||

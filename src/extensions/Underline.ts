@@ -1,4 +1,10 @@
-import { Mark, mergeAttributes, type Editor } from "@tiptap/core";
+import {
+  Mark,
+  mergeAttributes,
+  type Editor,
+  type MarkdownLexerConfiguration,
+  type MarkdownToken,
+} from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 
@@ -170,6 +176,31 @@ export const Underline = Mark.create({
 
   renderMarkdown(node, helpers) {
     return helpers.renderChildren(node.content || []);
+  },
+
+  markdownTokenizer: {
+    name: "underline",
+    level: "inline" as const,
+    start(src: string) {
+      return src.search(/<u(?:\s|>)/i);
+    },
+    tokenize(
+      src: string,
+      _tokens: MarkdownToken[],
+      lexer: MarkdownLexerConfiguration,
+    ) {
+      const match = /^<u(?:\s[^>]*)?>([\s\S]+?)<\/u>/i.exec(src);
+      if (!match) return undefined;
+      return {
+        type: "underline",
+        raw: match[0],
+        tokens: lexer.inlineTokens(match[1]),
+      };
+    },
+  },
+
+  parseMarkdown(token: MarkdownToken, helpers) {
+    return helpers.applyMark("underline", helpers.parseInline(token.tokens || []));
   },
 
   addProseMirrorPlugins() {

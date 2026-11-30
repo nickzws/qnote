@@ -6,7 +6,7 @@
       "id": "B3XbEZ",
       "x": 0,
       "y": 0,
-      "name": "编辑主界面（MD默认可视化渲染 · 60fps顺滑滚动 · 标签右键关闭左/右/当前 · ⌘W关闭）",
+      "name": "编辑主界面（悬浮窗格式Portal防裁切 · Craft合并块/拆开块：格式面板+右键菜单）",
       "clip": true,
       "width": 1440,
       "height": 1250,
@@ -40713,30 +40713,79 @@
               "id": "fr_36",
               "name": "标题区",
               "width": "fill_container",
-              "layout": "vertical",
-              "gap": 5,
+              "layout": "horizontal",
               "children": [
                 {
-                  "type": "text",
-                  "id": "tx_27",
-                  "name": "页面标题",
-                  "fill": "$ink",
-                  "content": "我的笔记",
-                  "fontFamily": "Noto Serif SC",
-                  "fontSize": 26,
-                  "fontWeight": "600"
+                  "type": "frame",
+                  "id": "tag_title_words",
+                  "name": "标题文字",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 5,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "tx_27",
+                      "name": "页面标题",
+                      "fill": "$ink",
+                      "content": "我的笔记",
+                      "fontFamily": "Noto Serif SC",
+                      "fontSize": 26,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "tx_29",
+                      "name": "说明",
+                      "fill": "$faint",
+                      "content": "根目录层级嵌套浏览 · 无需返回上一级",
+                      "fontFamily": "Noto Sans SC",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    }
+                  ]
                 },
                 {
-                  "type": "text",
-                  "id": "tx_29",
-                  "name": "说明",
-                  "fill": "$faint",
-                  "content": "根目录层级嵌套浏览 · 无需返回上一级",
-                  "fontFamily": "Noto Sans SC",
-                  "fontSize": 12,
-                  "fontWeight": "normal"
+                  "type": "frame",
+                  "id": "tag_entry",
+                  "name": "话题入口",
+                  "layout": "horizontal",
+                  "alignItems": "center",
+                  "gap": 4,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "cornerRadius": 999,
+                  "fill": "$green-tint",
+                  "stroke": "$green-border",
+                  "strokeWidth": 1,
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "tag_entry_icon",
+                      "name": "话题图标",
+                      "icon": "tag",
+                      "library": "lucide",
+                      "width": 14,
+                      "height": 14,
+                      "fill": "$accent-deep"
+                    },
+                    {
+                      "type": "text",
+                      "id": "tag_entry_text",
+                      "name": "话题",
+                      "content": "话题",
+                      "fill": "$accent-deep",
+                      "fontFamily": "Noto Sans SC",
+                      "fontSize": 12,
+                      "fontWeight": "500"
+                    }
+                  ]
                 }
-              ]
+              ],
+              "alignItems": "center",
+              "justifyContent": "space_between"
             },
             {
               "type": "frame",
@@ -77880,7 +77929,7 @@
                   "id": "ICt4O",
                   "name": "抽屉说明",
                   "fill": "$faint",
-                  "content": "本文目录 · 6 节 · 点击条目跳转",
+                  "content": "目录 / 待办 / 附件 / 子页面 · 点标签切换",
                   "fontFamily": "Noto Sans SC",
                   "fontSize": 10.5,
                   "fontWeight": "normal"
@@ -94263,7 +94312,7 @@
       "id": "fr_174",
       "x": 0,
       "y": 19300,
-      "name": "电脑端 · 随记",
+      "name": "闪念页（紧致商业排版 · 小巧话题芯片 · 顶栏时间+话题行 · 收窄左留白与拓宽时间轴）",
       "clip": true,
       "width": 1440,
       "height": 1250,
@@ -96282,7 +96331,7 @@
       "id": "fr_353",
       "x": 1540,
       "y": 19300,
-      "name": "电脑端 · 随记 · 输入展开态",
+      "name": "闪念页（紧致商业排版 · 小巧话题芯片 · 顶栏时间+话题行 · 收窄左留白与拓宽时间轴）",
       "clip": true,
       "width": 1440,
       "height": 1250,
@@ -98358,7 +98407,7 @@
       "id": "fr_428",
       "x": 3080,
       "y": 19300,
-      "name": "手机端 · 随记",
+      "name": "闪念页（紧致商业排版 · 小巧话题芯片 · 顶栏时间+话题行 · 收窄左留白与拓宽时间轴）",
       "clip": true,
       "width": 390,
       "height": 844,
@@ -99233,7 +99282,7 @@
       "id": "fr_532",
       "x": 3560,
       "y": 19300,
-      "name": "手机端 · 随记 · 弹出输入区",
+      "name": "闪念页（紧致商业排版 · 小巧话题芯片 · 顶栏时间+话题行 · 收窄左留白与拓宽时间轴）",
       "clip": true,
       "width": 390,
       "height": 844,
@@ -104748,6 +104797,234 @@
                   ]
                 }
               ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "tagp_1",
+      "x": 4040,
+      "y": 20200,
+      "name": "手机端 · 话题（话题列表 / 新建话题）",
+      "clip": true,
+      "width": 390,
+      "height": 844,
+      "fill": "$paper",
+      "layout": "vertical",
+      "children": [
+        {
+          "type": "frame",
+          "id": "tagp_2",
+          "name": "状态栏",
+          "width": "fill_container",
+          "height": 50,
+          "fill": "$paper",
+          "padding": [
+            14,
+            24,
+            6,
+            24
+          ],
+          "justifyContent": "space_between",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "text",
+              "id": "tagp_3",
+              "name": "时间",
+              "fill": "$ink",
+              "content": "9:41",
+              "fontFamily": "Inter",
+              "fontSize": 14,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "tagp_4",
+              "name": "系统状态",
+              "fill": "$ink",
+              "content": "●  ▰  ▰",
+              "fontFamily": "Inter",
+              "fontSize": 11,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "tagp_5",
+          "name": "顶部导航",
+          "width": "fill_container",
+          "height": 48,
+          "fill": "$paper",
+          "stroke": "$border",
+          "strokeWidth": {
+            "bottom": 1
+          },
+          "padding": [
+            0,
+            16
+          ],
+          "justifyContent": "space_between",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "text",
+              "id": "tagp_6",
+              "name": "品牌",
+              "fill": "$ink",
+              "content": "‹ 返回",
+              "fontFamily": "Noto Serif SC",
+              "fontSize": 16,
+              "fontWeight": "600"
+            },
+            {
+              "type": "frame",
+              "id": "tagp_7",
+              "name": "顶切换",
+              "height": 30,
+              "fill": "$screen-bg",
+              "cornerRadius": 8,
+              "gap": 2,
+              "padding": 2,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "tagp_title",
+                  "name": "页面名",
+                  "content": "话题",
+                  "fill": "$ink",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "icon",
+              "id": "tagp_16",
+              "name": "搜索",
+              "width": 16,
+              "height": 16,
+              "icon": "search",
+              "library": "lucide",
+              "fill": "$muted"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "tagp_17",
+          "name": "话题内容",
+          "width": "fill_container",
+          "height": "fill_container",
+          "fill": "$paper",
+          "layout": "vertical",
+          "gap": 12,
+          "padding": [
+            16,
+            16,
+            20,
+            16
+          ],
+          "children": [
+            {
+              "type": "text",
+              "id": "tagp_h1",
+              "name": "页面标题",
+              "fill": "$ink",
+              "content": "话题",
+              "fontFamily": "Noto Serif SC",
+              "fontSize": 26,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "tagp_desc",
+              "name": "说明",
+              "fill": "$faint",
+              "content": "按话题整理笔记，点一个话题查看相关笔记",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 12,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "frame",
+              "id": "tagp_row",
+              "name": "新建话题行",
+              "width": "fill_container",
+              "height": 40,
+              "layout": "horizontal",
+              "gap": 8,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "tagp_input",
+                  "name": "输入框",
+                  "width": "fill_container",
+                  "height": 36,
+                  "cornerRadius": 8,
+                  "fill": "#FFFFFF",
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "padding": [
+                    0,
+                    12
+                  ],
+                  "layout": "horizontal",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "tagp_ph",
+                      "name": "占位",
+                      "fill": "$faint",
+                      "content": "新建话题",
+                      "fontFamily": "Noto Sans SC",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "tagp_btn",
+                  "name": "新建按钮",
+                  "width": 56,
+                  "height": 36,
+                  "cornerRadius": 8,
+                  "fill": "$accent",
+                  "layout": "horizontal",
+                  "alignItems": "center",
+                  "justifyContent": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "tagp_btn_t",
+                      "name": "按钮文字",
+                      "fill": "#FFFFFF",
+                      "content": "新建",
+                      "fontFamily": "Noto Sans SC",
+                      "fontSize": 13,
+                      "fontWeight": "600"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "tagp_empty",
+              "name": "空状态",
+              "fill": "$faint",
+              "content": "还没有话题。在上方输入名称新建一个，再到笔记里用「话题」标记。",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 12,
+              "fontWeight": "normal"
             }
           ]
         }

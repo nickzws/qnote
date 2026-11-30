@@ -25,7 +25,8 @@ function collectPlainText(node: JSONContent | undefined): string {
   );
 }
 
-function extractPlainText(note: Note, raw: string): string {
+/** 把磁盘原文转成可检索的纯文本，供上层缓存复用。 */
+export function extractPlainText(note: Note, raw: string): string {
   if (note.format === "qingji") {
     try {
       const doc = decodeDocument(raw);
@@ -41,17 +42,16 @@ function extractPlainText(note: Note, raw: string): string {
     .trim();
 }
 
-/** Searches note title and body text, returning a concise snippet around the body match. */
-export function matchNoteQuery(
+/** 在已提取的纯文本里匹配，避免每次改关键词都重读文件。 */
+export function matchPlainText(
   note: Note,
-  raw: string,
+  plain: string,
   query: string,
 ): FullTextMatch | null {
   const q = query.trim().toLocaleLowerCase();
   if (!q) return null;
 
   const titleMatch = note.name.toLocaleLowerCase().includes(q);
-  const plain = extractPlainText(note, raw);
   const lowerPlain = plain.toLocaleLowerCase();
   const idx = lowerPlain.indexOf(q);
 
@@ -68,6 +68,15 @@ export function matchNoteQuery(
   }
 
   return { note, titleMatch, snippet };
+}
+
+/** Searches a note's raw disk content (convenience wrapper, no caching). */
+export function matchNoteQuery(
+  note: Note,
+  raw: string,
+  query: string,
+): FullTextMatch | null {
+  return matchPlainText(note, extractPlainText(note, raw), query);
 }
 
 /** Counts CJK characters + Latin words and estimates reading time in minutes. */

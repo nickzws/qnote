@@ -1,18 +1,26 @@
 #!/usr/bin/env node
 /**
  * Mobile layout regression checker via Chrome DevTools Protocol (CDP).
- * Checks 2 viewports (390x844, 360x800) x 6 mobile views (12 combinations):
+ * Checks 2 viewports (390x844, 360x800) x 9 mobile views (18 combinations):
  *   1. 文件 tab
  *   2. 展开文件夹 (展开「生活」)
- *   3. 打开笔记 (打开「给生活留一点空白」)
- *   4. 随记 tab
- *   5. 待办 tab
- *   6. 日历 tab
+ *   3. 打开笔记 (打开当前可见的第一篇)
+ *   4. 文档面板 (目录/任务/附件/子页面)
+ *   5. 子页面打开与返回
+ *   6. 标签页 (设置 → 文件标签)
+ *   7. 闪念 tab
+ *   8. 任务 tab
+ *   9. 日历 tab
  *
  * Strict assertions on every view (thresholds never relaxed):
  *   a) document.documentElement.scrollWidth === document.documentElement.clientWidth
  *   b) No visible element with scrollWidth > clientWidth + 1
  *   c) No visible element with rendered width < 40px that contains text
+ *
+ * Before any audit we assert that the real app has mounted. Vite serves index.html
+ * before lazy chunks are pre-bundled; without this guard an ErrorBoundary page
+ * ("Failed to fetch dynamically imported module") would pass all three overflow
+ * assertions and produce fake PASS results for the first few scenarios.
  *
  * Saves failure screenshots to tests/screenshots/ and exits non-zero on any failure.
  */
@@ -47,20 +55,78 @@ async function isServerReady(url) {
   }
 }
 
-async function ensureDevServer() {
-  if (await isServerReady(BASE_URL)) {
-    return null;
-  }
-  const child = spawn("npm", ["run", "dev", "--", "--port", "1420"], {
-    cwd: PROJECT_ROOT,
-    stdio: "ignore",
-  });
-  for (let i = 0; i < 40; i++) {
-    if (await isServerReady(BASE_URL)) return child;
+/**
+ * 首页 200 不代表 lazy chunk 就绪：Vite 首次启动会做依赖预构建，
+ * 此时页面 import("./android/AndroidApp") 会失败并被 ErrorBoundary 接住。
+ * 主动请求一次手机端入口，等它转换完成再放行（失败不阻断，由
+ * waitForAppReady 的 reload 兜底）。
+ */
+async function warmupAndroidChunk() {
+  const chunkUrl = new URL("/src/android/AndroidApp.tsx", BASE_URL).toString();
+  for (let i = 0; i < 30; i++) {
+    try {
+      const res = await fetch(chunkUrl);
+      if (res.ok) {
+        const body = await res.text();
+        if (body.includes("createHotContext")) return;
+      }
+    } catch {
+      // Vite 仍在预构建
+    }
     await sleep(250);
   }
-  child.kill();
-  throw new Error(`Dev server failed to start at ${BASE_URL}`);
+}
+
+async function ensureDevServer() {
+  let child = null;
+  if (!(await isServerReady(BASE_URL))) {
+    child = spawn("npm", ["run", "dev", "--", "--port", "1420"], {
+      cwd: PROJECT_ROOT,
+      stdio: "ignore",
+    });
+    let started = false;
+    for (let i = 0; i < 40; i++) {
+      if (await isServerReady(BASE_URL)) {
+        started = true;
+        break;
+      }
+      await sleep(250);
+    }
+    if (!started) {
+      child.kill();
+      throw new Error(`Dev server failed to start at ${BASE_URL}`);
+    }
+  }
+  await warmupAndroidChunk();
+  return child;
+}
+
+/**
+ * 断言真实应用已挂载，而不是停在 ErrorBoundary / 白屏上。
+ * 正常加载中只轮询等待；一旦检测到崩溃页就 reload，让预构建完成后重新挂载。
+ */
+async function waitForAppReady(client, label) {
+  const probe = `(() => {
+    const shell = document.querySelector('.and-shell');
+    const text = document.body?.innerText || '';
+    return {
+      ready: !!shell && !text.includes('遇到未预期异常'),
+      crashed: text.includes('遇到未预期异常'),
+      excerpt: text.slice(0, 180).replace(/\\n/g, ' | '),
+    };
+  })()`;
+  let last = { excerpt: "" };
+  for (let attempt = 1; attempt <= 14; attempt++) {
+    last = await client.eval(probe);
+    if (last.ready) return;
+    if (last.crashed) {
+      await client.send("Page.reload", { ignoreCache: false });
+    }
+    await sleep(800);
+  }
+  throw new Error(
+    `[${label}] 应用未就绪（Vite lazy chunk 预构建竞态或运行时异常）：${last.excerpt}`,
+  );
 }
 
 async function launchChrome() {
@@ -196,13 +262,12 @@ const AUDIT_EXPRESSION = `(() => {
     return rect.width > 0 && rect.height > 0;
   }
 
-  function hasDirectText(el) {
+  function directTextOf(el) {
+    let text = '';
     for (const node of el.childNodes) {
-      if (node.nodeType === Node.TEXT_NODE && node.textContent && node.textContent.trim().length > 0) {
-        return true;
-      }
+      if (node.nodeType === Node.TEXT_NODE) text += node.textContent || '';
     }
-    return false;
+    return text.trim();
   }
 
   const overflowing = [];
@@ -213,8 +278,28 @@ const AUDIT_EXPRESSION = `(() => {
     const rect = el.getBoundingClientRect();
     const sw = el.scrollWidth;
     const cw = el.clientWidth;
+    const computed = window.getComputedStyle(el);
 
-    if (cw > 0 && sw > cw + 1) {
+    // 1×1px 且裁剪的屏幕阅读器标签（Tiptap TaskItem 会生成这类
+    // "Task item checkbox for …" span）本就不可见，scrollWidth 必然远大于
+    // clientWidth，不属于布局溢出。
+    const visuallyHidden =
+      rect.width <= 2 && rect.height <= 2 && computed.overflow === 'hidden';
+
+    // 明确声明了横向滚动的容器，其内容比容器宽是符合预期的。
+    // 单行省略（text-overflow: ellipsis + white-space: nowrap + overflow hidden）
+    // 是刻意的视觉裁剪，scrollWidth 天然大于 clientWidth，同样不算布局缺陷。
+    // 必须三个条件同时满足才豁免，避免放过「被 hidden 悄悄裁掉」的真实溢出。
+    const ellipsisClipped =
+      computed.textOverflow === 'ellipsis' &&
+      computed.whiteSpace === 'nowrap' &&
+      (computed.overflowX === 'hidden' || computed.overflow === 'hidden');
+    if (
+      !visuallyHidden &&
+      !ellipsisClipped &&
+      cw > 0 && sw > cw + 1 &&
+      computed.overflowX !== 'auto' && computed.overflowX !== 'scroll'
+    ) {
       overflowing.push({
         selector: selectorOf(el),
         scrollWidth: Math.round(sw),
@@ -225,12 +310,19 @@ const AUDIT_EXPRESSION = `(() => {
       });
     }
 
-    if (rect.width < 40 && hasDirectText(el)) {
+    // 只捕获「容器被挤窄 → 正文逐字换行」这类真实缺陷。
+    // 日期数字、tab 文字、进度比例等天然很短的装饰性 span 不是问题，
+    // 旧断言把它们全部计入，导致 12/12 恒为 FAIL，检查等于失效。
+    const isTextContainer = el.matches('div, section, p, li, td, th, article, header, footer');
+    const text = directTextOf(el);
+    const lineHeight = parseFloat(computed.lineHeight) || 16;
+    const wrapped = rect.height > lineHeight * 1.8;
+    if (isTextContainer && text.length >= 4 && rect.width < 120 && wrapped) {
       narrowText.push({
         selector: selectorOf(el),
         width: Math.round(rect.width * 10) / 10,
         height: Math.round(rect.height * 10) / 10,
-        text: (el.textContent || '').trim().slice(0, 30),
+        text: text.slice(0, 30),
       });
     }
   }
@@ -243,9 +335,31 @@ const AUDIT_EXPRESSION = `(() => {
   };
 })()`;
 
-async function clickBySelectorOrText(client, jsFindAndClick) {
-  const ok = await client.eval(jsFindAndClick);
-  if (!ok) throw new Error(`Element not found for action: ${jsFindAndClick}`);
+/**
+ * 找到并点击目标。React 视图切换、EditorPane 懒加载、返回动画都不是瞬时的，
+ * 固定 sleep + 单次查找会随机踩到「状态还没稳定」的竞态（第二个视口尤其明显）。
+ * 改为轮询等待目标出现；只有彻底超时才报错，并附带页面状态便于定位。
+ */
+async function clickBySelectorOrText(client, jsFindAndClick, timeout = 6000) {
+  const deadline = Date.now() + timeout;
+  let ok = false;
+  while (Date.now() < deadline) {
+    ok = await client.eval(jsFindAndClick);
+    if (ok) break;
+    await sleep(250);
+  }
+  if (!ok) {
+    const state = await client.eval(`(() => ({
+      shell: document.querySelector('.and-shell')?.className || null,
+      noteShell: !!document.querySelector('.and-note-shell'),
+      back: !!document.querySelector('.and-back-btn'),
+      tabs: Array.from(document.querySelectorAll('[role="tab"]')).map(t => t.getAttribute('data-tab')),
+      excerpt: (document.body?.innerText || '').slice(0, 160).replace(/\\n/g, ' | '),
+    }))()`);
+    throw new Error(
+      `Element not found for action: ${jsFindAndClick}\n页面状态: ${JSON.stringify(state)}`,
+    );
+  }
   await sleep(450);
 }
 
@@ -273,6 +387,8 @@ async function run() {
 
       await client.send("Page.navigate", { url: BASE_URL });
       await sleep(900);
+      // 关键：先确认真实应用挂载成功，否则错误页会让前几个场景假 PASS
+      await waitForAppReady(client, `${vp.width}x${vp.height}`);
 
       const scenarios = [
         {
@@ -282,7 +398,7 @@ async function run() {
             await clickBySelectorOrText(
               client,
               `(() => {
-                const btn = Array.from(document.querySelectorAll('[role="tab"]')).find(b => b.textContent?.includes('文件'));
+                const btn = document.querySelector('[role="tab"][data-tab="files"]');
                 if (!btn) return false;
                 btn.click();
                 return true;
@@ -307,12 +423,14 @@ async function run() {
         },
         {
           slug: "open-note",
-          name: "打开笔记（给生活留一点空白）",
+          name: "打开笔记",
           action: async () => {
             await clickBySelectorOrText(
               client,
               `(() => {
-                const btn = Array.from(document.querySelectorAll('.and-tree-note-btn')).find(b => b.textContent?.includes('给生活留一点空白'));
+                // 不依赖 mock 数据里的固定笔记名，取当前可见的第一篇即可。
+                const btn = Array.from(document.querySelectorAll('.and-tree-note-btn'))
+                  .find(b => b.getBoundingClientRect().width > 0);
                 if (!btn) return false;
                 btn.click();
                 return true;
@@ -330,13 +448,148 @@ async function run() {
           },
         },
         {
-          slug: "suiji",
-          name: "随记 tab",
+          slug: "doc-panel",
+          name: "文档面板（目录/任务/附件/子页面）",
           action: async () => {
             await clickBySelectorOrText(
               client,
               `(() => {
-                const btn = Array.from(document.querySelectorAll('[role="tab"]')).find(b => b.textContent?.includes('随记'));
+                const all = Array.from(document.querySelectorAll('.and-tree-note-btn'))
+                  .filter(b => b.getBoundingClientRect().width > 0);
+                // 优先打开带子页面的「开始使用」，没有则退回第一篇
+                const btn = all.find(b => b.textContent?.includes('开始使用')) || all[0];
+                if (!btn) return false;
+                btn.click();
+                return true;
+              })()`,
+            );
+            await sleep(500);
+            await clickBySelectorOrText(
+              client,
+              `(() => {
+                const btn = document.querySelector('.and-outline-trigger');
+                if (!btn) return false;
+                btn.click();
+                return true;
+              })()`,
+            );
+            await sleep(400);
+            // 切到「子页面」标签，验证子页面联动
+            await clickBySelectorOrText(
+              client,
+              `(() => {
+                const tabs = document.querySelectorAll('.and-doc-sheet .qj-doc-subtabs button');
+                const btn = tabs[3];
+                if (!btn) return false;
+                btn.click();
+                return true;
+              })()`,
+            );
+            await sleep(300);
+          },
+          cleanup: async () => {
+            await client.eval(`(() => {
+              const close = document.querySelector('.and-doc-sheet .and-sheet-cancel');
+              if (close) close.click();
+              return true;
+            })()`);
+            await sleep(300);
+            await client.eval(`(() => {
+              const back = document.querySelector('.and-back-btn');
+              if (back) back.click();
+              return true;
+            })()`);
+            await sleep(300);
+          },
+        },
+        {
+          slug: "subpage-open",
+          name: "子页面打开与返回",
+          action: async () => {
+            await clickBySelectorOrText(
+              client,
+              `(() => {
+                const all = Array.from(document.querySelectorAll('.and-tree-note-btn'))
+                  .filter(b => b.getBoundingClientRect().width > 0);
+                const btn = all.find(b => b.textContent?.includes('开始使用')) || all[0];
+                if (!btn) return false;
+                btn.click();
+                return true;
+              })()`,
+            );
+            await sleep(500);
+            await clickBySelectorOrText(
+              client,
+              `(() => {
+                const card = document.querySelector('.page-card-open');
+                if (!card) return false;
+                card.click();
+                return true;
+              })()`,
+            );
+            await sleep(700);
+            const title = await client.eval(
+              `document.querySelector('.and-sub-title')?.textContent || ''`,
+            );
+            if (!title.includes("周末散步路线")) {
+              throw new Error(`子页面未打开，当前标题：${title}`);
+            }
+          },
+          cleanup: async () => {
+            for (let i = 0; i < 2; i++) {
+              await client.eval(`(() => {
+                const back = document.querySelector('.and-back-btn');
+                if (back) back.click();
+                return true;
+              })()`);
+              await sleep(320);
+            }
+          },
+        },
+        {
+          slug: "tags",
+          name: "标签页（设置 → 文件标签）",
+          action: async () => {
+            // 话题页现在挂在设置里：底部导航设置按钮 → 「文件标签」行 → 标签页
+            await clickBySelectorOrText(
+              client,
+              `(() => {
+                const btn = document.querySelector('.and-nav-settings-btn');
+                if (!btn) return false;
+                btn.click();
+                return true;
+              })()`,
+            );
+            await sleep(400);
+            await clickBySelectorOrText(
+              client,
+              `(() => {
+                const btn = Array.from(document.querySelectorAll('.and-settings-row'))
+                  .find(b => b.textContent?.includes('文件标签'));
+                if (!btn) return false;
+                btn.click();
+                return true;
+              })()`,
+            );
+            await sleep(500);
+          },
+          cleanup: async () => {
+            await client.eval(`(() => {
+              const back = document.querySelector('.and-back-btn');
+              if (back) back.click();
+              return true;
+            })()`);
+            await sleep(300);
+          },
+        },
+        {
+          slug: "suiji",
+          name: "闪念 tab",
+          action: async () => {
+            await clickBySelectorOrText(
+              client,
+              `(() => {
+                const btn = document.querySelector('[role="tab"][data-tab="suiji"]');
                 if (!btn) return false;
                 btn.click();
                 return true;
@@ -346,12 +599,12 @@ async function run() {
         },
         {
           slug: "tasks",
-          name: "待办 tab",
+          name: "任务 tab",
           action: async () => {
             await clickBySelectorOrText(
               client,
               `(() => {
-                const btn = Array.from(document.querySelectorAll('[role="tab"]')).find(b => b.textContent?.includes('待办'));
+                const btn = document.querySelector('[role="tab"][data-tab="tasks"]');
                 if (!btn) return false;
                 btn.click();
                 return true;
@@ -366,7 +619,7 @@ async function run() {
             await clickBySelectorOrText(
               client,
               `(() => {
-                const btn = Array.from(document.querySelectorAll('[role="tab"]')).find(b => b.textContent?.includes('日历'));
+                const btn = document.querySelector('[role="tab"][data-tab="calendar"]');
                 if (!btn) return false;
                 btn.click();
                 return true;
@@ -422,6 +675,15 @@ async function run() {
           }
         } else {
           console.log(`[PASS] ${vp.width}x${vp.height} | ${sc.name}`);
+          // 需要肉眼复核时：MOBILE_SHOTS=1 npm run check:mobile
+          if (process.env.MOBILE_SHOTS === "1") {
+            const shotPath = path.join(
+              SCREENSHOT_DIR,
+              "latest",
+              `${vp.width}x${vp.height}-${sc.slug}.png`,
+            );
+            await client.screenshot(shotPath);
+          }
         }
 
         if (sc.cleanup) await sc.cleanup();

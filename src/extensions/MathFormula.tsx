@@ -4,6 +4,8 @@ import {
   ReactNodeViewRenderer,
   type NodeViewProps,
 } from "@tiptap/react";
+import katex from "katex";
+import "katex/dist/katex.min.css";
 
 const SUPERSCRIPTS: Record<string, string> = {
   "0": "⁰",
@@ -119,12 +121,41 @@ export function renderLatexPreview(latex: string): string {
   return out;
 }
 
+/** Renders LaTeX to KaTeX HTML; returns null on empty input or unexpected failure. */
+export function renderKatexHtml(
+  latex: string,
+  displayMode: boolean,
+): string | null {
+  const trimmed = latex.trim();
+  if (!trimmed) return null;
+  try {
+    return katex.renderToString(trimmed, {
+      displayMode,
+      throwOnError: false,
+      strict: "ignore",
+      output: "htmlAndMathml",
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Checks if a `$...$` capture looks like plain currency prose (e.g. `$100 到 $200`). */
+function looksLikeCurrencySpan(inner: string): boolean {
+  // Starts with a number followed by whitespace and non-math text, e.g. "100 到 " or "50 or "
+  if (/^\d+(?:[.,]\d+)?\s+[^+\-*/=<>^_\\]/.test(inner)) return true;
+  // Pure digits with comma/space prose like "100, "
+  if (/^\d[\d,.]*\s*[,，;；]/.test(inner)) return true;
+  return false;
+}
+
 export function mathFormula(
   onEdit?: (pos: number, latex: string) => void,
 ) {
   function FormulaView({ node, getPos, editor }: NodeViewProps) {
     const latex = String(node.attrs.latex || "");
-    const rendered = renderLatexPreview(latex) || latex || "√x";
+    const katexHtml = renderKatexHtml(latex, false);
+    const fallback = renderLatexPreview(latex) || latex || "√x";
     return (
       <NodeViewWrapper
         as="span"
@@ -138,7 +169,14 @@ export function mathFormula(
           if (typeof pos === "number") onEdit(pos, latex);
         }}
       >
-        {rendered}
+        {katexHtml ? (
+          <span
+            className="math-formula-katex"
+            dangerouslySetInnerHTML={{ __html: katexHtml }}
+          />
+        ) : (
+          fallback
+        )}
       </NodeViewWrapper>
     );
   }
@@ -199,18 +237,139 @@ export function mathFormula(
         return src.indexOf("$");
       },
       tokenize(src: string) {
-        const match = /^\$([^$\n]+?)\$/.exec(src);
+        // Avoid matching $$ (block math) or currency like "$100 到 $200"
+        const match = /^\$(?!\$)(?!\s)((?:\\.|[^$\\\n])+?)(?<!\s)\$(?!\d)/.exec(
+          src,
+        );
         if (!match) return undefined;
+        const inner = match[1];
+        if (looksLikeCurrencySpan(inner)) return undefined;
         return {
           type: "mathFormula",
           raw: match[0],
-          latex: match[1],
+          latex: inner,
         };
       },
     },
 
     addNodeView() {
       return ReactNodeViewRenderer(FormulaView);
+    },
+  });
+}
+
+export function mathBlock(
+  onEdit?: (pos: number, latex: string) => void,
+) {
+  function MathBlockView({ node, getPos, editor }: NodeViewProps) {
+    const latex = String(node.attrs.latex || "");
+    const katexHtml = renderKatexHtml(latex, true);
+    const fallback = renderLatexPreview(latex) || latex || "E = mc²";
+    return (
+      <NodeViewWrapper
+        as="div"
+        className="math-formula-block"
+        data-math-block=""
+        data-latex={latex}
+        contentEditable={false}
+        title={latex ? `公式块：${latex}（点击编辑）` : "点击编辑公式"}
+        onClick={() => {
+          if (!editor.isEditable || !onEdit) return;
+          const pos = typeof getPos === "function" ? getPos() : undefined;
+          if (typeof pos === "number") onEdit(pos, latex);
+        }}
+      >
+        {katexHtml ? (
+          <div
+            className="math-formula-katex-block"
+            dangerouslySetInnerHTML={{ __html: katexHtml }}
+          />
+        ) : (
+          <div className="math-formula-fallback">{fallback}</div>
+        )}
+      </NodeViewWrapper>
+    );
+  }
+
+  return Node.create({
+    name: "mathBlock",
+    group: "block",
+    atom: true,
+    selectable: true,
+
+    addAttributes() {
+      return {
+        latex: { default: "" },
+      };
+    },
+
+    parseHTML() {
+      return [
+        {
+          tag: "div[data-math-block]",
+          getAttrs: (el) => ({
+            latex:
+              el instanceof HTMLElement
+                ? el.getAttribute("data-latex") || el.textContent || ""
+                : "",
+          }),
+        },
+      ];
+    },
+
+    renderHTML({ HTMLAttributes }) {
+      const latex = String(HTMLAttributes.latex || "");
+      return [
+        "div",
+        mergeAttributes(HTMLAttributes, {
+          "data-math-block": "",
+          "data-latex": latex,
+        }),
+        renderLatexPreview(latex) || latex,
+      ];
+    },
+
+    renderMarkdown(node) {
+      const latex = String(node.attrs?.latex || "").trim();
+      return `$$\n${latex}\n$$`;
+    },
+
+    parseMarkdown(token: MarkdownToken) {
+      const latex = String((token as { latex?: string }).latex ?? "").trim();
+      return { type: "mathBlock", attrs: { latex } };
+    },
+
+    markdownTokenizer: {
+      name: "mathBlock",
+      level: "block" as const,
+      start(src: string) {
+        return src.indexOf("$$");
+      },
+      tokenize(src: string) {
+        // Multi-line block math: $$\n...\n$$
+        const multi = /^\$\$[ \t]*\n([\s\S]+?)\n\$\$[ \t]*(?:\n|$)/.exec(src);
+        if (multi) {
+          return {
+            type: "mathBlock",
+            raw: multi[0],
+            latex: multi[1].trim(),
+          };
+        }
+        // Single-line block math: $$E = mc^2$$
+        const single = /^\$\$([^\n$]+?)\$\$[ \t]*(?:\n|$)/.exec(src);
+        if (single && single[1].trim()) {
+          return {
+            type: "mathBlock",
+            raw: single[0],
+            latex: single[1].trim(),
+          };
+        }
+        return undefined;
+      },
+    },
+
+    addNodeView() {
+      return ReactNodeViewRenderer(MathBlockView);
     },
   });
 }

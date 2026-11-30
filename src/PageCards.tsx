@@ -1,5 +1,11 @@
-import { useEffect, useState, type CSSProperties } from "react";
-import { FileText } from "lucide-react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
+import { CreditCard, Link2, PanelRight } from "lucide-react";
 import { Node, mergeAttributes, type JSONContent } from "@tiptap/core";
 import {
   NodeViewContent,
@@ -8,7 +14,7 @@ import {
   type NodeViewProps,
 } from "@tiptap/react";
 import { readNote } from "./storage";
-import { decodeDocument } from "./model";
+import { decodeDocument, isQingjiNoteFilename } from "./model";
 import { encodeAssetPath } from "./imageMarkdown";
 
 function textOf(node: JSONContent): string {
@@ -68,7 +74,7 @@ export function usePagePreview(
             setSummary(
               previewOf(
                 data.content,
-                filename.endsWith(".qnote") ? "qingji" : "md",
+                isQingjiNoteFilename(filename) ? "qingji" : "md",
               ),
             );
         })
@@ -98,6 +104,12 @@ export function pageCards(
   folder: string,
   android: boolean,
   onOpen: (path: string) => void,
+  options?: {
+    onOpenInRight?: (path: string) => void;
+    onConvertToLink?: (pos: number, title: string, filename: string) => void;
+    /** 重命名子页面文件并同步引用；未提供时只更新显示标题。 */
+    onRenamePage?: (filename: string, newTitle: string) => Promise<boolean>;
+  },
 ) {
   function GridView({ node }: NodeViewProps) {
     const cols = Math.max(1, Math.min(4, Number(node.attrs.columns) || 1));
@@ -111,8 +123,9 @@ export function pageCards(
       </NodeViewWrapper>
     );
   }
-  function CardView({ node }: NodeViewProps) {
+  function CardView({ node, editor, getPos }: NodeViewProps) {
     const filename = String(node.attrs.filename || "");
+    const title = String(node.attrs.title || filename);
     const summary = usePagePreview(
       root,
       folder,
@@ -120,15 +133,174 @@ export function pageCards(
       filename,
       String(node.attrs.preview || ""),
     );
+    const encoded = encodeAssetPath(filename);
+    const canConvert = Boolean(options?.onConvertToLink && editor?.isEditable);
+    const canOpenRight = Boolean(options?.onOpenInRight && !android);
+    const [editing, setEditing] = useState(false);
+    const [draft, setDraft] = useState(title);
+    const [saving, setSaving] = useState(false);
+    const cancelRef = useRef(false);
+
+    useEffect(() => {
+      if (!editing) setDraft(title);
+    }, [title, editing]);
+
+    const openPage = (event?: ReactMouseEvent) => {
+      if (event?.altKey && options?.onOpenInRight && !android) {
+        options.onOpenInRight(encoded);
+        return;
+      }
+      onOpen(encoded);
+    };
+
+    const startEdit = (event: ReactMouseEvent) => {
+      event.stopPropagation();
+      if (!editor?.isEditable || saving) return;
+      setDraft(title);
+      setEditing(true);
+    };
+
+    const commitTitle = async () => {
+      const next = draft.trim();
+      setEditing(false);
+      if (!next || next === title) {
+        setDraft(title);
+        return;
+      }
+      const pos = typeof getPos === "function" ? getPos() : undefined;
+      if (typeof pos !== "number" || !editor) {
+        setDraft(title);
+        return;
+      }
+      setSaving(true);
+      try {
+        if (options?.onRenamePage) {
+          const renamed = await options.onRenamePage(filename, next);
+          if (!renamed) setDraft(title);
+        } else {
+          editor.view.dispatch(
+            editor.state.tr.setNodeMarkup(pos, undefined, {
+              ...node.attrs,
+              title: next,
+            }),
+          );
+        }
+      } catch {
+        setDraft(title);
+      } finally {
+        setSaving(false);
+      }
+    };
+
     return (
       <NodeViewWrapper as="div" className="page-card" contentEditable={false}>
-        <button onClick={() => onOpen(encodeAssetPath(filename))}>
-          <span className="page-icon">
-            <FileText size={17} />
-          </span>
-          <strong>{node.attrs.title || filename}</strong>
-          {summary && <small>{summary}</small>}
-        </button>
+        <div
+          className={"page-card-row" + (saving ? " is-saving" : "")}
+          onClick={(event) => openPage(event)}
+        >
+          <button
+            type="button"
+            className="page-card-open"
+            aria-label={`打开子页面 ${title}`}
+            title="打开子页面"
+            onClick={(event) => {
+              event.stopPropagation();
+              openPage(event);
+            }}
+          >
+            <CreditCard size={18} />
+          </button>
+
+          <div className="page-card-body">
+            {editing ? (
+              <input
+                className="page-card-edit"
+                value={draft}
+                autoFocus
+                aria-label="子页面标题"
+                onClick={(event) => event.stopPropagation()}
+                onChange={(event) => setDraft(event.target.value)}
+                onBlur={() => {
+                  if (cancelRef.current) {
+                    cancelRef.current = false;
+                    return;
+                  }
+                  void commitTitle();
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    event.currentTarget.blur();
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    cancelRef.current = true;
+                    setDraft(title);
+                    setEditing(false);
+                    event.currentTarget.blur();
+                  }
+                }}
+              />
+            ) : (
+              <button
+                type="button"
+                className="page-card-title"
+                title="点击修改标题"
+                onClick={startEdit}
+              >
+                {title}
+              </button>
+            )}
+            {!editing && summary && (
+              <button
+                type="button"
+                className="page-card-summary"
+                title="打开子页面"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  openPage(event);
+                }}
+              >
+                {summary}
+              </button>
+            )}
+          </div>
+
+          {(canOpenRight || canConvert) && (
+            <div
+              className="page-card-actions"
+              onClick={(event) => event.stopPropagation()}
+            >
+              {canOpenRight && (
+                <button
+                  type="button"
+                  className="page-card-action-btn"
+                  title="在右边栏打开（⌥+点击）"
+                  aria-label="在右边栏打开"
+                  onClick={() => options?.onOpenInRight?.(encoded)}
+                >
+                  <PanelRight size={13} />
+                </button>
+              )}
+              {canConvert && (
+                <button
+                  type="button"
+                  className="page-card-action-btn"
+                  title="切换为行内链接"
+                  aria-label="切换为行内链接"
+                  onClick={() => {
+                    const pos =
+                      typeof getPos === "function" ? getPos() : undefined;
+                    if (typeof pos === "number") {
+                      options?.onConvertToLink?.(pos, title, filename);
+                    }
+                  }}
+                >
+                  <Link2 size={13} />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </NodeViewWrapper>
     );
   }

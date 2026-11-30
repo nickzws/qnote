@@ -136,7 +136,7 @@ describe("轻记编辑器增强能力", () => {
       root!.render(
         <EditorPane
           root="/test"
-          note={{ path: "a.qnote", name: "测试", folder: "", format: "qingji" }}
+          note={{ path: "a.qn", name: "测试", folder: "", format: "qingji" }}
           initial={{
             content: JSON.stringify(emptyDocument()),
             revision: "rev-1",
@@ -144,7 +144,6 @@ describe("轻记编辑器增强能力", () => {
           onStatus={() => {}}
           onReload={async () => false}
           readOnly={false}
-          defaultFormat="qingji"
           onOpenPage={() => {}}
           onLibraryChanged={async () => {}}
           onDeleted={() => {}}
@@ -159,12 +158,12 @@ describe("轻记编辑器增强能力", () => {
       (b) => b.textContent === "格式",
     )!;
     await act(async () => formatBtn.click());
-    const narrowBtn = Array.from(host.querySelectorAll("button")).find(
+    const narrowBtn = Array.from(document.querySelectorAll("button")).find(
       (b) => b.textContent === "窄",
     )!;
     await act(async () => narrowBtn.click());
     expect(host.querySelector(".paper-narrow")).not.toBeNull();
-    const wideBtn = Array.from(host.querySelectorAll("button")).find(
+    const wideBtn = Array.from(document.querySelectorAll("button")).find(
       (b) => b.textContent === "宽",
     )!;
     await act(async () => wideBtn.click());
@@ -175,7 +174,7 @@ describe("轻记编辑器增强能力", () => {
     expect(
       host.querySelector(".paper")?.getAttribute("data-editor-style"),
     ).toBe("default");
-    const feishuBtn = Array.from(host.querySelectorAll("button")).find(
+    const feishuBtn = Array.from(document.querySelectorAll("button")).find(
       (b) => b.textContent === "飞书",
     )!;
     await act(async () => feishuBtn.click());
@@ -183,7 +182,7 @@ describe("轻记编辑器增强能力", () => {
     expect(
       host.querySelector(".paper")?.getAttribute("data-editor-style"),
     ).toBe("feishu");
-    const defaultStyleBtn = Array.from(host.querySelectorAll("button")).find(
+    const defaultStyleBtn = Array.from(document.querySelectorAll("button")).find(
       (b) => b.textContent === "默认",
     )!;
     await act(async () => defaultStyleBtn.click());
@@ -209,7 +208,7 @@ describe("轻记编辑器增强能力", () => {
       root!.render(
         <EditorPane
           root="/test"
-          note={{ path: "a.qnote", name: "测试", folder: "", format: "qingji" }}
+          note={{ path: "a.qn", name: "测试", folder: "", format: "qingji" }}
           initial={{
             content: JSON.stringify(emptyDocument()),
             revision: "rev-1",
@@ -217,7 +216,6 @@ describe("轻记编辑器增强能力", () => {
           onStatus={() => {}}
           onReload={async () => false}
           readOnly={false}
-          defaultFormat="qingji"
           onOpenPage={() => {}}
           onLibraryChanged={async () => {}}
           onDeleted={() => {}}

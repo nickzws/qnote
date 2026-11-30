@@ -1,8 +1,16 @@
 package app.qingji.notessaf
 
+import android.Manifest
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.util.Base64
 import androidx.activity.result.ActivityResult
 import androidx.documentfile.provider.DocumentFile
@@ -14,9 +22,16 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import org.json.JSONArray
+import java.io.ByteArrayOutputStream
+import java.util.zip.Inflater
 import kotlin.concurrent.thread
 
-@InvokeArg class PathArgs { var root: String = ""; var folder: String = ""; var path: String = ""; var asset: String = ""; var content: String = ""; var name: String = "" }
+@InvokeArg class PathArgs { var root: String = ""; var folder: String = ""; var path: String = ""; var asset: String = ""; var content: String = ""; var name: String = ""; var data: String = ""; var expectedRevision: String = "" }
+@InvokeArg class NotifySyncArgs { var title: String = ""; var body: String = ""; var ongoing: Boolean = false; var progress: Int = 0; var max: Int = 0 }
+
+// 全应用统一：轻记笔记只用 .qn，Markdown 笔记为 .md。
+private val NOTE_EXTENSIONS = listOf(".qn", ".md")
+private val QINGJI_EXTENSIONS = setOf("qn")
 
 @TauriPlugin
 class NotesSafPlugin(private val activity: Activity) : Plugin(activity) {
@@ -63,18 +78,60 @@ class NotesSafPlugin(private val activity: Activity) : Plugin(activity) {
         }
         return current
     }
+    private val writeLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private fun lockFor(key: String): Any = writeLocks.getOrPut(key) { Any() }
+    private fun revisionOf(file: DocumentFile): String =
+        "android-${file.lastModified()}-${file.length()}"
+    private fun readBytes(file: DocumentFile): ByteArray =
+        activity.contentResolver.openInputStream(file.uri)?.use { it.readBytes() }
+            ?: throw Exception("无法读取文件：${file.name}")
+    private fun writeBytes(file: DocumentFile, bytes: ByteArray) {
+        val resolver = activity.contentResolver
+        // 少数 SAF 提供方不支持 rwt（截断+读写），逐级回退，任何一个成功即可
+        val stream = (try {
+            resolver.openOutputStream(file.uri, "rwt")
+        } catch (_: Exception) {
+            null
+        }) ?: (try {
+            resolver.openOutputStream(file.uri, "wt")
+        } catch (_: Exception) {
+            null
+        }) ?: (try {
+            resolver.openOutputStream(file.uri, "w")
+        } catch (_: Exception) {
+            null
+        }) ?: throw Exception("无法写入文件：${file.name}")
+        stream.use { out ->
+            out.write(bytes)
+            out.flush()
+        }
+    }
+    private fun verifyBytes(file: DocumentFile, bytes: ByteArray) {
+        val actual = readBytes(file)
+        if (!actual.contentEquals(bytes)) {
+            throw Exception("写入校验失败：${file.name}")
+        }
+    }
+
     private fun notesIn(directory: DocumentFile, folder: String): Pair<JSONArray, JSONArray> {
         val folders = JSONArray(); val notes = JSONArray()
         val children = directory.listFiles().sortedBy { it.name ?: "" }
         for (child in children) {
             val name = child.name ?: continue
-            if (name.startsWith(".") || name == "assets") continue
+            if (name.startsWith(".") || name == "assets" || name == "subpages") continue
             val relative = if (folder.isEmpty()) name else "$folder/$name"
             if (child.isDirectory) folders.put(relative)
-            else if (child.isFile && (name.endsWith(".md") || name.endsWith(".qnote"))) {
+            else if (child.isFile && NOTE_EXTENSIONS.any { name.endsWith(it) }) {
                 val ext = name.substringAfterLast('.')
-                val format = if (ext == "qnote") "qingji" else "md"
-                notes.put(JSObject().put("path",relative).put("name",name.substringBeforeLast('.')).put("folder",folder).put("format",format))
+                val format = if (ext in QINGJI_EXTENSIONS) "qingji" else "md"
+                notes.put(
+                    JSObject()
+                        .put("path", relative)
+                        .put("name", name.substringBeforeLast('.'))
+                        .put("folder", folder)
+                        .put("format", format)
+                        .put("modifiedMs", child.lastModified())
+                )
             }
         }
         return Pair(folders, notes)
@@ -101,13 +158,43 @@ class NotesSafPlugin(private val activity: Activity) : Plugin(activity) {
             walk(""); JSObject().put("notes", result)
         }
     }
+    private fun decodeQjn2IfNeeded(raw: ByteArray): String {
+        if (raw.size >= 8 && raw[0] == 'Q'.code.toByte() && raw[1] == 'J'.code.toByte() && raw[2] == 'N'.code.toByte() && raw[3] == '2'.code.toByte()) {
+            val flags = raw[5].toInt() and 0xFF
+            val headerLen = ((raw[6].toInt() and 0xFF) shl 8) or (raw[7].toInt() and 0xFF)
+            val payloadOffset = 8 + headerLen
+            if (payloadOffset > raw.size) throw Exception("信封格式损坏")
+            if (flags == 0x01) {
+                val inflater = Inflater(true)
+                try {
+                    inflater.setInput(raw, payloadOffset, raw.size - payloadOffset)
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(4096)
+                    while (!inflater.finished()) {
+                        val n = inflater.inflate(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                    return out.toString("UTF-8")
+                } finally {
+                    inflater.end()
+                }
+            }
+            if ((flags and 0x02) != 0) {
+                throw Exception("VAULT_LOCKED: 该笔记已启用 L2 端到端加密")
+            }
+        }
+        return String(raw, Charsets.UTF_8)
+    }
+
     @Command fun readNote(invoke: Invoke) {
         val args = invoke.parseArgs(PathArgs::class.java)
         execute(invoke) {
             val file = document(args.root, args.path)
             if (!file.isFile) throw Exception("所选项目不是文件")
-            val content = activity.contentResolver.openInputStream(file.uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: throw Exception("无法打开文件")
-            JSObject().put("content",content).put("revision","android-read-only")
+            val raw = activity.contentResolver.openInputStream(file.uri)?.use { it.readBytes() } ?: throw Exception("无法打开文件")
+            val content = decodeQjn2IfNeeded(raw)
+            JSObject().put("content", content).put("revision", "android-${file.lastModified()}-${raw.size}")
         }
     }
     @Command fun readAsset(invoke: Invoke) {
@@ -150,18 +237,240 @@ class NotesSafPlugin(private val activity: Activity) : Plugin(activity) {
             val fileName = parts.last()
             val parentDir = parts.dropLast(1).joinToString("/")
             val dir = ensureDirectory(args.root, parentDir)
-            val mime = if (fileName.endsWith(".qnote")) "application/json" else "text/markdown"
-            val existing = dir.findFile(fileName)
-            val targetFile = when {
-                existing != null && existing.isFile -> existing
-                existing != null -> throw Exception("同名文件夹已存在：$fileName")
-                else -> dir.createFile(mime, fileName) ?: throw Exception("无法创建文件（请确认目录有写入权限）：$fileName")
+            // Android SAF 对 application/json 会自动追加 .json 后缀导致 .qn 变成 .qn.json，
+            // 因此 .qn 统一使用 application/octet-stream 以保留精确文件名。
+            val mime = if (fileName.substringAfterLast('.') in QINGJI_EXTENSIONS) "application/octet-stream" else "text/markdown"
+            val bytes = args.content.toByteArray(Charsets.UTF_8)
+            val lockKey = "${args.root}::$cleanPath"
+            synchronized(lockFor(lockKey)) {
+                val existing = dir.findFile(fileName)
+                if (existing != null && !existing.isFile) throw Exception("同名文件夹已存在：$fileName")
+                // 保存前做一次 CAS：文件已被同步/其他端改过时，拒绝覆盖，交由前端保留冲突副本
+                val expected = args.expectedRevision.trim()
+                if (expected.isNotEmpty() && existing != null) {
+                    val current = revisionOf(existing)
+                    if (current != expected) throw Exception("REVISION_CONFLICT|$current")
+                }
+                // 先写临时文件并校验，成功后再替换，避免中途失败把原文件截断
+                val tmpName = ".$fileName.qingji-tmp"
+                dir.findFile(tmpName)?.takeIf { it.isFile }?.delete()
+                val tmp = dir.createFile("application/octet-stream", tmpName)
+                    ?: throw Exception("无法创建临时文件：$fileName")
+                try {
+                    writeBytes(tmp, bytes)
+                    verifyBytes(tmp, bytes)
+                } catch (e: Exception) {
+                    tmp.delete()
+                    throw e
+                }
+                var finalFile: DocumentFile? = null
+                val replaced = try {
+                    if (existing != null) existing.delete()
+                    tmp.renameTo(fileName)
+                } catch (_: Exception) {
+                    false
+                }
+                if (replaced) {
+                    finalFile = dir.findFile(fileName)
+                }
+                if (finalFile == null) {
+                    // 某些 SAF 提供方不支持 rename：回退为直接写入，并在写后校验
+                    finalFile = dir.findFile(fileName)
+                        ?: dir.createFile(mime, fileName)
+                        ?: throw Exception("无法创建文件（请确认目录有写入权限）：$fileName")
+                    writeBytes(finalFile, bytes)
+                    verifyBytes(finalFile, bytes)
+                    tmp.delete()
+                }
+                JSObject().put("path", cleanPath).put("revision", revisionOf(finalFile))
             }
-            activity.contentResolver.openOutputStream(targetFile.uri, "wt")?.use { stream ->
-                stream.write(args.content.toByteArray(Charsets.UTF_8))
-                stream.flush()
-            } ?: throw Exception("无法写入文件：$fileName")
-            JSObject().put("path", cleanPath).put("revision", "android-${System.currentTimeMillis()}")
+        }
+    }
+    @Volatile private var pendingImageRoot: String = ""
+    @Volatile private var pendingImageNotePath: String = ""
+
+    @Command fun pickAndImportImage(invoke: Invoke) {
+        val args = invoke.parseArgs(PathArgs::class.java)
+        pendingImageRoot = args.root
+        pendingImageNotePath = args.path
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivityForResult(invoke, intent, "imagePickResult")
+    }
+
+    @ActivityCallback fun imagePickResult(invoke: Invoke, result: ActivityResult) {
+        val uri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || uri == null) {
+            invoke.resolve(JSObject().put("src", ""))
+            return
+        }
+        val root = pendingImageRoot
+        val notePath = pendingImageNotePath
+        execute(invoke) {
+            val mime = activity.contentResolver.getType(uri)?.lowercase() ?: "image/jpeg"
+            val ext = when {
+                mime.contains("png") -> "png"
+                mime.contains("webp") -> "webp"
+                mime.contains("gif") -> "gif"
+                else -> "jpg"
+            }
+            val bytes = ByteArrayOutputStream()
+            activity.contentResolver.openInputStream(uri)?.use { stream ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n < 0) break
+                    if (bytes.size() + n > 16 * 1024 * 1024) throw Exception("图片超过 16 MB")
+                    bytes.write(buf, 0, n)
+                }
+            } ?: throw Exception("无法读取所选图片")
+
+            val noteParent = notePath.trimStart('/').substringBeforeLast('/', "")
+            val assetsDirRel = if (noteParent.isEmpty()) "assets" else "$noteParent/assets"
+            val assetsDir = ensureDirectory(root, assetsDirRel)
+            val fileName = "img-${System.currentTimeMillis()}-${(1000..9999).random()}.$ext"
+            val target = assetsDir.createFile(mime, fileName) ?: throw Exception("无法在笔记库中保存图片")
+            activity.contentResolver.openOutputStream(target.uri, "wt")?.use { out ->
+                out.write(bytes.toByteArray())
+                out.flush()
+            } ?: throw Exception("写入图片失败")
+            JSObject().put("src", "assets/$fileName")
+        }
+    }
+
+    @Command fun listAssets(invoke: Invoke) {
+        val args = invoke.parseArgs(PathArgs::class.java)
+        execute(invoke) {
+            val assets = JSONArray()
+            val imageExts = setOf("png", "jpg", "jpeg", "webp", "gif", "svg", "bmp", "avif")
+            fun walk(dir: DocumentFile, prefix: String, inAssets: Boolean) {
+                for (child in dir.listFiles()) {
+                    val name = child.name ?: continue
+                    if (name.startsWith(".")) continue
+                    val rel = if (prefix.isEmpty()) name else "$prefix/$name"
+                    if (child.isDirectory) {
+                        walk(child, rel, inAssets || name.equals("assets", ignoreCase = true))
+                    } else if (inAssets && child.isFile) {
+                        val ext = name.substringAfterLast('.', "").lowercase()
+                        if (ext in imageExts) {
+                            assets.put(
+                                JSObject()
+                                    .put("path", rel)
+                                    .put("size", child.length())
+                                    .put("modifiedMs", child.lastModified())
+                            )
+                        }
+                    }
+                }
+            }
+            val rootDir = document(args.root, "")
+            walk(rootDir, "", false)
+            JSObject().put("assets", assets)
+        }
+    }
+
+    @Command fun readAssetB64(invoke: Invoke) {
+        val args = invoke.parseArgs(PathArgs::class.java)
+        execute(invoke) {
+            val file = document(args.root, args.path.trimStart('/'))
+            val raw = activity.contentResolver.openInputStream(file.uri)?.use { it.readBytes() } ?: throw Exception("无法读取图片")
+            JSObject().put("data", Base64.encodeToString(raw, Base64.NO_WRAP))
+        }
+    }
+
+    @Command fun writeAssetB64(invoke: Invoke) {
+        val args = invoke.parseArgs(PathArgs::class.java)
+        execute(invoke) {
+            val cleanPath = args.path.trimStart('/')
+            val parts = cleanPath.split('/').filter { it.isNotEmpty() }
+            if (parts.isEmpty() || parts.any { it == "." || it == ".." }) throw Exception("无效的图片路径")
+            val fileName = parts.last()
+            val parentDir = parts.dropLast(1).joinToString("/")
+            val dir = ensureDirectory(args.root, parentDir)
+            val existing = dir.findFile(fileName)
+            val target = if (existing != null && existing.isFile) existing
+            else dir.createFile("application/octet-stream", fileName) ?: throw Exception("无法创建图片文件：$fileName")
+            val raw = Base64.decode(args.data, Base64.DEFAULT)
+            activity.contentResolver.openOutputStream(target.uri, "wt")?.use { out ->
+                out.write(raw)
+                out.flush()
+            } ?: throw Exception("写入图片失败：$fileName")
+            JSObject().put("ok", true)
+        }
+    }
+
+    @Command fun deleteNote(invoke: Invoke) {
+        val args = invoke.parseArgs(PathArgs::class.java)
+        execute(invoke) {
+            val cleanPath = args.path.trimStart('/')
+            val file = document(args.root, cleanPath)
+            if (!file.isFile) throw Exception("只能删除笔记文件")
+            if (!file.delete()) throw Exception("无法删除文件：$cleanPath")
+            JSObject().put("deleted", true)
+        }
+    }
+    @Command fun notifySync(invoke: Invoke) {
+        val args = invoke.parseArgs(NotifySyncArgs::class.java)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    invoke.resolve(JSObject().put("notified", false))
+                    return
+                }
+            }
+            val nm = activity.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (nm == null) {
+                invoke.resolve(JSObject().put("notified", false))
+                return
+            }
+            val channelId = "qingji_sync"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(
+                    channelId,
+                    "云同步与备份",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "笔记与日历后台同步进度及完成提醒"
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(ch)
+            }
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(activity, channelId)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(activity)
+            }
+            val launchIntent = activity.packageManager.getLaunchIntentForPackage(activity.packageName)
+            val contentIntent = launchIntent?.let {
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+                PendingIntent.getActivity(activity, 0, it, flags)
+            }
+            builder
+                .setSmallIcon(activity.applicationInfo.icon)
+                .setContentTitle(args.title.ifBlank { "轻记" })
+                .setContentText(args.body)
+                .setOnlyAlertOnce(true)
+                .setOngoing(args.ongoing)
+                .setAutoCancel(!args.ongoing)
+            if (contentIntent != null) {
+                builder.setContentIntent(contentIntent)
+            }
+            if (args.ongoing && args.max > 0) {
+                builder.setProgress(args.max, args.progress.coerceIn(0, args.max), false)
+            } else {
+                builder.setProgress(0, 0, false)
+            }
+            nm.notify(4102, builder.build())
+            invoke.resolve(JSObject().put("notified", true))
+        } catch (_: Exception) {
+            invoke.resolve(JSObject().put("notified", false))
         }
     }
 }

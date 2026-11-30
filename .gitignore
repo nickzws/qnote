@@ -1,5 +1,7 @@
 node_modules/
 dist/
+dist-beta/
+dist-android/
 *.tsbuildinfo
 src-tauri/target/
 src-tauri/gen/schemas/
@@ -9,3 +11,16 @@ src-tauri/gen/android/app/build/
 .DS_Store
 .trae/
 .trae-html-share-packages/
+.screenshots/
+.workbuddy/
+.env
+.env.*
+*.p12
+*.jks
+*.keystore
+# 手机端布局检查的逐状态截图（失败证据仍保留在 tests/screenshots/ 根目录）
+tests/screenshots/latest/
+*.pen.bak-*
+# 安卓发布签名（只留本机，别提交）
+src-tauri/gen/android/keystore.properties
+src-tauri/gen/android/keystore/

@@ -2,7 +2,7 @@ import type { JSONContent } from "@tiptap/core";
 import { decodeDocument } from "./model";
 import type { Note } from "./types";
 
-export const DIALOG_FOLDER_NAME = "对话";
+export const DIALOG_FOLDER_NAME = "问答";
 
 export function isDialogPath(path: string): boolean {
   const clean = path.replace(/^\/+/, "");

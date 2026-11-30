@@ -254,6 +254,49 @@ export const CodeHighlight = Extension.create({
           },
           apply: (tr, previous) => {
             if (!tr.docChanged) return previous;
+            // 没有代码块的笔记是绝大多数。此时只要事务没有插入代码块，
+            // 就完全不必遍历整篇文档，也不必重新分词。
+            const insertedCodeBlock = tr.steps.some((step) => {
+              try {
+                return JSON.stringify(step.toJSON()).includes('"codeBlock"');
+              } catch {
+                return true;
+              }
+            });
+            const mappedDecorations = previous.decorations.map(
+              tr.mapping,
+              tr.doc,
+            );
+            if (!insertedCodeBlock) {
+              if (previous.blocks.length === 0) {
+                return { blocks: [], decorations: mappedDecorations };
+              }
+              // 单步事务（正常打字）只在改动范围没碰到任何代码块时复用旧的高亮
+              if (tr.steps.length === 1) {
+                const ranges: { from: number; to: number }[] = [];
+                tr.steps[0]
+                  .getMap()
+                  .forEach((oldStart, oldEnd) =>
+                    ranges.push({ from: oldStart, to: oldEnd }),
+                  );
+                const touched = previous.blocks.some((block) =>
+                  ranges.some(
+                    (range) =>
+                      range.from <= block.pos + block.text.length + 1 &&
+                      range.to >= block.pos - 1,
+                  ),
+                );
+                if (ranges.length > 0 && !touched) {
+                  return {
+                    blocks: previous.blocks.map((block) => ({
+                      ...block,
+                      pos: tr.mapping.map(block.pos, 1),
+                    })),
+                    decorations: mappedDecorations,
+                  };
+                }
+              }
+            }
             const blocks = collectCodeBlocks(tr.doc);
             const unchanged =
               blocks.length === previous.blocks.length &&

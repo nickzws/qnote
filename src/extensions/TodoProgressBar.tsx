@@ -6,7 +6,8 @@ import {
   type NodeViewProps,
 } from "@tiptap/react";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { CheckCircle2 } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight } from "lucide-react";
+import { QjProgressDot } from "../components/QjProgressDot";
 
 export type ProgressScope = "document" | "section";
 
@@ -23,6 +24,74 @@ export type SectionTaskInfo = {
   total: number;
   tasks: { pos: number; text: string; checked: boolean }[];
 };
+
+type TaskIndexEntry = {
+  pos: number;
+  text: string;
+  checked: boolean;
+  nested: boolean;
+};
+type HeadingIndexEntry = { pos: number; level: number; title: string };
+export type TaskIndex = {
+  headings: HeadingIndexEntry[];
+  tasks: TaskIndexEntry[];
+};
+
+/**
+ * 每次事务都会产生新的 doc 对象，按 doc 缓存一次索引：
+ * 多个进度条、目录、任务概览共用同一次全文档遍历，不再各自扫一遍。
+ */
+const taskIndexCache = new WeakMap<ProseMirrorNode, TaskIndex>();
+export function buildTaskIndex(doc: ProseMirrorNode): TaskIndex {
+  const cached = taskIndexCache.get(doc);
+  if (cached) return cached;
+  const headings: HeadingIndexEntry[] = [];
+  const tasks: TaskIndexEntry[] = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name === "heading") {
+      headings.push({
+        pos,
+        level: Number(node.attrs.level) || 1,
+        title: node.textContent.trim() || "未命名标题",
+      });
+      return false;
+    }
+    if (node.type.name === "taskItem") {
+      tasks.push({
+        pos,
+        text: node.textContent.trim(),
+        checked: Boolean(node.attrs.checked),
+        nested: isNestedTaskItem(doc, pos),
+      });
+    }
+    return true;
+  });
+  const index: TaskIndex = { headings, tasks };
+  taskIndexCache.set(doc, index);
+  return index;
+}
+
+function sectionBounds(
+  headings: HeadingIndexEntry[],
+  docSize: number,
+  nodePos: number,
+): { sectionStart: number; sectionEnd: number } {
+  let sectionStart = 0;
+  let sectionLevel: number | null = null;
+  let sectionEnd = docSize;
+  for (const h of headings) {
+    if (h.pos < nodePos) {
+      sectionStart = h.pos;
+      sectionLevel = h.level;
+    } else if (h.pos > nodePos) {
+      if (sectionLevel === null || h.level <= sectionLevel) {
+        sectionEnd = h.pos;
+        break;
+      }
+    }
+  }
+  return { sectionStart, sectionEnd };
+}
 
 /** 是否为嵌套在其它任务项内部的子任务（进度只统计一级任务）。 */
 function isNestedTaskItem(
@@ -47,7 +116,30 @@ export function countTasksForScope(
   doc: ProseMirrorNode,
   nodePos: number | undefined,
   scope: ProgressScope,
+  index?: TaskIndex,
 ): TaskStats {
+  if (index) {
+    const topLevel = index.tasks.filter((task) => !task.nested);
+    if (scope === "document" || nodePos === undefined) {
+      return {
+        done: topLevel.filter((task) => task.checked).length,
+        total: topLevel.length,
+      };
+    }
+    const { sectionStart, sectionEnd } = sectionBounds(
+      index.headings,
+      doc.content.size,
+      nodePos,
+    );
+    const inSection = topLevel.filter(
+      (task) => task.pos >= sectionStart && task.pos < sectionEnd,
+    );
+    return {
+      done: inSection.filter((task) => task.checked).length,
+      total: inSection.length,
+    };
+  }
+
   let done = 0;
   let total = 0;
 
@@ -63,30 +155,23 @@ export function countTasksForScope(
   }
 
   // Locate the enclosing heading section for `nodePos`
-  let sectionStart = 0;
-  let sectionLevel: number | null = null;
-  let sectionEnd = doc.content.size;
-
-  const headings: { pos: number; level: number }[] = [];
+  const headings: { pos: number; level: number; title: string }[] = [];
   doc.descendants((node, pos) => {
     if (node.type.name === "heading") {
-      headings.push({ pos, level: Number(node.attrs.level) || 1 });
+      headings.push({
+        pos,
+        level: Number(node.attrs.level) || 1,
+        title: "",
+      });
       return false;
     }
     return true;
   });
-
-  for (const h of headings) {
-    if (h.pos < nodePos) {
-      sectionStart = h.pos;
-      sectionLevel = h.level;
-    } else if (h.pos > nodePos) {
-      if (sectionLevel === null || h.level <= sectionLevel) {
-        sectionEnd = h.pos;
-        break;
-      }
-    }
-  }
+  const { sectionStart, sectionEnd } = sectionBounds(
+    headings,
+    doc.content.size,
+    nodePos,
+  );
 
   doc.descendants((node, pos) => {
     if (
@@ -108,35 +193,11 @@ export function countTasksForScope(
  * Compute per-heading section task breakdowns for the document outline and sidebar task overview.
  * Each heading covers all taskItems from its position until the next heading of same or higher level.
  */
-export function computeSectionTaskStats(doc: ProseMirrorNode): SectionTaskInfo[] {
-  const headings: { pos: number; level: number; title: string }[] = [];
-  const tasks: {
-    pos: number;
-    text: string;
-    checked: boolean;
-    nested: boolean;
-  }[] = [];
-
-  doc.descendants((node, pos) => {
-    if (node.type.name === "heading") {
-      headings.push({
-        pos,
-        level: Number(node.attrs.level) || 1,
-        title: node.textContent.trim() || "未命名标题",
-      });
-      return false;
-    }
-    if (node.type.name === "taskItem") {
-      tasks.push({
-        pos,
-        text: node.textContent.trim(),
-        checked: Boolean(node.attrs.checked),
-        nested: isNestedTaskItem(doc, pos),
-      });
-    }
-    return true;
-  });
-
+export function computeSectionTaskStats(
+  doc: ProseMirrorNode,
+  index: TaskIndex = buildTaskIndex(doc),
+): SectionTaskInfo[] {
+  const { headings, tasks } = index;
   return headings.map((h, idx) => {
     let endPos = doc.content.size;
     for (let j = idx + 1; j < headings.length; j++) {
@@ -172,10 +233,16 @@ function TodoProgressBarView({
 }: NodeViewProps) {
   const title = String(node.attrs.title || "本节任务进度");
   const editable = editor.isEditable;
+  const [collapsed, setCollapsed] = useState(false);
 
   const compute = () => {
     const pos = typeof getPos === "function" ? getPos() : undefined;
-    return countTasksForScope(editor.state.doc, pos, "section");
+    return countTasksForScope(
+      editor.state.doc,
+      pos,
+      "section",
+      buildTaskIndex(editor.state.doc),
+    );
   };
 
   const [stats, setStats] = useState<TaskStats>(compute);
@@ -205,11 +272,6 @@ function TodoProgressBarView({
     stats.total > 0 ? Math.round((stats.done / stats.total) * 100) : 0;
   const allDone = stats.total > 0 && stats.done >= stats.total;
   const empty = stats.total === 0;
-  // 任务较少时在进度线上按任务切分刻度，一眼看出还剩几项
-  const segmented = stats.total > 1 && stats.total <= 12;
-  const trackStyle = segmented
-    ? ({ "--qj-progress-seg": `${100 / stats.total}%` } as CSSProperties)
-    : undefined;
 
   return (
     <NodeViewWrapper
@@ -217,26 +279,50 @@ function TodoProgressBarView({
         "qj-progress-block " +
         (allDone ? "is-complete " : "") +
         (empty ? "is-empty " : "") +
+        (collapsed ? "is-collapsed " : "") +
         (selected ? "is-selected" : "")
       }
       data-todo-progress-bar=""
       contentEditable={false}
     >
       <div className="qj-progress-top">
-        {editable ? (
-          <input
-            type="text"
-            className="qj-progress-title-input"
-            value={title}
-            aria-label="进度条标题"
-            onChange={(e) => updateAttributes({ title: e.target.value })}
-            onMouseDown={(e) => e.stopPropagation()}
-            onKeyDown={(e) => e.stopPropagation()}
-          />
-        ) : (
-          <span className="qj-progress-title">{title}</span>
-        )}
+        <div className="qj-progress-head-left">
+          <button
+            type="button"
+            className="qj-progress-collapse-btn"
+            aria-label={collapsed ? "展开进度详情" : "折叠进度详情"}
+            aria-expanded={!collapsed}
+            onClick={() => setCollapsed((v) => !v)}
+          >
+            {collapsed ? (
+              <ChevronRight size={12} />
+            ) : (
+              <ChevronDown size={12} />
+            )}
+          </button>
+          {editable ? (
+            <input
+              type="text"
+              className="qj-progress-title-input"
+              value={title}
+              aria-label="进度条标题"
+              onChange={(e) => updateAttributes({ title: e.target.value })}
+              onMouseDown={(e) => e.stopPropagation()}
+              onKeyDown={(e) => e.stopPropagation()}
+            />
+          ) : (
+            <span className="qj-progress-title">{title}</span>
+          )}
+        </div>
         <div className="qj-progress-right">
+          {!empty && (
+            <QjProgressDot
+              pct={pct}
+              size="default"
+              complete={allDone}
+              title={`${stats.done} / ${stats.total} · ${pct}%`}
+            />
+          )}
           <span className="qj-progress-stat">
             {allDone ? (
               <>
@@ -254,22 +340,13 @@ function TodoProgressBarView({
                   <span className="qj-progress-count-sep">/</span>
                   {stats.total}
                 </span>
-                <span className="qj-progress-pct">{pct}%</span>
+                {!collapsed && (
+                  <span className="qj-progress-pct">{pct}%</span>
+                )}
               </>
             )}
           </span>
         </div>
-      </div>
-      <div
-        className="qj-progress-track"
-        style={trackStyle}
-        data-segments={segmented ? "" : undefined}
-        aria-hidden="true"
-      >
-        <div
-          className="qj-progress-fill"
-          style={{ width: `${pct}%` }}
-        />
       </div>
     </NodeViewWrapper>
   );

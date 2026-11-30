@@ -47,6 +47,8 @@ type SearchState = {
   active: number;
   matches: Match[];
   decorations: DecorationSet;
+  /** 正文刚变化、高亮结果等待重算；避免每敲一个字都全文档扫描 */
+  stale: boolean;
 };
 export const documentSearchKey = new PluginKey<SearchState>(
   "qingjiDocumentSearch",
@@ -72,7 +74,7 @@ function calculate(
       }),
     ),
   );
-  return { query, active, matches, decorations };
+  return { query, active, matches, decorations, stale: false };
 }
 export const DocumentSearch = Extension.create({
   name: "documentSearch",
@@ -84,17 +86,53 @@ export const DocumentSearch = Extension.create({
           init: (_, state) => calculate(state.doc, "", 0),
           apply(transaction, previous) {
             const next = transaction.getMeta(documentSearchKey) as
-              { query: string; index: number } | undefined;
+              | { query: string; index: number }
+              | undefined;
             if (next) return calculate(transaction.doc, next.query, next.index);
-            return transaction.docChanged && previous.query
-              ? calculate(transaction.doc, previous.query, previous.active)
-              : previous;
+            // 查找框打开时，输入过程中只把已有高亮映射到新位置；
+            // 全文档重扫交给下面的 view.update 去抖，避免每键一次全文正则匹配。
+            if (transaction.docChanged && previous.query) {
+              return {
+                ...previous,
+                decorations: previous.decorations.map(
+                  transaction.mapping,
+                  transaction.doc,
+                ),
+                stale: true,
+              };
+            }
+            return previous;
           },
         },
         props: {
           decorations(state) {
             return documentSearchKey.getState(state)?.decorations ?? null;
           },
+        },
+        view(editorView) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          return {
+            update(updatedView, previousState) {
+              if (updatedView.state.doc === previousState.doc) return;
+              const state = documentSearchKey.getState(updatedView.state);
+              if (!state?.stale) return;
+              clearTimeout(timer);
+              timer = setTimeout(() => {
+                if (updatedView.isDestroyed) return;
+                const current = documentSearchKey.getState(updatedView.state);
+                if (!current?.stale) return;
+                updatedView.dispatch(
+                  updatedView.state.tr.setMeta(documentSearchKey, {
+                    query: current.query,
+                    index: current.active,
+                  }),
+                );
+              }, 180);
+            },
+            destroy() {
+              if (timer) clearTimeout(timer);
+            },
+          };
         },
       }),
     ];

@@ -7,7 +7,7 @@ import {
 } from "./suiji";
 import type { Note } from "./types";
 
-/** 全局标签池上限：文件、闪念、任务共用同一套标签。 */
+/** 文件标签池上限：仅用于文件归类与批量处理，与闪念「话题」完全独立。 */
 export const MAX_GLOBAL_TAGS = 10;
 
 export type FavoriteEntry = {
@@ -18,15 +18,18 @@ export type FavoriteEntry = {
 };
 
 export type TagStoreState = {
+  /** 文件标签池（独立于闪念话题） */
+  poolTags: string[];
   /** 文件路径 -> 标签列表 */
   fileTags: Record<string, string[]>;
   favorites: FavoriteEntry[];
 };
 
+const FILE_TAG_POOL_PREFIX = "qingji.fileTagPool.v1:";
 const FILE_TAGS_PREFIX = "qingji.fileTags.v1:";
 const FAVORITES_PREFIX = "qingji.favorites.v1:";
 
-const EMPTY_STATE: TagStoreState = { fileTags: {}, favorites: [] };
+const EMPTY_STATE: TagStoreState = { poolTags: [], fileTags: {}, favorites: [] };
 
 const storeCache = new Map<string, TagStoreState>();
 const listeners = new Map<string, Set<() => void>>();
@@ -102,12 +105,32 @@ function parseFavorites(value: unknown): FavoriteEntry[] {
   return result;
 }
 
+function parsePoolTags(
+  value: unknown,
+  fileTags: Record<string, string[]>,
+): string[] {
+  const raw = Array.isArray(value)
+    ? value.filter((t): t is string => typeof t === "string")
+    : [];
+  const used = Object.values(fileTags).flat();
+  return dedupeTags([...raw, ...used]);
+}
+
 function loadStore(scope: string): TagStoreState {
   const cached = storeCache.get(scope);
   if (cached) return cached;
+  const fileTags = parseFileTags(
+    readJSON(FILE_TAGS_PREFIX + scope, EMPTY_STATE.fileTags),
+  );
   const state: TagStoreState = {
-    fileTags: parseFileTags(readJSON(FILE_TAGS_PREFIX + scope, EMPTY_STATE.fileTags)),
-    favorites: parseFavorites(readJSON(FAVORITES_PREFIX + scope, EMPTY_STATE.favorites)),
+    poolTags: parsePoolTags(
+      readJSON(FILE_TAG_POOL_PREFIX + scope, EMPTY_STATE.poolTags),
+      fileTags,
+    ),
+    fileTags,
+    favorites: parseFavorites(
+      readJSON(FAVORITES_PREFIX + scope, EMPTY_STATE.favorites),
+    ),
   };
   storeCache.set(scope, state);
   return state;
@@ -115,6 +138,7 @@ function loadStore(scope: string): TagStoreState {
 
 function commit(scope: string, next: TagStoreState) {
   storeCache.set(scope, next);
+  writeJSON(FILE_TAG_POOL_PREFIX + scope, next.poolTags);
   writeJSON(FILE_TAGS_PREFIX + scope, next.fileTags);
   writeJSON(FAVORITES_PREFIX + scope, next.favorites);
   listeners.get(scope)?.forEach((listener) => listener());
@@ -132,6 +156,31 @@ function subscribe(scope: string, listener: () => void): () => void {
   };
 }
 
+export type TagStoreImport = {
+  poolTags?: string[];
+  fileTags?: Record<string, string[]>;
+  favorites?: FavoriteEntry[];
+};
+
+/**
+ * 开发测试数据导入：用给定的标签池、文件标签与收藏整体替换当前笔记库的标签数据。
+ * 路径由调用方按笔记库根目录拼好；这里只负责校验、去重与持久化。
+ */
+export function importTagStore(
+  root: string,
+  payload: TagStoreImport,
+): TagStoreState {
+  const scope = scopeKey(root);
+  const fileTags = parseFileTags(payload.fileTags || {});
+  const state: TagStoreState = {
+    poolTags: parsePoolTags(payload.poolTags || [], fileTags),
+    fileTags,
+    favorites: parseFavorites(payload.favorites || []),
+  };
+  commit(scope, state);
+  return state;
+}
+
 /** 订阅当前笔记库的标签与收藏数据，返回不可变快照。 */
 export function useTagStore(root: string): TagStoreState {
   const scope = scopeKey(root);
@@ -143,41 +192,58 @@ export function useTagStore(root: string): TagStoreState {
   return useSyncExternalStore(subscribeFn, getSnapshot, getSnapshot);
 }
 
-export function getNoteTags(root: string, path: string): string[] {
+function getNoteTags(root: string, path: string): string[] {
   return loadStore(scopeKey(root)).fileTags[path] || [];
 }
 
-export function setNoteTags(root: string, path: string, tags: string[]) {
+/** 在文件标签池中新建一个标签，成功或已存在返回 true，已满上限返回 false。 */
+export function createFileTag(root: string, rawTag: string): boolean {
+  const tag = normalizeTagName(rawTag);
+  if (!tag) return false;
   const scope = scopeKey(root);
   const state = loadStore(scope);
-  const clean = dedupeTags(tags);
-  const fileTags = { ...state.fileTags };
-  if (clean.length === 0) {
-    delete fileTags[path];
-  } else {
-    fileTags[path] = clean;
-  }
-  commit(scope, { ...state, fileTags });
+  if (state.poolTags.includes(tag)) return true;
+  if (state.poolTags.length >= MAX_GLOBAL_TAGS) return false;
+  commit(scope, { ...state, poolTags: [...state.poolTags, tag] });
+  return true;
 }
 
 /** 切换某篇笔记的一个标签，返回切换后的标签列表。 */
 export function toggleNoteTag(root: string, path: string, tag: string): string[] {
-  const current = getNoteTags(root, path);
-  const next = current.includes(tag)
-    ? current.filter((t) => t !== tag)
-    : dedupeTags([...current, tag]);
-  setNoteTags(root, path, next);
+  const cleanTag = normalizeTagName(tag);
+  if (!cleanTag) return getNoteTags(root, path);
+  const scope = scopeKey(root);
+  const state = loadStore(scope);
+  const current = state.fileTags[path] || [];
+  const removing = current.includes(cleanTag);
+  const next = removing
+    ? current.filter((t) => t !== cleanTag)
+    : dedupeTags([...current, cleanTag]);
+  const fileTags = { ...state.fileTags };
+  if (next.length === 0) delete fileTags[path];
+  else fileTags[path] = next;
+  let poolTags = state.poolTags;
+  if (!removing && !poolTags.includes(cleanTag) && poolTags.length < MAX_GLOBAL_TAGS) {
+    poolTags = [...poolTags, cleanTag];
+  }
+  commit(scope, { ...state, poolTags, fileTags });
   return next;
 }
 
-/** 从所有文件上摘除某个标签（标签池删除标签时调用）。 */
-export function removeTagFromAllNotes(root: string, tag: string) {
+/** 批量从指定文件中移除某个标签。 */
+export function removeTagFromNotes(
+  root: string,
+  paths: readonly string[],
+  tag: string,
+) {
+  if (paths.length === 0) return;
   const scope = scopeKey(root);
   const state = loadStore(scope);
+  const targetSet = new Set(paths);
   let changed = false;
   const fileTags: Record<string, string[]> = {};
   for (const [path, tags] of Object.entries(state.fileTags)) {
-    if (!tags.includes(tag)) {
+    if (!targetSet.has(path) || !tags.includes(tag)) {
       fileTags[path] = tags;
       continue;
     }
@@ -188,8 +254,23 @@ export function removeTagFromAllNotes(root: string, tag: string) {
   if (changed) commit(scope, { ...state, fileTags });
 }
 
-export function isFavorite(root: string, path: string): boolean {
-  return loadStore(scopeKey(root)).favorites.some((item) => item.path === path);
+/** 从文件标签池与所有文件上摘除某个标签。 */
+export function removeTagFromAllNotes(root: string, tag: string) {
+  const scope = scopeKey(root);
+  const state = loadStore(scope);
+  let changed = state.poolTags.includes(tag);
+  const poolTags = state.poolTags.filter((t) => t !== tag);
+  const fileTags: Record<string, string[]> = {};
+  for (const [path, tags] of Object.entries(state.fileTags)) {
+    if (!tags.includes(tag)) {
+      fileTags[path] = tags;
+      continue;
+    }
+    changed = true;
+    const next = tags.filter((t) => t !== tag);
+    if (next.length > 0) fileTags[path] = next;
+  }
+  if (changed) commit(scope, { ...state, poolTags, fileTags });
 }
 
 /** 切换收藏状态，返回切换后是否已收藏。 */
@@ -231,7 +312,7 @@ export function renameNoteMeta(
   const favorites = state.favorites.map((item) =>
     item.path === from ? { ...item, path: to, name } : item,
   );
-  commit(scope, { fileTags, favorites });
+  commit(scope, { ...state, fileTags, favorites });
 }
 
 /** 文件删除后清理其标签与收藏。 */
@@ -242,7 +323,7 @@ export function removeNoteMeta(root: string, path: string) {
   if (!state.fileTags[path] && favorites.length === state.favorites.length) return;
   const fileTags = { ...state.fileTags };
   delete fileTags[path];
-  commit(scope, { fileTags, favorites });
+  commit(scope, { ...state, fileTags, favorites });
 }
 
 const FALLBACK_COLORS: SuijiTagColorId[] = [
@@ -256,14 +337,14 @@ const FALLBACK_COLORS: SuijiTagColorId[] = [
   "slate",
 ];
 
-/** 标签颜色：标签池内的标签沿用随记分级配色，其余用稳定哈希取色。 */
+/** 标签颜色：若传入 levels（如随记话题分级）则优先使用，否则按名称稳定哈希取色。 */
 export function resolveTagColor(
   tag: string,
-  levels: Record<string, SuijiTagLevel> | undefined,
-  pool: readonly string[] | undefined,
+  levels?: Record<string, SuijiTagLevel> | undefined,
+  pool?: readonly string[] | undefined,
 ): SuijiTagColorId {
-  if (!pool || pool.includes(tag)) {
-    return resolveSuijiTagColor(levels?.[tag]);
+  if (levels && levels[tag] && (!pool || pool.includes(tag))) {
+    return resolveSuijiTagColor(levels[tag]);
   }
   let hash = 0;
   for (let i = 0; i < tag.length; i += 1) {

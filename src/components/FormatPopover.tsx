@@ -1,5 +1,13 @@
+import { useState } from "react";
 import type { Editor } from "@tiptap/core";
 import type { EditorStyle } from "../model";
+import {
+  EDITOR_FONT_PRESETS,
+  INLINE_FONT_SIZE_OPTIONS,
+  loadEditorTypography,
+  saveEditorTypography,
+  type EditorTypographySettings,
+} from "../typography";
 import {
   AlignCenter,
   AlignJustify,
@@ -15,6 +23,7 @@ import {
   Link2,
   List,
   ListOrdered,
+  ListTree,
   Quote,
   Strikethrough,
   Table2,
@@ -59,7 +68,11 @@ export function FormatPopover({
   onInsertProgressBar,
   onMoveBlock,
   onMoveBlockToEdge,
+  onMergeBlocks,
+  onSplitBlock,
   onOpenLink,
+  popoverRef,
+  floatingStyle,
 }: {
   editor: Editor;
   isQingji: boolean;
@@ -80,12 +93,27 @@ export function FormatPopover({
   onInsertProgressBar?: () => void;
   onMoveBlock: (direction: -1 | 1) => void;
   onMoveBlockToEdge?: (edge: "top" | "bottom") => void;
+  onMergeBlocks?: () => void;
+  onSplitBlock?: () => void;
   onOpenLink: () => void;
+  popoverRef?: React.RefObject<HTMLDivElement | null>;
+  floatingStyle?: React.CSSProperties;
 }) {
   const isCaption =
     editor.isActive("paragraph") &&
     Boolean(editor.getAttributes("paragraph").caption);
   const currentColor = String(editor.getAttributes("textStyle").color || "");
+  const currentFontSize = String(
+    editor.getAttributes("textStyle").fontSize || "",
+  );
+  const [typography, setTypography] = useState<EditorTypographySettings>(() =>
+    loadEditorTypography(),
+  );
+  const updateTypography = (patch: Partial<EditorTypographySettings>) => {
+    const next = { ...typography, ...patch };
+    setTypography(next);
+    saveEditorTypography(next);
+  };
   const currentAlign = String(
     editor.getAttributes("paragraph").textAlign ||
       editor.getAttributes("heading").textAlign ||
@@ -94,7 +122,9 @@ export function FormatPopover({
 
   return (
     <div
+      ref={popoverRef}
       className="qj-format-popover"
+      style={floatingStyle}
       role="dialog"
       aria-label="格式面板"
       onMouseDown={(e) => {
@@ -227,7 +257,7 @@ export function FormatPopover({
         <div className="qj-format-row-4">
           <button
             type="button"
-            aria-label="粗体"
+            aria-label="加粗"
             className={editor.isActive("bold") ? "active" : ""}
             onClick={() => editor.chain().focus().toggleBold().run()}
           >
@@ -259,10 +289,11 @@ export function FormatPopover({
           </button>
         </div>
 
-        <div className="qj-format-row-4">
+        <div className="qj-format-row-5">
           <button
             type="button"
-            aria-label="任务列表"
+            aria-label="任务清单"
+            title="任务清单"
             className={editor.isActive("taskList") ? "active" : ""}
             onClick={() => editor.chain().focus().toggleTaskList().run()}
           >
@@ -271,6 +302,7 @@ export function FormatPopover({
           <button
             type="button"
             aria-label="列表"
+            title="无序列表"
             className={editor.isActive("bulletList") ? "active" : ""}
             onClick={() => editor.chain().focus().toggleBulletList().run()}
           >
@@ -279,6 +311,7 @@ export function FormatPopover({
           <button
             type="button"
             aria-label="编号列表"
+            title="编号列表"
             className={editor.isActive("orderedList") ? "active" : ""}
             onClick={() => editor.chain().focus().toggleOrderedList().run()}
           >
@@ -286,7 +319,17 @@ export function FormatPopover({
           </button>
           <button
             type="button"
+            aria-label="大纲笔记"
+            title="大纲笔记（可切换思维导图）"
+            className={editor.isActive("outlineList") ? "active" : ""}
+            onClick={() => editor.chain().focus().toggleOutlineList().run()}
+          >
+            <ListTree size={16} />
+          </button>
+          <button
+            type="button"
             aria-label="引用"
+            title="引用"
             className={editor.isActive("blockquote") ? "active" : ""}
             onClick={() => editor.chain().focus().toggleBlockquote().run()}
           >
@@ -324,7 +367,7 @@ export function FormatPopover({
               </button>
               <button
                 type="button"
-                aria-label="居中对齐"
+                aria-label="居中"
                 className={currentAlign === "center" ? "active" : ""}
                 onClick={() =>
                   editor.chain().focus().setTextAlign("center").run()
@@ -356,6 +399,70 @@ export function FormatPopover({
           </>
         )}
       </div>
+
+      {isQingji && (
+        <div className="qj-format-section">
+          <div className="qj-format-color-head">
+            <span className="qj-format-label">字体样式</span>
+          </div>
+          <div className="qj-format-font-grid" role="group" aria-label="字体样式">
+            {EDITOR_FONT_PRESETS.map((preset) => {
+              const active = typography.fontPreset === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={"qj-format-font-chip" + (active ? " active" : "")}
+                  style={{ fontFamily: preset.fontFamily }}
+                  onClick={() => updateTypography({ fontPreset: preset.id })}
+                >
+                  {preset.name}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {isQingji && (
+        <div className="qj-format-section">
+          <div className="qj-format-color-head">
+            <span className="qj-format-label">字体大小</span>
+            {currentFontSize && (
+              <button
+                type="button"
+                className="qj-link-btn"
+                onClick={() => editor.chain().focus().unsetFontSize().run()}
+              >
+                恢复默认
+              </button>
+            )}
+          </div>
+          <div className="qj-format-size-row" role="group" aria-label="字体大小">
+            {INLINE_FONT_SIZE_OPTIONS.map((opt) => {
+              const active = opt.value
+                ? currentFontSize === opt.value
+                : !currentFontSize;
+              return (
+                <button
+                  key={opt.label}
+                  type="button"
+                  className={"qj-format-size-chip" + (active ? " active" : "")}
+                  onClick={() => {
+                    if (opt.value) {
+                      editor.chain().focus().setFontSize(opt.value).run();
+                    } else {
+                      editor.chain().focus().unsetFontSize().run();
+                    }
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {isQingji && (
         <div className="qj-format-section">
@@ -504,31 +611,41 @@ export function FormatPopover({
               </button>
             </>
           )}
+          {onMergeBlocks && (
+            <button type="button" onClick={onMergeBlocks}>
+              合并块
+            </button>
+          )}
+          {onSplitBlock && (
+            <button type="button" onClick={onSplitBlock}>
+              拆开块
+            </button>
+          )}
           {isQingji && isInTable && (
             <>
               <button
                 type="button"
                 onClick={() => editor.chain().focus().addRowAfter().run()}
               >
-                加行
+                插入行
               </button>
               <button
                 type="button"
                 onClick={() => editor.chain().focus().addColumnAfter().run()}
               >
-                加列
+                插入列
               </button>
               <button
                 type="button"
                 onClick={() => editor.chain().focus().deleteRow().run()}
               >
-                删行
+                删除行
               </button>
               <button
                 type="button"
                 onClick={() => editor.chain().focus().deleteColumn().run()}
               >
-                删列
+                删除列
               </button>
             </>
           )}

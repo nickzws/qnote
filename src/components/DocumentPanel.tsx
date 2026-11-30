@@ -1,11 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Check,
   CheckSquare,
+  ChevronDown,
   ChevronLeft,
+  ChevronRight,
+  Columns2,
   FileText,
   FolderTree,
   Highlighter,
+  Leaf,
   ListTree,
   Paperclip,
   PanelLeft,
@@ -17,6 +22,8 @@ export type DocOutlineItem = {
   pos: number;
   level: number;
   title: string;
+  /** 问答目录项的完整问题，用于悬浮提示（目录标题会被截断） */
+  fullTitle?: string;
   taskDone?: number;
   taskTotal?: number;
   highlightCount?: number;
@@ -44,10 +51,18 @@ export function DocumentPanel({
   highlightOnly = false,
   highlightSections = [],
   embedded = false,
+  rootNoteName,
+  isViewingRoot = true,
+  activeSubpageFilename = null,
+  subpageOutlines = {},
+  onRequestSubpageOutline,
+  onReturnToRoot,
+  onOpenSubpageHeading,
   onJumpToPos,
   onJumpToHighlightSection,
   onToggleTask,
   onOpenSubpage,
+  onOpenSubpageInRight,
   onSwitchToFiles,
   onCollapse,
 }: {
@@ -60,16 +75,82 @@ export function DocumentPanel({
   highlightOnly?: boolean;
   highlightSections?: DocHighlightSection[];
   embedded?: boolean;
+  rootNoteName?: string;
+  isViewingRoot?: boolean;
+  activeSubpageFilename?: string | null;
+  subpageOutlines?: Record<string, DocOutlineItem[]>;
+  onRequestSubpageOutline?: (filename: string) => void;
+  onReturnToRoot?: (headingTitle?: string) => void;
+  onOpenSubpageHeading?: (
+    filename: string,
+    headingTitle: string,
+    pos?: number,
+  ) => void;
   onJumpToPos: (pos: number) => void;
   onJumpToHighlightSection?: (sectionKey: string) => void;
   onToggleTask: (pos: number) => void;
   onOpenSubpage: (filename: string) => void;
+  onOpenSubpageInRight?: (filename: string) => void;
   onSwitchToFiles: () => void;
   onCollapse: () => void;
 }) {
   const [tab, setTab] = useState<DocPanelTab>("outline");
   const [activePos, setActivePos] = useState<number | null>(null);
   const [activeHlKey, setActiveHlKey] = useState<string | null>(null);
+  const [expandedSubpages, setExpandedSubpages] = useState<
+    Record<string, boolean>
+  >({});
+  const [hoverTip, setHoverTip] = useState<{
+    text: string;
+    top: number;
+    left: number;
+  } | null>(null);
+
+  const showHoverTip = (
+    el: HTMLElement,
+    fullText: string,
+    forceShow = false,
+  ) => {
+    const span = el.querySelector(
+      ".qj-outline-title-text, .qj-outline-hl-title",
+    ) as HTMLElement | null;
+    const overflowed = Boolean(
+      span && span.scrollWidth > span.clientWidth + 1,
+    );
+    if (!overflowed && !forceShow) {
+      setHoverTip(null);
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const maxLeft = Math.max(12, window.innerWidth - 340);
+    const left = Math.min(rect.right + 8, maxLeft);
+    const top = Math.max(12, Math.min(window.innerHeight - 44, rect.top));
+    setHoverTip({ text: fullText, top, left });
+  };
+  const clearHoverTip = () => setHoverTip(null);
+
+  useEffect(() => {
+    setHoverTip(null);
+  }, [tab, outline, subpages]);
+
+  // 当前正在浏览某个子页面时，自动展开该子页面的目录节点
+  useEffect(() => {
+    if (!activeSubpageFilename) return;
+    setExpandedSubpages((prev) =>
+      prev[activeSubpageFilename]
+        ? prev
+        : { ...prev, [activeSubpageFilename]: true },
+    );
+    onRequestSubpageOutline?.(activeSubpageFilename);
+  }, [activeSubpageFilename, onRequestSubpageOutline]);
+
+  const toggleSubpageExpand = (filename: string) => {
+    setExpandedSubpages((prev) => {
+      const nextOpen = !prev[filename];
+      if (nextOpen) onRequestSubpageOutline?.(filename);
+      return { ...prev, [filename]: nextOpen };
+    });
+  };
 
   const innerContent = (
     <>
@@ -98,44 +179,56 @@ export function DocumentPanel({
           role="tab"
           aria-selected={tab === "outline"}
           className={tab === "outline" ? "active" : ""}
-          title="目录"
+          title={outline.length > 0 ? `目录 (${outline.length})` : "目录"}
           aria-label="目录"
           onClick={() => setTab("outline")}
         >
-          <ListTree size={embedded ? 14 : 16} />
+          <ListTree size={15} />
+          {outline.length > 0 && (
+            <span className="qj-doc-tab-count">{outline.length}</span>
+          )}
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === "tasks"}
           className={tab === "tasks" ? "active" : ""}
-          title="任务"
+          title={tasks.length > 0 ? `任务 (${tasks.length})` : "任务"}
           aria-label="任务"
           onClick={() => setTab("tasks")}
         >
-          <CheckSquare size={embedded ? 14 : 16} />
+          <CheckSquare size={15} />
+          {tasks.length > 0 && (
+            <span className="qj-doc-tab-count">{tasks.length}</span>
+          )}
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === "attachments"}
           className={tab === "attachments" ? "active" : ""}
-          title="附件"
+          title={attachments.length > 0 ? `附件 (${attachments.length})` : "附件"}
           aria-label="附件"
           onClick={() => setTab("attachments")}
         >
-          <Paperclip size={embedded ? 14 : 16} />
+          <Paperclip size={15} />
+          {attachments.length > 0 && (
+            <span className="qj-doc-tab-count">{attachments.length}</span>
+          )}
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === "subpages"}
           className={tab === "subpages" ? "active" : ""}
-          title="子页面"
+          title={subpages.length > 0 ? `子页面 (${subpages.length})` : "子页面"}
           aria-label="子页面"
           onClick={() => setTab("subpages")}
         >
-          <Files size={embedded ? 14 : 16} />
+          <Files size={15} />
+          {subpages.length > 0 && (
+            <span className="qj-doc-tab-count">{subpages.length}</span>
+          )}
         </button>
       </div>
 
@@ -153,7 +246,7 @@ export function DocumentPanel({
         </div>
       )}
 
-      <div className="qj-doc-panel-body">
+      <div className="qj-doc-panel-body" onScroll={clearHoverTip}>
         {tab === "outline" && (
           <>
             {highlightOnly ? (
@@ -196,12 +289,29 @@ export function DocumentPanel({
               </div>
             ) : (
               <div className="qj-doc-list">
+                {!isViewingRoot && rootNoteName && (
+                  <button
+                    type="button"
+                    className="qj-doc-root-anchor"
+                    title={`返回父文档：${rootNoteName}`}
+                    onClick={() => onReturnToRoot?.()}
+                  >
+                    <FileText size={13} />
+                    <span className="qj-outline-title-text">{rootNoteName}</span>
+                    <span className="qj-doc-root-tag">父页</span>
+                  </button>
+                )}
                 {outline.length ? (
                   outline.map((item, idx) => {
                     const total = item.taskTotal || 0;
                     const done = item.taskDone || 0;
                     const pct = total > 0 ? Math.round((done / total) * 100) : 0;
                     const allDone = total > 0 && done >= total;
+                    const isItemActive =
+                      isViewingRoot &&
+                      (activePos === null
+                        ? idx === 0
+                        : activePos === item.pos);
                     return (
                       <button
                         key={`${item.pos}-${idx}`}
@@ -209,17 +319,28 @@ export function DocumentPanel({
                         className={
                           "qj-doc-outline-item " +
                           (total > 0 ? "has-progress " : "") +
-                          ((activePos === null
-                            ? idx === 0
-                            : activePos === item.pos)
-                            ? "active"
-                            : "")
+                          (isItemActive ? "active" : "")
                         }
                         style={{
                           paddingLeft:
-                            14 + (Math.max(1, item.level) - 1) * 12,
+                            10 + (Math.max(1, item.level) - 1) * 10,
                         }}
+                        onMouseEnter={(e) => {
+                          const truncatedQa =
+                            Boolean(item.fullTitle) &&
+                            item.title.endsWith("…");
+                          showHoverTip(
+                            e.currentTarget,
+                            item.fullTitle || item.title,
+                            truncatedQa,
+                          );
+                        }}
+                        onMouseLeave={clearHoverTip}
                         onClick={() => {
+                          if (!isViewingRoot && onReturnToRoot) {
+                            onReturnToRoot(item.fullTitle || item.title);
+                            return;
+                          }
                           setActivePos(item.pos);
                           onJumpToPos(item.pos);
                         }}
@@ -261,21 +382,138 @@ export function DocumentPanel({
                     );
                   })
                 ) : (
-                  <p className="qj-doc-empty">暂无标题</p>
+                  subpages.length === 0 && (
+                    <p className="qj-doc-empty">暂无标题</p>
+                  )
                 )}
                 {subpages.length > 0 && (
                   <div className="qj-doc-subpages-inline">
-                    {subpages.map((sp, idx) => (
-                      <button
-                        key={`${sp.filename}-${idx}`}
-                        type="button"
-                        className="qj-doc-subpage-mini"
-                        onClick={() => onOpenSubpage(sp.filename)}
-                      >
-                        <FileText size={13} />
-                        <span>{sp.title || sp.filename}</span>
-                      </button>
-                    ))}
+                    {subpages.map((sp, idx) => {
+                      const isActiveSp = activeSubpageFilename === sp.filename;
+                      const isExpanded = Boolean(
+                        expandedSubpages[sp.filename] || isActiveSp,
+                      );
+                      const spOutline = subpageOutlines[sp.filename];
+                      return (
+                        <div
+                          key={`${sp.filename}-${idx}`}
+                          className="qj-doc-subpage-group"
+                        >
+                          <div
+                            className={
+                              "qj-doc-subpage-mini-row" +
+                              (isActiveSp ? " active" : "")
+                            }
+                          >
+                            <button
+                              type="button"
+                              className="qj-doc-subpage-chevron"
+                              aria-label={
+                                isExpanded ? "收起子页面目录" : "展开子页面目录"
+                              }
+                              aria-expanded={isExpanded}
+                              onClick={() => toggleSubpageExpand(sp.filename)}
+                            >
+                              {isExpanded ? (
+                                <ChevronDown size={12} />
+                              ) : (
+                                <ChevronRight size={12} />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              className="qj-doc-subpage-mini"
+                              onMouseEnter={(e) =>
+                                showHoverTip(
+                                  e.currentTarget,
+                                  sp.title || sp.filename,
+                                )
+                              }
+                              onMouseLeave={clearHoverTip}
+                              onClick={() => {
+                                setExpandedSubpages((prev) => ({
+                                  ...prev,
+                                  [sp.filename]: true,
+                                }));
+                                onRequestSubpageOutline?.(sp.filename);
+                                onOpenSubpage(sp.filename);
+                              }}
+                            >
+                              <Leaf size={13} />
+                              <span className="qj-outline-title-text">
+                                {sp.title || sp.filename}
+                              </span>
+                            </button>
+                            {onOpenSubpageInRight && (
+                              <button
+                                type="button"
+                                className="qj-doc-subpage-split-btn"
+                                title="在右侧分栏打开"
+                                aria-label={`在右侧分栏打开 ${sp.title || sp.filename}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenSubpageInRight(sp.filename);
+                                }}
+                              >
+                                <Columns2 size={13} />
+                              </button>
+                            )}
+                          </div>
+                          {isExpanded && (
+                            <div className="qj-doc-subpage-children">
+                              {spOutline && spOutline.length > 0 ? (
+                                spOutline.map((child, cIdx) => (
+                                  <button
+                                    key={`${sp.filename}-h-${child.pos}-${cIdx}`}
+                                    type="button"
+                                    className={
+                                      "qj-doc-outline-item qj-doc-subpage-heading" +
+                                      (isActiveSp && activePos === child.pos
+                                        ? " active"
+                                        : "")
+                                    }
+                                    style={{
+                                      paddingLeft:
+                                        12 +
+                                        (Math.max(1, child.level) - 1) * 10,
+                                    }}
+                                    onMouseEnter={(e) => {
+                                      const truncatedQa =
+                                        Boolean(child.fullTitle) &&
+                                        child.title.endsWith("…");
+                                      showHoverTip(
+                                        e.currentTarget,
+                                        child.fullTitle || child.title,
+                                        truncatedQa,
+                                      );
+                                    }}
+                                    onMouseLeave={clearHoverTip}
+                                    onClick={() => {
+                                      if (isActiveSp) {
+                                        setActivePos(child.pos);
+                                        onJumpToPos(child.pos);
+                                      } else {
+                                        onOpenSubpageHeading?.(
+                                          sp.filename,
+                                          child.fullTitle || child.title,
+                                          child.pos,
+                                        );
+                                      }
+                                    }}
+                                  >
+                                    <span className="qj-outline-title-text">
+                                      {child.title}
+                                    </span>
+                                  </button>
+                                ))
+                              ) : (
+                                <p className="qj-doc-subpage-empty">暂无标题</p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -333,15 +571,36 @@ export function DocumentPanel({
           <div className="qj-doc-list">
             {subpages.length ? (
               subpages.map((sp, idx) => (
-                <button
-                  key={`${sp.filename}-${idx}`}
-                  type="button"
-                  className="qj-doc-subpage-item"
-                  onClick={() => onOpenSubpage(sp.filename)}
-                >
-                  <FileText size={15} />
-                  <span>{sp.title || sp.filename}</span>
-                </button>
+                <div key={`${sp.filename}-${idx}`} className="qj-doc-subpage-row">
+                  <button
+                    type="button"
+                    className="qj-doc-subpage-item"
+                    onMouseEnter={(e) =>
+                      showHoverTip(e.currentTarget, sp.title || sp.filename)
+                    }
+                    onMouseLeave={clearHoverTip}
+                    onClick={() => onOpenSubpage(sp.filename)}
+                  >
+                    <Leaf size={15} />
+                    <span className="qj-outline-title-text">
+                      {sp.title || sp.filename}
+                    </span>
+                  </button>
+                  {onOpenSubpageInRight && (
+                    <button
+                      type="button"
+                      className="qj-doc-subpage-split-btn"
+                      title="在右侧分栏打开"
+                      aria-label={`在右侧分栏打开 ${sp.title || sp.filename}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenSubpageInRight(sp.filename);
+                      }}
+                    >
+                      <Columns2 size={13} />
+                    </button>
+                  )}
+                </div>
               ))
             ) : (
               <p className="qj-doc-empty">当前笔记暂无子页面</p>
@@ -375,10 +634,25 @@ export function DocumentPanel({
     </>
   );
 
+  const tooltipNode =
+    hoverTip && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            className="qj-outline-hover-tip"
+            role="tooltip"
+            style={{ top: hoverTip.top, left: hoverTip.left }}
+          >
+            {hoverTip.text}
+          </div>,
+          document.body,
+        )
+      : null;
+
   if (embedded) {
     return (
       <div className="qj-doc-embedded" aria-label="文章目录面板">
         {innerContent}
+        {tooltipNode}
       </div>
     );
   }
@@ -386,6 +660,7 @@ export function DocumentPanel({
   return (
     <aside className="qj-doc-panel" aria-label="文档信息面板">
       {innerContent}
+      {tooltipNode}
     </aside>
   );
 }

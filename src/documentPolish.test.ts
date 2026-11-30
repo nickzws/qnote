@@ -191,6 +191,18 @@ describe("polishDocument", () => {
     expect(result.counts.tableCleanup).toBeGreaterThan(0);
   });
 
+  it("整表全空时保留空表，不生成没有行的非法表格节点", () => {
+    const cell = () => schema.nodes.tableCell.create(null, [p()]);
+    const row = () => schema.nodes.tableRow.create(null, [cell(), cell()]);
+    const table = schema.nodes.table.create(null, [row(), row()]);
+    const result = polishDocument(doc(table), schema, options(["tableCleanup"]));
+    const cleaned = result.doc.child(0);
+    expect(cleaned.type.name).toBe("table");
+    expect(cleaned.childCount).toBeGreaterThan(0);
+    // content: [] 违反 tableRow+，写盘后下次解析会失败
+    expect(() => schema.nodeFromJSON(cleaned.toJSON())).not.toThrow();
+  });
+
   it("标题层级不跳级，只向上修正", () => {
     const heading = (level: number, value: string) =>
       schema.nodes.heading.create({ level }, [text(value)]);

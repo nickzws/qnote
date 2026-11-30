@@ -18,7 +18,7 @@ describe("当前笔记查找", () => {
     ]);
     expect(findTextMatches("abc", "")).toEqual([]);
   });
-  it("跨文字样式查找并在编辑后更新结果，查找不会修改笔记", () => {
+  it("跨文字样式查找并在编辑后更新结果，查找不会修改笔记", async () => {
     const e = new Editor({
       extensions: [StarterKit, DocumentSearch],
       content: {
@@ -46,6 +46,12 @@ describe("当前笔记查找", () => {
     expect(documentSearchKey.getState(e.state)?.active).toBe(1);
     expect(e.getJSON()).toEqual(before);
     e.commands.insertContentAt(1, "轻记");
+    // 输入时只映射已有高亮，不做全文档重扫
+    expect(documentSearchKey.getState(e.state)?.stale).toBe(true);
+    expect(e.getJSON()).not.toEqual(before);
+    // 停止输入后由插件去抖重算，结果随之更新
+    await new Promise((resolve) => setTimeout(resolve, 240));
+    expect(documentSearchKey.getState(e.state)?.stale).toBe(false);
     expect(documentSearchKey.getState(e.state)?.matches).toHaveLength(3);
     e.destroy();
   });

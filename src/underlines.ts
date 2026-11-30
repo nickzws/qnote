@@ -45,7 +45,7 @@ export const UNDERLINE_TIERS: UnderlineTierSpec[] = [
   {
     id: "critical",
     label: "醒目红线",
-    desc: "核心待办 / 必须跟进",
+    desc: "核心任务 / 必须跟进",
     color: "#DC2626",
   },
   {
@@ -274,23 +274,88 @@ export function extractUnderlinesFromDoc(
       return false;
     }
 
-    // 任何能直接含 text 的块容器都扫一遍：
-    // paragraph / codeBlock / callout / blockquote / listItem 里的 paragraph ……
-    // callout / blockquote 内部包着 paragraph → 让后代 paragraph 自己扫。
+    if (node.type.name === "qaBlock") {
+      const qDoc = node.attrs?.questionDoc as
+        | { type?: string; content?: Array<{ content?: Array<{ type?: string; text?: string; marks?: Array<{ type: string; attrs?: Record<string, unknown> }> }> }> }
+        | null
+        | undefined;
+      if (qDoc && qDoc.type === "doc" && Array.isArray(qDoc.content)) {
+        const sec = currentSectionInfo(stack);
+        for (const para of qDoc.content) {
+          if (!Array.isArray(para.content)) continue;
+          let text = "";
+          let color = "";
+          let style: "solid" | "wavy" = "solid";
+          let thickness: "normal" | "bold" = "normal";
+          let gap = "";
+          const flushQRun = () => {
+            if (text.trim()) {
+              pushUnderline(
+                text,
+                { color, style, thickness },
+                pos,
+                sec,
+                "qaQuestion",
+              );
+            }
+            text = "";
+            color = "";
+            style = "solid";
+            thickness = "normal";
+            gap = "";
+          };
+          for (const child of para.content) {
+            if (child.type === "text") {
+              const marks = Array.isArray(child.marks) ? child.marks : [];
+              const ulMark = marks.find((m) => m.type === "underline");
+              if (ulMark) {
+                const c = normalizeColor(ulMark.attrs?.color);
+                const s: "solid" | "wavy" =
+                  ulMark.attrs?.style === "wavy" ? "wavy" : "solid";
+                const t: "normal" | "bold" =
+                  ulMark.attrs?.thickness === "bold" ? "bold" : "normal";
+                if (text && (color !== c || style !== s || thickness !== t)) {
+                  flushQRun();
+                }
+                if (!text) {
+                  color = c;
+                  style = s;
+                  thickness = t;
+                }
+                text += gap + (child.text || "");
+                gap = "";
+              } else if (text && child.text) {
+                if (/^\s+$/.test(child.text)) gap += child.text;
+                else flushQRun();
+              }
+            } else {
+              flushQRun();
+            }
+          }
+          flushQRun();
+        }
+      }
+      return true;
+    }
+
+    // 容器节点只负责继续向下遍历：它们内部的 textblock 会自己调
+    // scanBlockNode。若容器也扫一遍，同一条划线会被统计两次
+    // （列表项、表格单元格、引用块都曾因此重复计数）。
     if (
-      node.isTextblock ||
-      node.type.name === "codeBlock" ||
-      node.type.name === "tableCell" ||
-      node.type.name === "listItem"
+      node.type.name === "blockquote" ||
+      node.type.name === "callout" ||
+      node.type.name === "listItem" ||
+      node.type.name === "tableCell"
     ) {
+      return true;
+    }
+
+    // textblock（paragraph / codeBlock / heading 之外的文本块）扫一次即可，
+    // scanBlockNode 已经递归处理了它的全部后代文本。
+    if (node.isTextblock || node.type.name === "codeBlock") {
       const sec = currentSectionInfo(stack);
       scanBlockNode(node, pos, sec);
-      return node.type.name === "blockquote" ||
-        node.type.name === "callout" ||
-        node.type.name === "listItem" ||
-        node.type.name === "tableCell"
-        ? true
-        : false;
+      return false;
     }
 
     // 其他 block 节点（如 bulletList / orderedList / table / callout 本身）

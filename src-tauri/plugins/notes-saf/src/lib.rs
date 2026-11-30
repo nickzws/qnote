@@ -77,6 +77,84 @@ async fn create_directory<R: Runtime>(
         .run_mobile_plugin("createDirectory", json!({"root":root,"folder":folder,"name":name}))
         .map_err(|e| e.to_string())
 }
+#[tauri::command]
+async fn delete_note<R: Runtime>(
+    app: AppHandle<R>,
+    root: String,
+    path: String,
+) -> Result<Value, String> {
+    app.state::<Saf<R>>()
+        .0
+        .run_mobile_plugin("deleteNote", json!({"root":root,"path":path}))
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn notify_sync<R: Runtime>(
+    app: AppHandle<R>,
+    title: String,
+    body: String,
+    ongoing: Option<bool>,
+    progress: Option<i32>,
+    max: Option<i32>,
+) -> Result<Value, String> {
+    app.state::<Saf<R>>()
+        .0
+        .run_mobile_plugin(
+            "notifySync",
+            json!({
+                "title": title,
+                "body": body,
+                "ongoing": ongoing.unwrap_or(false),
+                "progress": progress.unwrap_or(0),
+                "max": max.unwrap_or(0),
+            }),
+        )
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn pick_and_import_image<R: Runtime>(
+    app: AppHandle<R>,
+    root: String,
+    path: String,
+) -> Result<Value, String> {
+    app.state::<Saf<R>>()
+        .0
+        .run_mobile_plugin("pickAndImportImage", json!({"root": root, "path": path}))
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn list_assets<R: Runtime>(app: AppHandle<R>, root: String) -> Result<Value, String> {
+    app.state::<Saf<R>>()
+        .0
+        .run_mobile_plugin("listAssets", json!({"root": root}))
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn read_asset_b64<R: Runtime>(
+    app: AppHandle<R>,
+    root: String,
+    path: String,
+) -> Result<Value, String> {
+    app.state::<Saf<R>>()
+        .0
+        .run_mobile_plugin("readAssetB64", json!({"root": root, "path": path}))
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn write_asset_b64<R: Runtime>(
+    app: AppHandle<R>,
+    root: String,
+    path: String,
+    data: String,
+) -> Result<Value, String> {
+    app.state::<Saf<R>>()
+        .0
+        .run_mobile_plugin(
+            "writeAssetB64",
+            json!({"root": root, "path": path, "data": data}),
+        )
+        .map_err(|e| e.to_string())
+}
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("notes-saf")
         .invoke_handler(tauri::generate_handler![
@@ -86,7 +164,13 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             read_note,
             read_asset,
             write_note,
-            create_directory
+            create_directory,
+            delete_note,
+            notify_sync,
+            pick_and_import_image,
+            list_assets,
+            read_asset_b64,
+            write_asset_b64
         ])
         .setup(|app: &AppHandle<R>, api: PluginApi<R, ()>| {
             let handle = api.register_android_plugin("app.qingji.notessaf", "NotesSafPlugin")?;

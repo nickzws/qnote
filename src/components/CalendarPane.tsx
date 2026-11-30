@@ -1,28 +1,57 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import {
+  ArrowRight,
+  CalendarDays,
   CalendarPlus,
-  CheckSquare,
+  Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  Clock,
   FileText,
-  Flame,
+  MapPin,
+  Pencil,
+  Plus,
   Sparkles,
-  X,
+  Sun,
 } from "lucide-react";
+import { SwipeDeleteRow } from "../android/SwipeDeleteRow";
 import {
+  deleteRemoteEvent,
+  eventDateKey,
+  eventDateSpan,
+  eventOverlapsRange,
+  expandEventDateKeys,
+  formatEventTime,
+  formatShortSpanLabel,
+  getEventColor,
+  loadCachedRemoteEvents,
+  loadCalDavConfig,
+  pullRemoteEvents,
+  saveCachedRemoteEvents,
+  type RemoteEvent,
+} from "../sync";
+import {
+  ScheduleDialog,
+  type ScheduleDialogResult,
+} from "./ScheduleDialog";
+import {
+  DAILY_NOTES_FOLDER,
   extractDailyNoteDateKey,
-  extractMonthlyDiaryMonthKey,
-  extractMonthlyDiarySectionTasks,
+  extractDailyNotePreview,
   extractNoteTasks,
   formatDailyNoteTarget,
-  parseMonthlyDiarySections,
+  invalidateTaskIndex,
+  mapWithLimit,
+  toggleTaskInContent,
+  type DailyNotePreviewLine,
+  type DailyReportBlock,
   type LibraryTaskItem,
 } from "../libraryViews";
 import {
-  buildYearHeatmapMonths,
-  collectVisibleCalendarDates,
   computeHeatmapLevel,
-  formatHeatmapTooltip,
   parseDateKey,
   type CalendarDayActivity,
 } from "../calendarHeatmap";
@@ -31,10 +60,16 @@ import {
   stripInlineSuijiTags,
   type SuijiDayGroup,
 } from "../suiji";
-import { listNotes, readNote } from "../storage";
+import {
+  advanceOrCompleteReviewItem,
+  getDueReviewItemsForDate,
+  loadReviewSchedule,
+  type ReviewScheduleItem,
+} from "../reviewSchedule";
+import { listNotes, readNote, writeAndroidNote } from "../storage";
+import { isTaskLibraryNote } from "../taskDates";
 import type { Note } from "../types";
 import { SidebarExpandButton } from "./SidebarExpandButton";
-import { toggleZoomOnDoubleClick } from "../windowZoom";
 
 const WEEKDAY_NAMES = [
   "星期日",
@@ -46,37 +81,101 @@ const WEEKDAY_NAMES = [
   "星期六",
 ];
 
-const MINI_WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
-
-function toDateKey(year: number, month: number, day: number): string {
-  return `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+function localEventsStorageKey(root: string): string {
+  return `qingji.calendar-local-events.v1:${root || "default"}`;
 }
 
-type CalendarDayNote = {
-  note: Note;
-  heading?: string;
-};
+function loadLocalEvents(root: string): RemoteEvent[] {
+  try {
+    const raw = localStorage.getItem(localEventsStorageKey(root));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as RemoteEvent[]) : [];
+  } catch {
+    return [];
+  }
+}
 
-type CalendarTaskItem = LibraryTaskItem & {
-  heading?: string;
-};
+function saveLocalEvents(root: string, events: RemoteEvent[]): void {
+  try {
+    localStorage.setItem(localEventsStorageKey(root), JSON.stringify(events));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
-function getSuijiPreviewSnippet(group: SuijiDayGroup): string {
-  const first = group.entries[0];
-  if (!first) return "";
-  for (const line of first.content.split(/\r?\n/)) {
-    const trimmed = line.trim();
+function suijiReportLine(content: string): string {
+  for (const raw of content.split(/\r?\n/)) {
+    const trimmed = raw.trim();
     if (!trimmed) continue;
     if (/^(?:#[^\s#]+(?:\s+|$))+$/.test(trimmed)) continue;
     const clean = stripInlineSuijiTags(
-      trimmed
-        .replace(/^[-*+]\s+\[[ xX]\]\s+/, "")
-        .replace(/^>\s*/, ""),
+      trimmed.replace(/^[-*+]\s+\[[ xX]\]\s+/, "").replace(/^>\s*/, ""),
     );
-    if (clean) return clean.length > 72 ? `${clean.slice(0, 72)}…` : clean;
+    if (clean) return clean.length > 80 ? `${clean.slice(0, 80)}…` : clean;
   }
   return "";
 }
+
+function relativeDayLabel(dateKey: string, todayKey: string): string {
+  if (dateKey === todayKey) return "今天 · Daily Hub";
+  const target = parseDateKey(dateKey);
+  const today = parseDateKey(todayKey);
+  const diffDays = Math.round(
+    (target.getTime() - today.getTime()) / (24 * 60 * 60 * 1000),
+  );
+  if (diffDays === -1) return "昨天 · Daily Hub";
+  if (diffDays === 1) return "明天 · Daily Hub";
+  if (diffDays < 0) return `${Math.abs(diffDays)} 天前 · Daily Hub`;
+  return `${diffDays} 天后 · Daily Hub`;
+}
+
+function formatFullChineseDate(dateKey: string): string {
+  const dt = parseDateKey(dateKey);
+  return `${dt.getFullYear()}年${dt.getMonth() + 1}月${dt.getDate()}日 ${WEEKDAY_NAMES[dt.getDay()]}`;
+}
+
+function shiftDateKey(dateKey: string, deltaDays: number): string {
+  const dt = parseDateKey(dateKey);
+  dt.setDate(dt.getDate() + deltaDays);
+  return formatDailyNoteTarget(dt).dateKey;
+}
+
+function taskSourceLabel(task: LibraryTaskItem, dailyDateKey: string | null): string {
+  if (dailyDateKey) return `${dailyDateKey}`;
+  if (isTaskLibraryNote(task.note)) {
+    return task.note.name === "Inbox" || task.note.name === "收件箱"
+      ? "收件箱"
+      : task.note.name;
+  }
+  return task.note.name;
+}
+
+function monthRangeKeys(dateKey: string): { startKey: string; endKey: string } {
+  const dt = parseDateKey(dateKey);
+  const y = dt.getFullYear();
+  const m = dt.getMonth();
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+  const lastDay = new Date(y, m + 1, 0).getDate();
+  return {
+    startKey: `${y}-${pad2(m + 1)}-01`,
+    endKey: `${y}-${pad2(m + 1)}-${pad2(lastDay)}`,
+  };
+}
+
+type ScheduleRange = "day" | "3d" | "7d" | "month";
+
+const SCHEDULE_RANGE_OPTIONS: { id: ScheduleRange; label: string }[] = [
+  { id: "day", label: "当天" },
+  { id: "3d", label: "近3天" },
+  { id: "7d", label: "近7天" },
+  { id: "month", label: "本月" },
+];
+
+type DailyNoteEntry = {
+  note: Note;
+  preview: DailyNotePreviewLine[];
+};
 
 export function CalendarPane({
   root,
@@ -87,7 +186,11 @@ export function CalendarPane({
   onOpenSuijiDate,
   onOpenOrCreateDaily,
   onQuickCreateTask,
+  onGenerateDailyReport,
+  onOpenOrCreateMeetingNote,
+  eventNoteMap = {},
   onActivityChange,
+  onEventsChange,
   onActiveDateChange,
   externalJump,
 }: {
@@ -99,507 +202,500 @@ export function CalendarPane({
   onOpenSuijiDate?: (dateKey: string) => void;
   onOpenOrCreateDaily: (date: Date, existing?: Note) => Promise<void>;
   onQuickCreateTask?: (dateKey: string) => void | Promise<void>;
-  /** 把按天的活动统计上报给左侧时间轴 */
+  onGenerateDailyReport?: (
+    dateKey: string,
+    blocks: DailyReportBlock[],
+  ) => void | Promise<void>;
+  onOpenOrCreateMeetingNote?: (
+    event: RemoteEvent,
+    dateKey: string,
+  ) => void | Promise<void>;
+  eventNoteMap?: Record<string, string>;
   onActivityChange?: (days: CalendarDayActivity[]) => void;
-  /** 上报当前滚动到的日期，用于时间轴高亮 */
+  onEventsChange?: (events: RemoteEvent[]) => void;
   onActiveDateChange?: (dateKey: string | null) => void;
-  /** 时间轴点击后触发的定位请求 */
   externalJump?: { dateKey: string; seq: number } | null;
 }) {
-  const today = useMemo(() => new Date(), []);
-  const todayKey = useMemo(() => formatDailyNoteTarget(today).dateKey, [today]);
-  const [heatmapYear, setHeatmapYear] = useState(() => today.getFullYear());
-  const [showNotes, setShowNotes] = useState(true);
-  const [showSuiji, setShowSuiji] = useState(true);
-  const [showTasks, setShowTasks] = useState(true);
-  const [heatmapOpen, setHeatmapOpen] = useState(false);
-
-  const [dailyMap, setDailyMap] = useState<Record<string, CalendarDayNote[]>>(
-    {},
+  const todayKey = useMemo(() => formatDailyNoteTarget(new Date()).dateKey, []);
+  const [selectedDate, setSelectedDate] = useState(todayKey);
+  const [loading, setLoading] = useState(true);
+  const [allNotes, setAllNotes] = useState<Note[]>([]);
+  const [dailyNotesByDate, setDailyNotesByDate] = useState<
+    Map<string, DailyNoteEntry>
+  >(() => new Map());
+  const [tasksByDate, setTasksByDate] = useState<
+    Map<string, LibraryTaskItem[]>
+  >(() => new Map());
+  const [suijiByDate, setSuijiByDate] = useState<Map<string, SuijiDayGroup>>(
+    () => new Map(),
   );
-  const [dailyTasks, setDailyTasks] = useState<
-    Record<string, CalendarTaskItem[]>
-  >({});
-  const [suijiMap, setSuijiMap] = useState<Record<string, SuijiDayGroup>>({});
-
-  const [highlightedDate, setHighlightedDate] = useState<string | null>(null);
-  const [backfillOpen, setBackfillOpen] = useState(false);
-  const [backfillDate, setBackfillDate] = useState(todayKey);
-  const [backfillMonth, setBackfillMonth] = useState(() => {
-    const d = parseDateKey(todayKey);
-    return { year: d.getFullYear(), month: d.getMonth() };
-  });
-  const [mobileMonth, setMobileMonth] = useState(() => ({
-    year: today.getFullYear(),
-    month: today.getMonth() + 1,
-  }));
-  const [mobileSelectedKey, setMobileSelectedKey] = useState(todayKey);
-  const [opening, setOpening] = useState(false);
-  const [error, setError] = useState("");
-
-  const streamRef = useRef<HTMLDivElement>(null);
-  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
-    undefined,
+  const [remoteEvents, setRemoteEvents] = useState<RemoteEvent[]>(() =>
+    loadCachedRemoteEvents(),
   );
-  // 程序化跳转期间暂停滚动联动，避免时间轴高亮在平滑滚动中来回跳
-  const spySuppressRef = useRef(0);
-  // 主动点选日期后锁定滚动联动，直到用户自己滚动为止
-  const spyLockedRef = useRef(false);
-  // 联动最近上报的日期，避免主动点选后被去重逻辑挡住
-  const spyCurrentRef = useRef<string | null>(null);
-
-  // Load notes, tasks, and Suiji daily records
+  const [localEvents, setLocalEvents] = useState<RemoteEvent[]>(() =>
+    loadLocalEvents(root),
+  );
+  const [reviewItems, setReviewItems] = useState<ReviewScheduleItem[]>(() =>
+    loadReviewSchedule(root),
+  );
   useEffect(() => {
-    let active = true;
+    setReviewItems(loadReviewSchedule(root));
+    const onChange = () => setReviewItems(loadReviewSchedule(root));
+    window.addEventListener("qingji:review-schedule-change", onChange);
+    return () =>
+      window.removeEventListener("qingji:review-schedule-change", onChange);
+  }, [root]);
+  const dayReviewItems = useMemo(
+    () => getDueReviewItemsForDate(reviewItems, selectedDate, todayKey),
+    [reviewItems, selectedDate, todayKey],
+  );
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [editingEvent, setEditingEvent] = useState<RemoteEvent | null>(null);
+  const [scheduleRange, setScheduleRange] = useState<ScheduleRange>("day");
+  const [scheduleError, setScheduleError] = useState("");
+  const [togglingTaskId, setTogglingTaskId] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [mobileCalCollapsed, setMobileCalCollapsed] = useState(false);
+  const mobileCalTouchRef = useRef<{ y: number; x: number } | null>(null);
+  const [mobileMonth, setMobileMonth] = useState<{ year: number; month: number }>(
+    () => {
+      const d = parseDateKey(todayKey);
+      return { year: d.getFullYear(), month: d.getMonth() };
+    },
+  );
 
-    // 1. Load Suiji daily records (works in both Tauri and web preview)
-    void loadAllSuijiDays(android, root)
-      .then((groups) => {
-        if (!active) return;
-        const sMap: Record<string, SuijiDayGroup> = {};
-        for (const g of groups) {
-          if (g.entries.length > 0) {
-            sMap[g.date] = g;
-          }
-        }
-        setSuijiMap(sMap);
-      })
-      .catch(() => {});
-
-    // 2. Load daily notes & tasks from library (if root is selected)
-    if (!root) {
-      setDailyMap({});
-      setDailyTasks({});
-      return () => {
-        active = false;
+  // 收起月历时展示当前选中日期所在的「单周条」（周一至周日）
+  const mobileWeekCells = useMemo(() => {
+    const selected = parseDateKey(selectedDate);
+    const offsetFromMon = (selected.getDay() + 6) % 7;
+    const monday = new Date(selected);
+    monday.setDate(selected.getDate() - offsetFromMon);
+    const pad2 = (n: number) => String(n).padStart(2, "0");
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(monday);
+      d.setDate(monday.getDate() + i);
+      return {
+        day: d.getDate(),
+        dateKey: `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`,
       };
+    });
+  }, [selectedDate]);
+
+  // 选中日期跨月时同步移动端月历视图
+  useEffect(() => {
+    const d = parseDateKey(selectedDate);
+    setMobileMonth((prev) =>
+      prev.year === d.getFullYear() && prev.month === d.getMonth()
+        ? prev
+        : { year: d.getFullYear(), month: d.getMonth() },
+    );
+  }, [selectedDate]);
+
+  const activeDateSet = useMemo(() => {
+    const keys = new Set<string>();
+    dailyNotesByDate.forEach((_, k) => keys.add(k));
+    tasksByDate.forEach((_, k) => keys.add(k));
+    suijiByDate.forEach((_, k) => keys.add(k));
+    remoteEvents.forEach((ev) => {
+      expandEventDateKeys(ev).forEach((k) => keys.add(k));
+    });
+    localEvents.forEach((ev) => {
+      expandEventDateKeys(ev).forEach((k) => keys.add(k));
+    });
+    return keys;
+  }, [dailyNotesByDate, tasksByDate, suijiByDate, remoteEvents, localEvents]);
+
+  const mobileCalendarCells = useMemo(() => {
+    const { year, month } = mobileMonth;
+    const firstDay = new Date(year, month, 1);
+    // 周一为第一列（0 = 周一, 6 = 周日）
+    const startOffset = (firstDay.getDay() + 6) % 7;
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const cells: (null | { day: number; dateKey: string })[] = [];
+    for (let i = 0; i < startOffset; i++) cells.push(null);
+    const pad2 = (n: number) => String(n).padStart(2, "0");
+    for (let d = 1; d <= daysInMonth; d++) {
+      cells.push({
+        day: d,
+        dateKey: `${year}-${pad2(month + 1)}-${pad2(d)}`,
+      });
     }
+    return cells;
+  }, [mobileMonth]);
 
-    void listNotes(android, root)
-      .then(async (notes) => {
-        if (!active) return;
-        const map: Record<string, CalendarDayNote[]> = {};
-        const legacyDailyNotes: { key: string; note: Note }[] = [];
-        const monthlyNotes: Note[] = [];
-        for (const n of notes) {
-          // Exclude Suiji files from plain daily notes (they are shown with Suiji logo)
-          if (n.folder === "随记" || n.folder.startsWith("随记/")) continue;
+  const shiftMobileMonth = (delta: number) => {
+    setMobileMonth((prev) => {
+      const next = new Date(prev.year, prev.month + delta, 1);
+      return { year: next.getFullYear(), month: next.getMonth() };
+    });
+  };
 
-          // Per-day Diary notes keep their explicit YYYY-MM-DD filename date
-          const dailyKey = extractDailyNoteDateKey(n);
-          if (dailyKey) {
-            legacyDailyNotes.push({ key: dailyKey, note: n });
-            continue;
-          }
+  // Sync external date selection from left sidebar mini-calendar
+  useEffect(() => {
+    if (!externalJump?.dateKey) return;
+    setSelectedDate(externalJump.dateKey);
+  }, [externalJump?.dateKey, externalJump?.seq]);
 
-          // Monthly Diary files are split into one virtual entry per day heading
-          if (extractMonthlyDiaryMonthKey(n)) {
-            monthlyNotes.push(n);
-            continue;
-          }
+  // Notify left sidebar whenever selectedDate changes
+  useEffect(() => {
+    onActiveDateChange?.(selectedDate);
+  }, [selectedDate, onActiveDateChange]);
 
-          // Otherwise group normal notes by their file modified date
-          const modifiedKey =
-            typeof n.modifiedMs === "number" && n.modifiedMs > 0
-              ? formatDailyNoteTarget(new Date(n.modifiedMs)).dateKey
-              : null;
-          if (modifiedKey) {
-            if (!map[modifiedKey]) map[modifiedKey] = [];
-            map[modifiedKey].push({ note: n });
-          }
+  // Reload local events when library root changes
+  useEffect(() => {
+    setLocalEvents(loadLocalEvents(root));
+  }, [root]);
+
+  // Load notes, daily note previews, tasks, and Suiji entries
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    void (async () => {
+      try {
+        const [notes, suijiGroups] = await Promise.all([
+          listNotes(android, root).catch(() => [] as Note[]),
+          loadAllSuijiDays(android, root).catch(() => [] as SuijiDayGroup[]),
+        ]);
+        if (cancelled) return;
+        setAllNotes(notes);
+
+        const suijiMap = new Map<string, SuijiDayGroup>();
+        for (const group of suijiGroups) {
+          if (group.entries.length > 0) suijiMap.set(group.date, group);
         }
+        setSuijiByDate(suijiMap);
 
-        const taskMap: Record<string, CalendarTaskItem[]> = {};
+        const dailyMap = new Map<string, DailyNoteEntry>();
+        const taskMap = new Map<string, LibraryTaskItem[]>();
+        const addTask = (dateKey: string, task: LibraryTaskItem) => {
+          const list = taskMap.get(dateKey) || [];
+          list.push(task);
+          taskMap.set(dateKey, list);
+        };
 
-        // 2a. Expand monthly Diary files into per-day sections
-        await Promise.all(
-          monthlyNotes.map(async (monthly) => {
-            try {
-              const d = await readNote(android, root, monthly.path);
-              const sections = parseMonthlyDiarySections(d.content);
-              for (const section of sections) {
-                if (!map[section.dateKey]) map[section.dateKey] = [];
-                map[section.dateKey].push({
-                  note: {
-                    path: monthly.path,
-                    name: section.dateKey,
-                    folder: monthly.folder,
-                    format: "md",
-                  },
-                  heading: section.dateKey,
+        await mapWithLimit(notes, 6, async (note) => {
+          const dailyKey = extractDailyNoteDateKey(note);
+          try {
+            const data = await readNote(android, root, note.path);
+            if (cancelled) return;
+            if (dailyKey) {
+              // Prefer 每日笔记/ over legacy folders if duplicates exist
+              const existing = dailyMap.get(dailyKey);
+              if (
+                !existing ||
+                note.folder === DAILY_NOTES_FOLDER
+              ) {
+                dailyMap.set(dailyKey, {
+                  note,
+                  preview: extractDailyNotePreview(data.content, note.format, 6),
                 });
               }
-
-              const sectionTasks = extractMonthlyDiarySectionTasks(
-                monthly,
-                d.content,
-              );
-              for (const [dateKey, items] of Object.entries(sectionTasks)) {
-                const virtualNote: Note = {
-                  path: monthly.path,
-                  name: dateKey,
-                  folder: monthly.folder,
-                  format: "md",
-                };
-                taskMap[dateKey] = [
-                  ...(taskMap[dateKey] || []),
-                  ...items.map((item) => ({
-                    ...item,
-                    note: virtualNote,
-                    heading: dateKey,
-                  })),
-                ];
-              }
-            } catch {
-              /* ignore */
             }
-          }),
-        );
-
-        // 2b. Legacy per-day Diary notes yield to the monthly section for the
-        // same date, so a day never shows two identical diary cards.
-        // Only Diary notes contribute tasks here: tasks written inside normal
-        // note files belong to the 任务 page and are intentionally excluded.
-        for (const legacy of legacyDailyNotes) {
-          const hasMonthlySection = (map[legacy.key] || []).some(
-            (entry) => entry.heading,
-          );
-          if (hasMonthlySection) continue;
-          if (!map[legacy.key]) map[legacy.key] = [];
-          map[legacy.key].push({ note: legacy.note });
-          try {
-            const d = await readNote(android, root, legacy.note.path);
-            const items = extractNoteTasks(legacy.note, d.content);
-            if (items.length > 0) {
-              taskMap[legacy.key] = [...(taskMap[legacy.key] || []), ...items];
+            const tasks = extractNoteTasks(note, data.content);
+            for (const task of tasks) {
+              const dueDay = task.dueDate?.slice(0, 10);
+              const startDay = task.startDate?.slice(0, 10);
+              if (dueDay) {
+                addTask(dueDay, task);
+              } else if (startDay) {
+                addTask(startDay, task);
+              } else if (dailyKey) {
+                addTask(dailyKey, { ...task, source: "diary", dateKey: dailyKey });
+              }
             }
           } catch {
-            /* ignore */
+            // Skip unreadable notes
           }
-        }
+        });
 
-        if (active) {
-          setDailyMap(map);
-          setDailyTasks(taskMap);
-        }
-      })
-      .catch(() => {});
-
+        if (cancelled) return;
+        setDailyNotesByDate(dailyMap);
+        setTasksByDate(taskMap);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
     return () => {
-      active = false;
+      cancelled = true;
     };
-  }, [root, android]);
+  }, [root, android, reloadTick]);
+
+  // Pull CalDAV remote events if configured
+  useEffect(() => {
+    const cfg = loadCalDavConfig();
+    if (!cfg || !cfg.enabled) return;
+    let cancelled = false;
+    void pullRemoteEvents(cfg)
+      .then((list) => {
+        if (!cancelled) setRemoteEvents(list);
+      })
+      .catch(() => {
+        // Keep cached remote events
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [root]);
+
+  const allEvents = useMemo(() => {
+    const byUid = new Map<string, RemoteEvent>();
+    for (const ev of remoteEvents) byUid.set(ev.uid, ev);
+    for (const ev of localEvents) byUid.set(ev.uid, ev);
+    return Array.from(byUid.values()).sort((a, b) =>
+      (a.start || "").localeCompare(b.start || ""),
+    );
+  }, [remoteEvents, localEvents]);
 
   useEffect(() => {
-    return () => {
-      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
-    };
-  }, []);
+    onEventsChange?.(allEvents);
+  }, [allEvents, onEventsChange]);
 
-  // Build activity map across all dates (for heatmap & active-day filtering)
-  const activityMap = useMemo(() => {
-    const allKeys = new Set<string>([
-      ...Object.keys(dailyMap),
-      ...Object.keys(dailyTasks),
-      ...Object.keys(suijiMap),
-    ]);
-    const map: Record<string, CalendarDayActivity> = {};
-    for (const dateKey of allKeys) {
-      const noteCount = (dailyMap[dateKey] || []).length;
-      const suijiCount = suijiMap[dateKey]?.entries.length || 0;
-      const taskCount = (dailyTasks[dateKey] || []).length;
-      const totalCount = noteCount + suijiCount + taskCount;
-      if (totalCount > 0) {
-        map[dateKey] = {
-          dateKey,
-          noteCount,
-          suijiCount,
-          taskCount,
-          totalCount,
-          level: computeHeatmapLevel(totalCount),
-        };
-      }
-    }
-    return map;
-  }, [dailyMap, dailyTasks, suijiMap]);
-
-  // 上报给左侧时间轴：按天倒序，并保证「今天」始终有一个锚点
+  // Report per-day activity statistics to left sidebar mini-calendar & year heatmap
   useEffect(() => {
     if (!onActivityChange) return;
-    const list = Object.values(activityMap).sort((a, b) =>
-      b.dateKey.localeCompare(a.dateKey),
-    );
-    if (!list.some((day) => day.dateKey === todayKey)) {
-      list.unshift({
-        dateKey: todayKey,
-        noteCount: 0,
-        suijiCount: 0,
-        taskCount: 0,
-        totalCount: 0,
-        level: 0,
-      });
-    }
-    onActivityChange(list);
-  }, [activityMap, todayKey, onActivityChange]);
+    const keys = new Set<string>();
+    dailyNotesByDate.forEach((_, k) => keys.add(k));
+    tasksByDate.forEach((_, k) => keys.add(k));
+    suijiByDate.forEach((_, k) => keys.add(k));
+    const scheduleCountByDate = new Map<string, number>();
+    allEvents.forEach((ev) => {
+      for (const k of expandEventDateKeys(ev)) {
+        keys.add(k);
+        scheduleCountByDate.set(k, (scheduleCountByDate.get(k) || 0) + 1);
+      }
+    });
 
-  // Visible dates in the main stream: ONLY days with matching content + Today
-  const visibleDateKeys = useMemo(() => {
-    const activeKeys: string[] = [];
-    for (const [dateKey, act] of Object.entries(activityMap)) {
-      const hasVisible =
-        (showNotes && act.noteCount > 0) ||
-        (showSuiji && act.suijiCount > 0) ||
-        (showTasks && act.taskCount > 0);
-      if (hasVisible) activeKeys.push(dateKey);
-    }
-    return collectVisibleCalendarDates(activeKeys, todayKey);
-  }, [activityMap, showNotes, showSuiji, showTasks, todayKey]);
-
-  // 滚动联动：把视口中线附近的日期回传给左侧时间轴
-  useEffect(() => {
-    const container = streamRef.current;
-    if (!container || !onActiveDateChange) return;
-    const rows = Array.from(
-      container.querySelectorAll<HTMLElement>("[data-cal-date]"),
-    );
-    if (rows.length === 0) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (spyLockedRef.current || Date.now() < spySuppressRef.current) return;
-        const hit = entries.find((entry) => entry.isIntersecting);
-        if (!hit) return;
-        const key = (hit.target as HTMLElement).dataset.calDate || null;
-        if (key && key !== spyCurrentRef.current) {
-          spyCurrentRef.current = key;
-          onActiveDateChange(key);
-        }
-      },
-      { root: container, rootMargin: "-45% 0px -45% 0px", threshold: 0 },
-    );
-    rows.forEach((row) => observer.observe(row));
-    return () => observer.disconnect();
-  }, [visibleDateKeys, onActiveDateChange]);
-
-  // 用户主动滚动/按键后恢复滚动联动
-  useEffect(() => {
-    const container = streamRef.current;
-    if (!container) return;
-    const release = () => {
-      spyLockedRef.current = false;
-    };
-    container.addEventListener("wheel", release, { passive: true });
-    container.addEventListener("touchstart", release, { passive: true });
-    window.addEventListener("keydown", release);
-    return () => {
-      container.removeEventListener("wheel", release);
-      container.removeEventListener("touchstart", release);
-      window.removeEventListener("keydown", release);
-    };
-  }, []);
-
-  // Group visible dates by YYYY-MM month header for clean visual rhythm
-  const monthSections = useMemo(() => {
-    const groups: {
-      monthKey: string;
-      label: string;
-      dates: { date: Date; dateKey: string; isToday: boolean }[];
-    }[] = [];
-    let currentKey = "";
-    for (const dateKey of visibleDateKeys) {
-      const date = parseDateKey(dateKey);
-      const monthKey = dateKey.slice(0, 7);
-      if (monthKey !== currentKey) {
-        currentKey = monthKey;
-        groups.push({
-          monthKey,
-          label: `${date.getFullYear()} 年 ${date.getMonth() + 1} 月`,
-          dates: [],
+    const days: CalendarDayActivity[] = [];
+    for (const dateKey of keys) {
+      const noteCount = dailyNotesByDate.has(dateKey) ? 1 : 0;
+      const taskCount = tasksByDate.get(dateKey)?.length ?? 0;
+      const suijiCount = suijiByDate.get(dateKey)?.entries.length ?? 0;
+      const scheduleCount = scheduleCountByDate.get(dateKey) ?? 0;
+      const totalCount = noteCount + taskCount + suijiCount + scheduleCount;
+      if (totalCount > 0) {
+        days.push({
+          dateKey,
+          noteCount,
+          taskCount,
+          suijiCount,
+          scheduleCount,
+          totalCount,
+          level: computeHeatmapLevel(totalCount),
         });
       }
-      groups[groups.length - 1].dates.push({
-        date,
-        dateKey,
-        isToday: dateKey === todayKey,
-      });
     }
-    return groups;
-  }, [visibleDateKeys, todayKey]);
+    onActivityChange(days);
+  }, [dailyNotesByDate, tasksByDate, suijiByDate, allEvents, onActivityChange]);
 
-  // Build 12 monthly heatmap blocks only when heatmap is opened
-  const yearHeatmapMonths = useMemo(
-    () => (heatmapOpen ? buildYearHeatmapMonths(heatmapYear, activityMap) : []),
-    [heatmapOpen, heatmapYear, activityMap],
+  const scheduleWindow = useMemo(() => {
+    if (scheduleRange === "day") {
+      return { startKey: selectedDate, endKey: selectedDate };
+    }
+    if (scheduleRange === "3d") {
+      return { startKey: selectedDate, endKey: shiftDateKey(selectedDate, 2) };
+    }
+    if (scheduleRange === "7d") {
+      return { startKey: selectedDate, endKey: shiftDateKey(selectedDate, 6) };
+    }
+    return monthRangeKeys(selectedDate);
+  }, [scheduleRange, selectedDate]);
+
+  const visibleEvents = useMemo(
+    () =>
+      allEvents.filter((ev) =>
+        eventOverlapsRange(ev, scheduleWindow.startKey, scheduleWindow.endKey),
+      ),
+    [allEvents, scheduleWindow],
   );
 
-  const yearStats = useMemo(() => {
-    let activeDays = 0;
-    let totalItems = 0;
-    const prefix = `${heatmapYear}-`;
-    for (const [k, act] of Object.entries(activityMap)) {
-      if (k.startsWith(prefix)) {
-        activeDays += 1;
-        totalItems += act.totalCount;
-      }
+  const dayTasks = useMemo(
+    () => tasksByDate.get(selectedDate) || [],
+    [tasksByDate, selectedDate],
+  );
+
+  const dayDailyNote = dailyNotesByDate.get(selectedDate);
+  const daySuiji = suijiByDate.get(selectedDate);
+
+  const handleDeleteEvent = (uid: string) => {
+    const target = allEvents.find((ev) => ev.uid === uid);
+    const nextLocal = localEvents.filter((ev) => ev.uid !== uid);
+    setLocalEvents(nextLocal);
+    saveLocalEvents(root, nextLocal);
+    const nextRemote = remoteEvents.filter((ev) => ev.uid !== uid);
+    if (nextRemote.length !== remoteEvents.length) {
+      setRemoteEvents(nextRemote);
+      saveCachedRemoteEvents(nextRemote);
     }
-    return { activeDays, totalItems };
-  }, [heatmapYear, activityMap]);
-
-  // 主动选中某天：同步左侧时间轴高亮，并让滚动联动让路
-  const activateDate = (dateKey: string, scroll: boolean) => {
-    const act = activityMap[dateKey];
-    // 「今天」即使没有记录也保留一个锚点，方便从时间轴定位
-    if (!act || act.totalCount <= 0) {
-      if (dateKey !== todayKey) return;
+    const cfg = loadCalDavConfig();
+    if (cfg.enabled && cfg.serverUrl && target?.href) {
+      void deleteRemoteEvent(cfg, target.href).catch(() => {});
     }
-
-    // Ensure the clicked date's category isn't hidden by active filters
-    if (act) {
-      if (act.noteCount > 0 && !showNotes) setShowNotes(true);
-      if (act.suijiCount > 0 && !showSuiji) setShowSuiji(true);
-      if (act.taskCount > 0 && !showTasks) setShowTasks(true);
-    }
-
-    if (window.innerWidth <= 960) setHeatmapOpen(false);
-    spySuppressRef.current = Date.now() + 900;
-    spyLockedRef.current = true;
-    spyCurrentRef.current = dateKey;
-    onActiveDateChange?.(dateKey);
-    setHighlightedDate(dateKey);
-    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
-    highlightTimerRef.current = setTimeout(() => {
-      setHighlightedDate(null);
-    }, 2200);
-
-    if (!scroll) return;
-    requestAnimationFrame(() => {
-      const el = streamRef.current?.querySelector(
-        `[data-cal-date="${CSS.escape(dateKey)}"]`,
-      );
-      if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
-      } else if (window.innerWidth <= 960) {
-        setMobileSelectedKey(dateKey);
-      }
-    });
   };
 
-  const jumpToDate = (dateKey: string) => activateDate(dateKey, true);
+  const handleScheduleResult = (result: ScheduleDialogResult) => {
+    setScheduleOpen(false);
+    setEditingEvent(null);
+    setScheduleError(result.error || "");
 
-  const jumpRef = useRef(jumpToDate);
-  jumpRef.current = jumpToDate;
+    if (result.action === "cancel" || !result.event) return;
+    const ev = result.event;
+
+    if (result.action === "deleted") {
+      const nextLocal = localEvents.filter((item) => item.uid !== ev.uid);
+      setLocalEvents(nextLocal);
+      saveLocalEvents(root, nextLocal);
+      const nextRemote = remoteEvents.filter((item) => item.uid !== ev.uid);
+      if (nextRemote.length !== remoteEvents.length) {
+        setRemoteEvents(nextRemote);
+        saveCachedRemoteEvents(nextRemote);
+      }
+      return;
+    }
+
+    if (result.action === "updated") {
+      const hasLocal = localEvents.some((item) => item.uid === ev.uid);
+      const hasRemote = remoteEvents.some((item) => item.uid === ev.uid);
+      if (hasLocal || !hasRemote || result.error) {
+        const nextLocal = hasLocal
+          ? localEvents.map((item) => (item.uid === ev.uid ? ev : item))
+          : [...localEvents, ev];
+        setLocalEvents(nextLocal);
+        saveLocalEvents(root, nextLocal);
+      }
+      if (hasRemote || ev.href) {
+        const nextRemote = hasRemote
+          ? remoteEvents.map((item) => (item.uid === ev.uid ? ev : item))
+          : [...remoteEvents, ev];
+        setRemoteEvents(nextRemote);
+        saveCachedRemoteEvents(nextRemote);
+      }
+      const nextDateKey = eventDateKey(ev);
+      if (nextDateKey) setSelectedDate(nextDateKey);
+      return;
+    }
+
+    if (result.action === "created") {
+      const nextLocal = [...localEvents, ev];
+      setLocalEvents(nextLocal);
+      saveLocalEvents(root, nextLocal);
+      if (ev.href) {
+        const nextRemote = [
+          ...remoteEvents.filter((item) => item.uid !== ev.uid),
+          ev,
+        ];
+        setRemoteEvents(nextRemote);
+        saveCachedRemoteEvents(nextRemote);
+      }
+      const dateKey = eventDateKey(ev);
+      if (dateKey) setSelectedDate(dateKey);
+    }
+  };
+
+  const handleToggleTask = useCallback(
+    async (task: LibraryTaskItem) => {
+      if (togglingTaskId === task.id) return;
+      setTogglingTaskId(task.id);
+      try {
+        const data = await readNote(android, root, task.note.path);
+        const updated = toggleTaskInContent(task.note, data.content, task.index);
+        if (updated === null) return;
+        if (android) {
+          await writeAndroidNote(root, task.note.path, updated);
+        } else {
+          await invoke<string>("save_note", {
+            root,
+            path: task.note.path,
+            content: updated,
+            expectedRevision: data.revision,
+          });
+        }
+        invalidateTaskIndex();
+        setReloadTick((t) => t + 1);
+      } catch {
+        // Ignore transient write errors
+      } finally {
+        setTogglingTaskId(null);
+      }
+    },
+    [android, root, togglingTaskId],
+  );
+
+  const handleOpenDaily = () => {
+    void onOpenOrCreateDaily(parseDateKey(selectedDate), dayDailyNote?.note);
+  };
+
+  const handleSummarizeSuijiToDaily = () => {
+    if (!onGenerateDailyReport || !daySuiji?.entries.length) return;
+    const items = daySuiji.entries
+      .map((entry) => suijiReportLine(entry.content))
+      .filter(Boolean);
+    if (items.length === 0) return;
+    void onGenerateDailyReport(selectedDate, [
+      { heading: "当日闪念汇总", items },
+    ]);
+  };
+
+  const [tasksExpanded, setTasksExpanded] = useState(false);
   useEffect(() => {
-    if (!externalJump) return;
-    jumpRef.current(externalJump.dateKey);
-  }, [externalJump]);
-
-  const handleCreateForDate = async (date: Date) => {
-    if (opening || !root) return;
-    setOpening(true);
-    setError("");
-    try {
-      await onOpenOrCreateDaily(date, undefined);
-      setBackfillOpen(false);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setOpening(false);
-    }
-  };
-
-  const isMockRoot = !root || root.startsWith("mock://");
-  const libName = isMockRoot ? "我的笔记" : root.split("/").pop() || "我的笔记";
-
-  // 补记日期用的小日历（周一为一周起点）
-  const backfillLeading =
-    (new Date(backfillMonth.year, backfillMonth.month, 1).getDay() + 6) % 7;
-  const backfillDaysInMonth = new Date(
-    backfillMonth.year,
-    backfillMonth.month + 1,
+    setTasksExpanded(false);
+  }, [selectedDate]);
+  const MAX_VISIBLE_DAY_TASKS = 5;
+  const visibleDayTasks = tasksExpanded
+    ? dayTasks
+    : dayTasks.slice(0, MAX_VISIBLE_DAY_TASKS);
+  const hiddenDayTaskCount = Math.max(
     0,
-  ).getDate();
-  const backfillCells: Array<{ day: number; dateKey: string } | null> = [];
-  for (let i = 0; i < backfillLeading; i++) backfillCells.push(null);
-  for (let day = 1; day <= backfillDaysInMonth; day++) {
-    backfillCells.push({
-      day,
-      dateKey: toDateKey(backfillMonth.year, backfillMonth.month, day),
-    });
-  }
-  const backfillAtCurrentMonth =
-    backfillMonth.year === today.getFullYear() &&
-    backfillMonth.month === today.getMonth();
+    dayTasks.length - visibleDayTasks.length,
+  );
 
-  // Dedicated mobile stacked calendar view (desktop layout below remains untouched)
-  if (android) {
-    const { year: mYear, month: mMonth } = mobileMonth;
-    const firstDayOfMonth = new Date(mYear, mMonth - 1, 1);
-    const leadingBlanks = (firstDayOfMonth.getDay() + 6) % 7; // Monday-first
-    const daysInMonth = new Date(mYear, mMonth, 0).getDate();
-    const monthCells: Array<{ day: number; dateKey: string } | null> = [];
-    for (let i = 0; i < leadingBlanks; i++) monthCells.push(null);
-    for (let d = 1; d <= daysInMonth; d++) {
-      const mm = String(mMonth).padStart(2, "0");
-      const dd = String(d).padStart(2, "0");
-      monthCells.push({ day: d, dateKey: `${mYear}-${mm}-${dd}` });
-    }
-
-    const selectedDateObj = parseDateKey(mobileSelectedKey);
-    const selectedIsToday = mobileSelectedKey === todayKey;
-    const selectedNotes = dailyMap[mobileSelectedKey] || [];
-    const selectedSuiji = suijiMap[mobileSelectedKey];
-    const selectedNoteTasks = dailyTasks[mobileSelectedKey] || [];
-    const selectedTotal =
-      selectedNotes.length +
-      (selectedSuiji ? selectedSuiji.entries.length : 0) +
-      selectedNoteTasks.length;
-    const selectedDateLabel = `${selectedDateObj.getMonth() + 1}月${selectedDateObj.getDate()}日`;
-    const selectedWeekday = WEEKDAY_NAMES[selectedDateObj.getDay()];
-    const selectedSuijiTags = selectedSuiji
-      ? Array.from(
-          new Set(selectedSuiji.entries.flatMap((e) => e.tags)),
-        ).slice(0, 4)
-      : [];
-
-    const shiftMobileMonth = (delta: number) => {
-      const d = new Date(mYear, mMonth - 1 + delta, 1);
-      setMobileMonth({ year: d.getFullYear(), month: d.getMonth() + 1 });
-    };
-
-    const goMobileToday = () => {
-      setMobileMonth({
-        year: today.getFullYear(),
-        month: today.getMonth() + 1,
-      });
-      setMobileSelectedKey(todayKey);
-    };
-
-    const isCurrentMonth =
-      mYear === today.getFullYear() && mMonth === today.getMonth() + 1;
-
-    return (
-      <main className="and-cal-workspace" aria-label="移动端日历">
-        <div className="and-cal-scroll">
-          {/* 1. Month Title Bar */}
+  return (
+    <div className={"qj-daily-hub" + (android ? " is-android" : "")}>
+      {android ? (
+        <div
+          className={
+            "and-cal-top-card" + (mobileCalCollapsed ? " is-collapsed" : "")
+          }
+          data-no-swipe="true"
+          onTouchStart={(e) => {
+            if (e.touches.length !== 1) return;
+            mobileCalTouchRef.current = {
+              x: e.touches[0].clientX,
+              y: e.touches[0].clientY,
+            };
+          }}
+          onTouchEnd={(e) => {
+            const start = mobileCalTouchRef.current;
+            mobileCalTouchRef.current = null;
+            if (!start || e.changedTouches.length !== 1) return;
+            const dy = e.changedTouches[0].clientY - start.y;
+            const dx = e.changedTouches[0].clientX - start.x;
+            if (Math.abs(dy) > 28 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+              setMobileCalCollapsed(dy < 0);
+            }
+          }}
+        >
           <div className="and-cal-month-bar">
             <button
               type="button"
-              className="and-cal-nav-btn"
-              aria-label="上个月"
-              onClick={() => shiftMobileMonth(-1)}
+              className="and-cal-month-title-btn"
+              aria-expanded={!mobileCalCollapsed}
+              onClick={() => setMobileCalCollapsed((v) => !v)}
             >
-              <ChevronLeft size={18} />
-            </button>
-            <div className="and-cal-month-title">
               <strong>
-                {mYear}年 {mMonth}月
+                {mobileMonth.year}年{mobileMonth.month + 1}月
               </strong>
-            </div>
+              {mobileCalCollapsed ? (
+                <ChevronDown size={15} />
+              ) : (
+                <ChevronUp size={15} />
+              )}
+            </button>
             <div className="and-cal-month-right">
-              {(!isCurrentMonth || !selectedIsToday) && (
+              {selectedDate !== todayKey && (
                 <button
                   type="button"
                   className="and-cal-today-btn"
-                  onClick={goMobileToday}
+                  onClick={() => setSelectedDate(todayKey)}
                 >
                   今天
                 </button>
@@ -607,17 +703,32 @@ export function CalendarPane({
               <button
                 type="button"
                 className="and-cal-nav-btn"
-                aria-label="下个月"
-                onClick={() => shiftMobileMonth(1)}
+                aria-label={mobileCalCollapsed ? "上一周" : "上个月"}
+                onClick={() =>
+                  mobileCalCollapsed
+                    ? setSelectedDate((d) => shiftDateKey(d, -7))
+                    : shiftMobileMonth(-1)
+                }
               >
-                <ChevronRight size={18} />
+                <ChevronLeft size={16} />
+              </button>
+              <button
+                type="button"
+                className="and-cal-nav-btn"
+                aria-label={mobileCalCollapsed ? "下一周" : "下个月"}
+                onClick={() =>
+                  mobileCalCollapsed
+                    ? setSelectedDate((d) => shiftDateKey(d, 7))
+                    : shiftMobileMonth(1)
+                }
+              >
+                <ChevronRight size={16} />
               </button>
             </div>
           </div>
 
-          {/* 2. 7-Column Month Grid (min 40x40 per cell) */}
-          <section className="and-cal-grid-card" aria-label="月历网格">
-            <div className="and-cal-weekdays" aria-hidden="true">
+          <div className="and-cal-grid-wrap">
+            <div className="and-cal-weekdays">
               {["一", "二", "三", "四", "五", "六", "日"].map((w) => (
                 <span key={w} className="and-cal-weekday">
                   {w}
@@ -625,695 +736,570 @@ export function CalendarPane({
               ))}
             </div>
             <div className="and-cal-days-grid">
-              {monthCells.map((cell, idx) => {
-                if (!cell) {
+              {(mobileCalCollapsed ? mobileWeekCells : mobileCalendarCells).map(
+                (cell, idx) => {
+                  if (!cell) {
+                    return (
+                      <span
+                        key={`sp-${idx}`}
+                        className="and-cal-day-spacer"
+                      />
+                    );
+                  }
+                  const isToday = cell.dateKey === todayKey;
+                  const isSelected = cell.dateKey === selectedDate;
+                  const hasRecord = activeDateSet.has(cell.dateKey);
                   return (
-                    <span
-                      key={`blank-${idx}`}
-                      className="and-cal-day-spacer"
-                      aria-hidden="true"
-                    />
+                    <button
+                      key={cell.dateKey}
+                      type="button"
+                      className={
+                        "and-cal-day-cell" +
+                        (isToday ? " is-today" : "") +
+                        (isSelected ? " is-selected" : "") +
+                        (hasRecord ? " has-record" : "")
+                      }
+                      aria-label={cell.dateKey}
+                      aria-pressed={isSelected}
+                      onClick={() => setSelectedDate(cell.dateKey)}
+                    >
+                      <span className="and-cal-day-num">{cell.day}</span>
+                      {hasRecord && <span className="and-cal-day-dot" />}
+                    </button>
                   );
+                },
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="and-cal-handle-bar"
+            aria-label={mobileCalCollapsed ? "展开月历" : "收起月历"}
+            onClick={() => setMobileCalCollapsed((v) => !v)}
+          >
+            <span />
+          </button>
+        </div>
+      ) : (
+        sidebarCollapsed && (
+          <div className="qj-daily-hub-mobile-bar">
+            {onToggleSidebar && (
+              <SidebarExpandButton onClick={onToggleSidebar} />
+            )}
+            <div className="qj-daily-hub-date-stepper">
+              <button
+                type="button"
+                className="qj-cal-mini-icon-btn"
+                aria-label="前一天"
+                onClick={() => setSelectedDate((d) => shiftDateKey(d, -1))}
+              >
+                <ChevronLeft size={15} />
+              </button>
+              <button
+                type="button"
+                className="qj-cal-mini-today"
+                onClick={() => setSelectedDate(todayKey)}
+              >
+                今天
+              </button>
+              <button
+                type="button"
+                className="qj-cal-mini-icon-btn"
+                aria-label="后一天"
+                onClick={() => setSelectedDate((d) => shiftDateKey(d, 1))}
+              >
+                <ChevronRight size={15} />
+              </button>
+            </div>
+          </div>
+        )
+      )}
+
+      <div
+        className="qj-daily-hub-inner"
+        onScroll={
+          android
+            ? (e) => {
+                const top = e.currentTarget.scrollTop;
+                if (top > 24 && !mobileCalCollapsed) {
+                  setMobileCalCollapsed(true);
+                } else if (top <= 0 && mobileCalCollapsed) {
+                  setMobileCalCollapsed(false);
                 }
-                const act = activityMap[cell.dateKey];
-                const hasRecord = Boolean(act && act.totalCount > 0);
-                const isTodayCell = cell.dateKey === todayKey;
-                const isSelected = cell.dateKey === mobileSelectedKey;
+              }
+            : undefined
+        }
+      >
+        <header className="qj-daily-hub-header">
+          <div className="qj-daily-hub-title-group">
+            <div className="qj-daily-hub-eyebrow">
+              <CalendarDays size={13} />
+              <span>{relativeDayLabel(selectedDate, todayKey)}</span>
+            </div>
+            <h1 className="qj-daily-hub-date">
+              {formatFullChineseDate(selectedDate)}
+            </h1>
+          </div>
+          <div className="qj-daily-hub-actions">
+            <button
+              type="button"
+              className="qj-hub-btn-secondary"
+              onClick={() => {
+                setScheduleError("");
+                setScheduleOpen(true);
+              }}
+            >
+              <Plus size={14} />
+              <span>新建日程</span>
+            </button>
+            <button
+              type="button"
+              className="qj-hub-btn-primary"
+              onClick={handleOpenDaily}
+            >
+              <FileText size={14} />
+              <span>
+                {dayDailyNote ? "打开完整每日笔记" : "创建每日笔记"}
+              </span>
+            </button>
+          </div>
+        </header>
+
+        {scheduleError && (
+          <div className="qj-hub-notice">{scheduleError}</div>
+        )}
+
+        {/* Card 1: 日程事件 */}
+        <section className="qj-hub-card" aria-label="日程事件">
+          <div className="qj-hub-card-head">
+            <span className="qj-hub-card-title">
+              日程事件 ({visibleEvents.length})
+            </span>
+            <div
+              className="qj-hub-range-tabs"
+              role="tablist"
+              aria-label="日程时间范围"
+            >
+              {SCHEDULE_RANGE_OPTIONS.map((opt) => {
+                const active = scheduleRange === opt.id;
                 return (
                   <button
-                    key={cell.dateKey}
+                    key={opt.id}
                     type="button"
-                    className={
-                      "and-cal-day-cell" +
-                      (hasRecord ? " has-record" : "") +
-                      (isTodayCell ? " is-today" : "") +
-                      (isSelected ? " is-selected" : "")
-                    }
-                    aria-pressed={isSelected}
-                    aria-label={`${cell.dateKey}${isTodayCell ? " 今天" : ""}${hasRecord ? `，${act.totalCount}条记录` : ""}`}
-                    onClick={() => setMobileSelectedKey(cell.dateKey)}
+                    role="tab"
+                    aria-selected={active}
+                    className={"qj-hub-range-tab" + (active ? " is-active" : "")}
+                    onClick={() => setScheduleRange(opt.id)}
                   >
-                    <span className="and-cal-day-num">{cell.day}</span>
-                    {hasRecord && <span className="and-cal-day-dot" />}
+                    {opt.label}
                   </button>
                 );
               })}
             </div>
-          </section>
-
-          {error && <p className="and-error-banner">{error}</p>}
-
-          {/* 3. Selected Day Records Panel */}
-          <section className="and-cal-day-panel" aria-label="当日记录">
-            <div className="and-cal-day-head">
-              <div className="and-cal-day-heading">
-                <strong>{selectedDateLabel}</strong>
-                <span>{selectedWeekday}</span>
-                {selectedIsToday && (
-                  <span className="and-cal-today-chip">今天</span>
-                )}
-              </div>
-              <span className="and-cal-day-count">
-                {selectedTotal > 0 ? `${selectedTotal} 条记录` : "暂无记录"}
+          </div>
+          {visibleEvents.length === 0 ? (
+            <div className="qj-hub-empty">
+              <span>
+                {scheduleRange === "day"
+                  ? "这一天暂无日程安排"
+                  : "当前时间范围内暂无日程安排"}
               </span>
+              <button
+                type="button"
+                className="qj-hub-inline-link"
+                onClick={() => {
+                  setEditingEvent(null);
+                  setScheduleError("");
+                  setScheduleOpen(true);
+                }}
+              >
+                <CalendarPlus size={13} />
+                添加日程
+              </button>
             </div>
-
-            {/* Horizontal 3-button Quick Actions Row */}
-            <div
-              className="and-cal-actions-row"
-              role="group"
-              aria-label="当日快捷操作"
-            >
-              {root && (
-                <button
-                  type="button"
-                  className="and-cal-action-btn note"
-                  disabled={opening}
-                  onClick={() => void handleCreateForDate(selectedDateObj)}
-                >
-                  <FileText size={14} />
-                  <span>记笔记</span>
-                </button>
-              )}
-              {onOpenSuijiDate && (
-                <button
-                  type="button"
-                  className="and-cal-action-btn suiji"
-                  onClick={() => onOpenSuijiDate(mobileSelectedKey)}
-                >
-                  <Sparkles size={14} />
-                  <span>记闪念</span>
-                </button>
-              )}
-              {(onQuickCreateTask || onOpenSuijiDate) && (
-                <button
-                  type="button"
-                  className="and-cal-action-btn task"
-                  onClick={() =>
-                    onQuickCreateTask
-                      ? onQuickCreateTask(mobileSelectedKey)
-                      : onOpenSuijiDate?.(mobileSelectedKey)
-                  }
-                >
-                  <CheckSquare size={14} />
-                  <span>建任务</span>
-                </button>
-              )}
-            </div>
-
-            {/* Records List */}
-            {selectedTotal > 0 ? (
-              <div className="and-cal-records">
-                {selectedNotes.length > 0 && (
-                  <div className="and-cal-group">
-                    <div className="and-cal-group-label">
-                      笔记（{selectedNotes.length}）
-                    </div>
-                    <div className="and-cal-note-list">
-                      {selectedNotes.map((entry) => {
-                        const n = entry.note;
-                        return (
-                          <button
-                            key={`${n.path}#${entry.heading || n.name}`}
-                            type="button"
-                            className="and-cal-note-item"
-                            onClick={() => onOpenNote(n, entry.heading)}
+          ) : (
+            <div className="qj-hub-event-list">
+              {visibleEvents.map((ev) => {
+                const color = getEventColor(ev);
+                const span = eventDateSpan(ev);
+                const isMultiDay = Boolean(span && span.dayCount > 1);
+                const timeText = formatEventTime(
+                  ev,
+                  scheduleRange === "day" ? selectedDate : undefined,
+                );
+                const showDateChip =
+                  scheduleRange !== "day" && span && !isMultiDay;
+                const eventRow = (
+                  <div
+                    className={
+                      "qj-hub-event-row is-editable" +
+                      (isMultiDay ? " is-multiday" : "")
+                    }
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      setScheduleError("");
+                      setEditingEvent(ev);
+                      setScheduleOpen(true);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setScheduleError("");
+                        setEditingEvent(ev);
+                        setScheduleOpen(true);
+                      }
+                    }}
+                  >
+                    <div
+                      className="qj-hub-event-accent"
+                      style={{ background: color }}
+                      aria-hidden="true"
+                    />
+                    <div className="qj-hub-event-body">
+                      <div className="qj-hub-event-title-row">
+                        <span className="qj-hub-event-title">
+                          {ev.title || "未命名日程"}
+                        </span>
+                        {isMultiDay && span && (
+                          <span
+                            className="qj-hub-event-span-pill"
+                            style={{
+                              color,
+                              background: `color-mix(in oklab, ${color} 12%, transparent)`,
+                            }}
                           >
-                            <FileText size={15} className="and-cal-item-icon" />
-                            <div className="and-cal-item-text">
-                              <span className="and-cal-item-title">{n.name}</span>
-                              <span className="and-cal-item-sub">
-                                {n.folder || "根目录"} ·{" "}
-                                {n.format === "md" ? "Markdown" : "轻记"}
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {selectedSuiji && (
-                  <div className="and-cal-group">
-                    <div className="and-cal-group-label">
-                      闪念（{selectedSuiji.entries.length} 条）
+                            {formatShortSpanLabel(span)}
+                          </span>
+                        )}
+                        {showDateChip && span && (
+                          <span className="qj-hub-event-date-chip">
+                            {span.startKey === todayKey
+                              ? "今天"
+                              : formatShortSpanLabel(span)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="qj-hub-event-meta">
+                        <span className="qj-hub-event-meta-item">
+                          <Clock size={12} />
+                          {timeText}
+                        </span>
+                        {ev.location && (
+                          <span className="qj-hub-event-meta-item">
+                            <MapPin size={12} />
+                            {ev.location}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <button
                       type="button"
-                      className="and-cal-suiji-card"
-                      onClick={() => onOpenSuijiDate?.(mobileSelectedKey)}
+                      className="qj-hub-event-edit-btn"
+                      aria-label={`编辑日程 ${ev.title || "未命名日程"}`}
+                      title="编辑日程"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setScheduleError("");
+                        setEditingEvent(ev);
+                        setScheduleOpen(true);
+                      }}
                     >
-                      <div className="and-cal-suiji-meta">
-                        <span className="and-cal-suiji-badge">
-                          <Sparkles size={13} />
-                          <span>闪念</span>
-                        </span>
-                        <span className="and-cal-suiji-file">
-                          {selectedSuiji.entries.length} 条
-                        </span>
-                      </div>
-                      {getSuijiPreviewSnippet(selectedSuiji) && (
-                        <p className="and-cal-suiji-snippet">
-                          {getSuijiPreviewSnippet(selectedSuiji)}
-                        </p>
-                      )}
-                      {selectedSuijiTags.length > 0 && (
-                        <div className="and-cal-suiji-tags">
-                          {selectedSuijiTags.map((tag) => (
-                            <span key={tag} className="and-cal-suiji-tag">
-                              {tag}
-                            </span>
-                          ))}
-                        </div>
-                      )}
+                      <Pencil size={13} />
                     </button>
                   </div>
-                )}
-
-                {selectedNoteTasks.length > 0 && (
-                  <div className="and-cal-group">
-                    <div className="and-cal-group-label">
-                      任务（{selectedNoteTasks.length}）
-                    </div>
-                    <div className="and-cal-task-list">
-                      {selectedNoteTasks.map((t) => (
-                        <button
-                          key={t.id}
-                          type="button"
-                          className={
-                            "and-cal-task-item" + (t.checked ? " done" : "")
-                          }
-                          onClick={() => onOpenNote(t.note, t.heading)}
-                        >
-                          <CheckSquare size={15} className="and-cal-item-icon" />
-                          <span className="and-cal-task-text">{t.text}</span>
-                          <span className="and-cal-task-src">任务</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="and-cal-empty-day">
-                这一天还没有记录，点击上方按钮快速开始。
-              </div>
-            )}
-          </section>
-        </div>
-      </main>
-    );
-  }
-
-  return (
-    <main className="workspace-card qj-cal-workspace">
-      <div
-        className="pen-top-nav"
-        data-tauri-drag-region="deep"
-        onDoubleClick={toggleZoomOnDoubleClick}
-      >
-        <div className="pen-nav-left">
-          {sidebarCollapsed && onToggleSidebar && (
-            <SidebarExpandButton onClick={onToggleSidebar} />
-          )}
-          <span className="pen-nav-title">日历</span>
-        </div>
-        <div className="qj-cal-top-right">
-          <button
-            type="button"
-            className={
-              "qj-cal-heatmap-mobile-btn " + (heatmapOpen ? "active" : "")
-            }
-            aria-expanded={heatmapOpen}
-            onClick={() => setHeatmapOpen((v) => !v)}
-          >
-            <Flame size={14} />
-            <span>{heatmapOpen ? "隐藏热力图" : "年度热力图"}</span>
-          </button>
-          <span className="pen-nav-lib">{libName}</span>
-        </div>
-      </div>
-
-      <div className={"qj-cal-body " + (heatmapOpen ? "with-heatmap" : "")}>
-        {/* Left/Center Main Calendar Timeline Stream */}
-        <div ref={streamRef} className="qj-cal-main">
-          <header className="pen-section-head qj-cal-header">
-            <div>
-              <h1>日历</h1>
-              <p className="dir-meta">
-                按日期回看笔记、闪念与任务 · 自动隐藏空白日期
-              </p>
-            </div>
-            <div className="qj-cal-controls">
-              <div className="pen-filter-pills" role="group" aria-label="类型筛选">
-                <button
-                  type="button"
-                  className={"pen-pill-toggle " + (showNotes ? "active" : "")}
-                  onClick={() => setShowNotes((v) => !v)}
-                >
-                  <FileText size={13} />
-                  <span>笔记</span>
-                </button>
-                <button
-                  type="button"
-                  className={"pen-pill-toggle " + (showSuiji ? "active" : "")}
-                  onClick={() => setShowSuiji((v) => !v)}
-                >
-                  <Sparkles size={13} />
-                  <span>闪念</span>
-                </button>
-                <button
-                  type="button"
-                  className={"pen-pill-toggle " + (showTasks ? "active" : "")}
-                  onClick={() => setShowTasks((v) => !v)}
-                >
-                  <CheckSquare size={13} />
-                  <span>任务</span>
-                </button>
-              </div>
-
-              {root && (
-                <div className="qj-cal-backfill-wrap">
-                  <button
-                    type="button"
-                    className={
-                      "qj-cal-backfill-btn " + (backfillOpen ? "active" : "")
-                    }
-                    onClick={() => {
-                      const next = !backfillOpen;
-                      if (next) {
-                        const d = parseDateKey(backfillDate);
-                        setBackfillMonth({
-                          year: d.getFullYear(),
-                          month: d.getMonth(),
-                        });
-                      }
-                      setBackfillOpen(next);
-                    }}
+                );
+                return (
+                  <SwipeDeleteRow
+                    key={`${ev.uid}-${ev.start}`}
+                    enabled={android}
+                    itemLabel={ev.title || "未命名日程"}
+                    onConfirmDelete={() => handleDeleteEvent(ev.uid)}
                   >
-                    <CalendarPlus size={13} />
-                    <span>补记日期</span>
-                  </button>
-                  {backfillOpen && (
-                    <div
-                      className="qj-cal-backfill-popover"
-                      role="dialog"
-                      aria-label="补记过去日期的日记"
+                    {eventRow}
+                  </SwipeDeleteRow>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Card 2: 当日任务 */}
+        <section className="qj-hub-card" aria-label="当日任务">
+          <div className="qj-hub-card-head">
+            <span className="qj-hub-card-title">
+              当日任务 ({dayTasks.length})
+            </span>
+            {onQuickCreateTask && (
+              <button
+                type="button"
+                className="qj-hub-card-action"
+                onClick={() => void onQuickCreateTask(selectedDate)}
+              >
+                <Plus size={13} />
+                <span>添加任务</span>
+              </button>
+            )}
+          </div>
+          {loading && dayTasks.length === 0 ? (
+            <div className="qj-hub-empty">正在读取当日任务…</div>
+          ) : dayTasks.length === 0 ? (
+            <div className="qj-hub-empty">这一天暂无任务</div>
+          ) : (
+            <div className="qj-hub-task-list">
+              {visibleDayTasks.map((task) => {
+                const dailyKey = extractDailyNoteDateKey(task.note);
+                const sourceText = taskSourceLabel(task, dailyKey);
+                return (
+                  <div
+                    key={task.id}
+                    className={
+                      "qj-hub-task-row" + (task.checked ? " is-checked" : "")
+                    }
+                  >
+                    <button
+                      type="button"
+                      className={
+                        "qj-hub-checkbox" + (task.checked ? " is-checked" : "")
+                      }
+                      aria-label={task.checked ? "取消完成" : "标记完成"}
+                      aria-pressed={task.checked}
+                      disabled={togglingTaskId === task.id}
+                      onClick={() => void handleToggleTask(task)}
                     >
-                      <div className="qj-cal-backfill-head">
-                        <span>补记某天的日记</span>
-                        <button
-                          type="button"
-                          aria-label="关闭"
-                          onClick={() => setBackfillOpen(false)}
-                        >
-                          <X size={13} />
-                        </button>
-                      </div>
-                      <div className="qj-cal-mini">
-                        <div className="qj-cal-mini-head">
-                          <button
-                            type="button"
-                            aria-label="上个月"
-                            onClick={() =>
-                              setBackfillMonth(({ year, month }) => {
-                                const d = new Date(year, month - 1, 1);
-                                return {
-                                  year: d.getFullYear(),
-                                  month: d.getMonth(),
-                                };
-                              })
-                            }
-                          >
-                            <ChevronLeft size={13} />
-                          </button>
-                          <span>
-                            {backfillMonth.year} 年 {backfillMonth.month + 1} 月
-                          </span>
-                          <button
-                            type="button"
-                            aria-label="下个月"
-                            disabled={backfillAtCurrentMonth}
-                            onClick={() =>
-                              setBackfillMonth(({ year, month }) => {
-                                const d = new Date(year, month + 1, 1);
-                                return {
-                                  year: d.getFullYear(),
-                                  month: d.getMonth(),
-                                };
-                              })
-                            }
-                          >
-                            <ChevronRight size={13} />
-                          </button>
-                        </div>
-                        <div className="qj-cal-mini-week">
-                          {MINI_WEEKDAYS.map((label) => (
-                            <span key={label}>{label}</span>
-                          ))}
-                        </div>
-                        <div className="qj-cal-mini-grid">
-                          {backfillCells.map((cell, index) =>
-                            cell ? (
-                              <button
-                                key={cell.dateKey}
-                                type="button"
-                                className={
-                                  "qj-cal-mini-day" +
-                                  (cell.dateKey === backfillDate
-                                    ? " is-selected"
-                                    : "") +
-                                  (cell.dateKey === todayKey ? " is-today" : "")
-                                }
-                                disabled={cell.dateKey > todayKey}
-                                onClick={() => setBackfillDate(cell.dateKey)}
-                              >
-                                {cell.day}
-                              </button>
-                            ) : (
-                              <span
-                                key={`blank-${index}`}
-                                className="qj-cal-mini-blank"
-                              />
-                            ),
-                          )}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="qj-cal-backfill-submit"
-                        disabled={!backfillDate || opening}
-                        onClick={() =>
-                          void handleCreateForDate(parseDateKey(backfillDate))
-                        }
-                      >
-                        {opening ? "正在打开…" : "打开 / 创建日记"}
-                      </button>
-                    </div>
-                  )}
-                </div>
+                      {task.checked && <Check size={11} strokeWidth={2.8} />}
+                    </button>
+                    <span className="qj-hub-task-text">{task.text}</span>
+                    <button
+                      type="button"
+                      className={
+                        "qj-hub-source-pill" + (dailyKey ? " is-daily" : "")
+                      }
+                      title={`打开来源：${task.note.path}`}
+                      onClick={() => onOpenNote(task.note)}
+                    >
+                      {dailyKey && <Sun size={11} />}
+                      <span>{sourceText}</span>
+                    </button>
+                  </div>
+                );
+              })}
+              {dayTasks.length > MAX_VISIBLE_DAY_TASKS && (
+                <button
+                  type="button"
+                  className="qj-hub-more-btn"
+                  aria-expanded={tasksExpanded}
+                  onClick={() => setTasksExpanded((v) => !v)}
+                >
+                  <span>
+                    {tasksExpanded
+                      ? "收起多余任务"
+                      : `展开其余 ${hiddenDayTaskCount} 条任务`}
+                  </span>
+                  <ChevronRight
+                    size={14}
+                    className={
+                      "qj-hub-more-arrow" + (tasksExpanded ? " is-open" : "")
+                    }
+                  />
+                </button>
               )}
             </div>
-          </header>
+          )}
+        </section>
 
-          {error && <p className="error">{error}</p>}
-
-          <div className="qj-cal-months-stream">
-            {monthSections.map((section) => (
-              <section key={section.monthKey} className="qj-cal-month-section">
-                <div className="qj-cal-month-heading">
-                  <span>{section.label}</span>
-                  <small>{section.dates.length} 天有记录</small>
-                </div>
-
-                <div className="pen-timeline">
-                  {section.dates.map(({ date, dateKey, isToday }) => {
-                    const notesForDay = showNotes ? dailyMap[dateKey] || [] : [];
-                    const suijiForDay = showSuiji ? suijiMap[dateKey] : undefined;
-                    const noteTasksForDay = showTasks
-                      ? dailyTasks[dateKey] || []
-                      : [];
-                    const suijiCount = suijiForDay
-                      ? suijiForDay.entries.length
-                      : 0;
-                    // 点击「笔记」优先进入当天日记小节，其次第一篇笔记
-                    const noteTarget =
-                      notesForDay.find((entry) => entry.heading) ||
-                      notesForDay[0];
-                    const taskTarget = noteTasksForDay[0];
-                    const dateLabel = `${date.getMonth() + 1}月${date.getDate()}日`;
-                    const weekday = WEEKDAY_NAMES[date.getDay()];
-                    const isHighlighted = highlightedDate === dateKey;
-
+        {/* Card 3: 每日笔记预览卡 */}
+        <section
+          className="qj-hub-daily-card"
+          aria-label="每日笔记"
+          onClick={handleOpenDaily}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              handleOpenDaily();
+            }
+          }}
+        >
+          <div className="qj-hub-daily-card-head">
+            <div className="qj-hub-daily-card-title">
+              <Sun size={15} className="qj-hub-daily-sun" />
+              <span>每日笔记 · {selectedDate}</span>
+            </div>
+            <span className="qj-hub-daily-enter">
+              <span>{dayDailyNote ? "进入编辑" : "立即创建"}</span>
+              <ArrowRight size={13} />
+            </span>
+          </div>
+          <div className="qj-hub-daily-card-body">
+            {dayDailyNote && dayDailyNote.preview.length > 0 ? (
+              <div className="qj-hub-daily-preview">
+                {dayDailyNote.preview.map((line, i) => {
+                  if (line.kind === "heading") {
                     return (
-                      <div
-                        key={dateKey}
-                        data-cal-date={dateKey}
-                        className={
-                          "pen-day-row " +
-                          (isToday ? "is-today " : "") +
-                          (isHighlighted ? "is-highlighted" : "")
-                        }
-                        onClick={(event) => {
-                          const target = event.target as HTMLElement;
-                          if (
-                            target.closest(
-                              "button, a, input, textarea, select",
-                            )
-                          ) {
-                            return;
-                          }
-                          activateDate(dateKey, false);
-                        }}
-                      >
-                        <div className="pen-day-badge">
-                          <div className="pen-day-badge-head">
-                            <strong>{dateLabel}</strong>
-                            <small>{weekday}</small>
-                            {isToday && (
-                              <span className="pen-day-today-tag">今天</span>
-                            )}
-                          </div>
-                          <div
-                            className="pen-day-actions"
-                            role="group"
-                            aria-label={`${dateLabel}快捷记录`}
-                          >
-                            {root && (
-                              <button
-                                type="button"
-                                className="pen-day-action"
-                                title="记笔记"
-                                aria-label={`${dateLabel} 记笔记`}
-                                disabled={opening}
-                                onClick={() => void handleCreateForDate(date)}
-                              >
-                                <FileText size={13} />
-                                <span>笔记</span>
-                              </button>
-                            )}
-                            {onOpenSuijiDate && (
-                              <button
-                                type="button"
-                                className="pen-day-action"
-                                title="记闪念"
-                                aria-label={`${dateLabel} 记闪念`}
-                                onClick={() => onOpenSuijiDate(dateKey)}
-                              >
-                                <Sparkles size={13} />
-                                <span>闪念</span>
-                              </button>
-                            )}
-                            {(onQuickCreateTask || onOpenSuijiDate) && (
-                              <button
-                                type="button"
-                                className="pen-day-action"
-                                title="建任务"
-                                aria-label={`${dateLabel} 建任务`}
-                                onClick={() =>
-                                  onQuickCreateTask
-                                    ? onQuickCreateTask(dateKey)
-                                    : onOpenSuijiDate?.(dateKey)
-                                }
-                              >
-                                <CheckSquare size={13} />
-                                <span>任务</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="pen-day-content">
-                          <button
-                            type="button"
-                            className="pen-day-tile"
-                            disabled={notesForDay.length === 0}
-                            aria-label={`${dateLabel} 笔记 ${notesForDay.length} 篇`}
-                            onClick={() => {
-                              if (noteTarget) {
-                                onOpenNote(noteTarget.note, noteTarget.heading);
-                              }
-                            }}
-                          >
-                            <span className="pen-day-tile-icon">
-                              <FileText size={16} />
-                            </span>
-                            <span className="pen-day-tile-text">
-                              <span className="pen-day-tile-label">笔记</span>
-                              <span className="pen-day-tile-sub">
-                                {notesForDay.length} 篇
-                              </span>
-                            </span>
-                            <ChevronRight
-                              size={14}
-                              className="pen-day-tile-arrow"
-                            />
-                          </button>
-
-                          <button
-                            type="button"
-                            className="pen-day-tile"
-                            disabled={!suijiForDay}
-                            aria-label={`${dateLabel} 闪念 ${suijiCount} 条`}
-                            onClick={() => onOpenSuijiDate?.(dateKey)}
-                          >
-                            <span className="pen-day-tile-icon">
-                              <Sparkles size={16} />
-                            </span>
-                            <span className="pen-day-tile-text">
-                              <span className="pen-day-tile-label">闪念</span>
-                              <span className="pen-day-tile-sub">
-                                {suijiCount} 条
-                              </span>
-                            </span>
-                            <ChevronRight
-                              size={14}
-                              className="pen-day-tile-arrow"
-                            />
-                          </button>
-
-                          <button
-                            type="button"
-                            className="pen-day-tile"
-                            disabled={noteTasksForDay.length === 0}
-                            aria-label={`${dateLabel} 任务 ${noteTasksForDay.length} 项`}
-                            onClick={() => {
-                              if (taskTarget) {
-                                onOpenNote(taskTarget.note, taskTarget.heading);
-                              }
-                            }}
-                          >
-                            <span className="pen-day-tile-icon">
-                              <CheckSquare size={16} />
-                            </span>
-                            <span className="pen-day-tile-text">
-                              <span className="pen-day-tile-label">任务</span>
-                              <span className="pen-day-tile-sub">
-                                {noteTasksForDay.length} 项
-                              </span>
-                            </span>
-                            <ChevronRight
-                              size={14}
-                              className="pen-day-tile-arrow"
-                            />
-                          </button>
-                        </div>
+                      <div key={i} className="qj-hub-daily-preview-heading">
+                        {line.text}
                       </div>
                     );
-                  })}
-                </div>
-              </section>
-            ))}
+                  }
+                  if (line.kind === "task") {
+                    return (
+                      <div
+                        key={i}
+                        className={
+                          "qj-hub-daily-preview-task" +
+                          (line.checked ? " is-checked" : "")
+                        }
+                      >
+                        <span
+                          className={
+                            "qj-hub-daily-preview-box" +
+                            (line.checked ? " is-checked" : "")
+                          }
+                          aria-hidden="true"
+                        >
+                          {line.checked && <Check size={9} strokeWidth={3} />}
+                        </span>
+                        <span>{line.text}</span>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={i} className="qj-hub-daily-preview-text">
+                      {line.text}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="qj-hub-daily-empty">
+                {dayDailyNote
+                  ? "每日笔记已创建，点击进入编辑今日聚焦与复盘…"
+                  : "这一天还没有每日笔记，点击自动生成「今日聚焦 · Top 3」模板并开始记录。"}
+              </div>
+            )}
           </div>
-        </div>
+        </section>
 
-        {/* Right Sticky Annual Monthly-Block Heatmap Rail (hidden by default) */}
-        {heatmapOpen && (
-        <aside
-          className="qj-cal-heatmap-rail mobile-open"
-          aria-label="年度热力图"
-        >
-          <div className="qj-hm-header">
-            <div className="qj-hm-title">
-              <strong>年度记录</strong>
-              <span className="qj-hm-summary">
-                活跃 {yearStats.activeDays} 天 · {yearStats.totalItems} 条
+        {/* Card 4: 当日待复习（背诵模式标记「再巩固」的错题回炉） */}
+        {dayReviewItems.length > 0 && (
+          <section className="qj-hub-card qj-hub-review-card" aria-label="今日待复习">
+            <div className="qj-hub-card-head">
+              <span className="qj-hub-card-title">
+                <Sparkles size={13} />
+                <span>待复习问答 ({dayReviewItems.length})</span>
               </span>
             </div>
-            <div className="qj-hm-year-nav">
-              <button
-                type="button"
-                aria-label="上一年"
-                onClick={() => setHeatmapYear((y) => y - 1)}
-              >
-                <ChevronLeft size={14} />
-              </button>
-              <button
-                type="button"
-                className="qj-hm-year-label"
-                title="回到今年"
-                onClick={() => setHeatmapYear(today.getFullYear())}
-              >
-                {heatmapYear}
-              </button>
-              <button
-                type="button"
-                aria-label="下一年"
-                disabled={heatmapYear >= today.getFullYear()}
-                onClick={() => setHeatmapYear((y) => y + 1)}
-              >
-                <ChevronRight size={14} />
-              </button>
+            <div className="qj-hub-review-list">
+              {dayReviewItems.map((rev) => {
+                const targetNote = allNotes.find((n) => n.path === rev.notePath);
+                return (
+                  <div key={rev.id} className="qj-hub-review-row">
+                    <button
+                      type="button"
+                      className="qj-hub-review-main"
+                      onClick={() => {
+                        if (targetNote) onOpenNote(targetNote);
+                      }}
+                    >
+                      <span className="qj-hub-review-q">{rev.question}</span>
+                      <small className="qj-hub-review-meta">
+                        {rev.noteName} · 间隔 {rev.intervalDays} 天
+                      </small>
+                    </button>
+                    <button
+                      type="button"
+                      className="qj-hub-review-done-btn"
+                      title="标记本次已掌握并延长复习间隔"
+                      onClick={() => {
+                        setReviewItems(
+                          advanceOrCompleteReviewItem(root, rev.id),
+                        );
+                      }}
+                    >
+                      <Check size={12} />
+                      <span>已掌握</span>
+                    </button>
+                  </div>
+                );
+              })}
             </div>
-          </div>
+          </section>
+        )}
 
-          <div className="qj-hm-months-grid">
-            {yearHeatmapMonths.map((monthBlock) => (
-              <div key={monthBlock.month} className="qj-hm-month-card">
-                <div className="qj-hm-month-head">
-                  <span>{monthBlock.label}</span>
-                  {monthBlock.activeDaysCount > 0 && (
-                    <small>{monthBlock.activeDaysCount}天</small>
-                  )}
-                </div>
-                <div className="qj-hm-days-grid">
-                  {monthBlock.cells.map((cell, idx) => {
-                    if (!cell) {
-                      return (
-                        <span
-                          key={`empty-${idx}`}
-                          className="qj-hm-cell spacer"
-                          aria-hidden="true"
-                        />
-                      );
-                    }
-                    const hasContent = cell.activity.totalCount > 0;
-                    const tooltip = formatHeatmapTooltip(
-                      cell.dateKey,
-                      cell.activity,
-                    );
-                    const isTodayCell = cell.dateKey === todayKey;
-                    const isActiveTarget = highlightedDate === cell.dateKey;
-                    return (
-                      <button
-                        key={cell.dateKey}
-                        type="button"
-                        disabled={!hasContent}
-                        title={tooltip}
-                        aria-label={tooltip}
-                        className={
-                          `qj-hm-cell level-${cell.activity.level}` +
-                          (hasContent ? " clickable" : "") +
-                          (isTodayCell ? " is-today" : "") +
-                          (isActiveTarget ? " is-selected" : "")
-                        }
-                        onClick={() => {
-                          if (hasContent) jumpToDate(cell.dateKey);
-                        }}
-                      />
-                    );
-                  })}
-                </div>
+        {/* Card 5: 当日闪念（按需显示：仅当天有闪念时出现） */}
+        {daySuiji && daySuiji.entries.length > 0 && (
+          <section className="qj-hub-card qj-hub-suiji-card" aria-label="当日闪念">
+            <div className="qj-hub-card-head">
+              <span className="qj-hub-card-title">
+                <Sparkles size={13} />
+                <span>当日闪念 ({daySuiji.entries.length})</span>
+              </span>
+              <div className="qj-hub-suiji-actions">
+                {onGenerateDailyReport && (
+                  <button
+                    type="button"
+                    className="qj-hub-card-action"
+                    onClick={handleSummarizeSuijiToDaily}
+                  >
+                    <span>汇总进每日笔记</span>
+                  </button>
+                )}
+                {onOpenSuijiDate && (
+                  <button
+                    type="button"
+                    className="qj-hub-card-action"
+                    onClick={() => onOpenSuijiDate(selectedDate)}
+                  >
+                    <span>查看闪念</span>
+                    <ArrowRight size={12} />
+                  </button>
+                )}
               </div>
-            ))}
-          </div>
-
-          <div className="qj-hm-footer">
-            <div className="qj-hm-legend">
-              <span>少</span>
-              <span className="qj-hm-cell level-0" />
-              <span className="qj-hm-cell level-1" />
-              <span className="qj-hm-cell level-2" />
-              <span className="qj-hm-cell level-3" />
-              <span className="qj-hm-cell level-4" />
-              <span>多</span>
             </div>
-            <span className="qj-hm-hint">点击有记录的日期快速跳转</span>
-          </div>
-        </aside>
+            <div className="qj-hub-suiji-list">
+              {daySuiji.entries.slice(0, 5).map((entry) => (
+                <div key={entry.id} className="qj-hub-suiji-item">
+                  <span className="qj-hub-suiji-time">{entry.time}</span>
+                  <span className="qj-hub-suiji-text">
+                    {suijiReportLine(entry.content) || entry.content.trim()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
         )}
       </div>
-    </main>
+
+      {android && (
+        <button
+          type="button"
+          className="and-fab"
+          aria-label="新建日程"
+          title="新建日程"
+          onClick={() => {
+            setScheduleError("");
+            setEditingEvent(null);
+            setScheduleOpen(true);
+          }}
+        >
+          <Plus size={22} />
+        </button>
+      )}
+
+      {scheduleOpen && (
+        <ScheduleDialog
+          defaultDateKey={selectedDate}
+          initialEvent={editingEvent}
+          onClose={() => {
+            setScheduleOpen(false);
+            setEditingEvent(null);
+          }}
+          onResult={handleScheduleResult}
+        />
+      )}
+    </div>
   );
 }

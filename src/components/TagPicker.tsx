@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import { Check, Plus, Star, Tag as TagIcon } from "lucide-react";
 import type { SuijiTagLevel } from "../suiji";
 import { MAX_GLOBAL_TAGS, resolveTagColor } from "../tags";
@@ -133,6 +139,9 @@ export function TagPicker({
   const full = tags.length >= MAX_GLOBAL_TAGS;
 
   useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    // 打开后直接可输入，不必先手动点一下输入框。
+    inputRef.current?.focus();
     const onPointerDown = (event: PointerEvent) => {
       if (!panelRef.current) return;
       if (panelRef.current.contains(event.target as Node)) return;
@@ -150,9 +159,15 @@ export function TagPicker({
   }, [onClose]);
 
   const width = 264;
-  const height = 306;
+  // 浮层真实高度由列表内容决定，挂载后实测一次，避免手算的 306px
+  // 在短视口或间距调整后把底部推到屏幕外。
+  const [panelHeight, setPanelHeight] = useState(306);
+  useLayoutEffect(() => {
+    const measured = panelRef.current?.getBoundingClientRect().height;
+    if (measured && measured > 0) setPanelHeight(measured);
+  }, []);
   const left = Math.max(8, Math.min(x, window.innerWidth - width - 12));
-  const top = Math.max(8, Math.min(y, window.innerHeight - height - 12));
+  const top = Math.max(8, Math.min(y, window.innerHeight - panelHeight - 12));
 
   const submit = () => {
     const clean = draft.trim();
@@ -165,7 +180,9 @@ export function TagPicker({
       ref={panelRef}
       className="qj-tag-picker"
       role="dialog"
+      aria-modal="true"
       aria-label={title}
+      tabIndex={-1}
       style={{ left, top, width }}
       onMouseDown={(event) => event.stopPropagation()}
     >

@@ -1,15 +1,19 @@
-import React from "react";
+import React, { useMemo } from "react";
 import {
   ChevronDown,
   ChevronRight,
   FileText,
   Folder,
   FolderOpen,
+  LayoutGrid,
   MessageSquare,
+  Search,
+  Tag,
 } from "lucide-react";
 import { isDialogPath } from "../folderDirectory";
 import { isSuijiPath } from "../suiji";
 import type { Note } from "../types";
+import { SwipeDeleteRow } from "./SwipeDeleteRow";
 
 export function AndroidFilesView({
   folders,
@@ -19,6 +23,9 @@ export function AndroidFilesView({
   onToggleFolder,
   onOpenFolderDirectory,
   onOpenNote,
+  onDeleteNote,
+  onOpenSearch,
+  onOpenTags,
 }: {
   folders: string[];
   notes: Note[];
@@ -27,16 +34,79 @@ export function AndroidFilesView({
   onToggleFolder: (folderPath: string) => void;
   onOpenFolderDirectory: (folderPath: string) => void;
   onOpenNote: (note: Note) => void;
+  onDeleteNote?: (note: Note) => void | Promise<void>;
+  onOpenSearch?: () => void;
+  onOpenTags?: () => void;
 }) {
+  const rootFolders = useMemo(
+    () => folders.filter((f) => !isSuijiPath(f)),
+    [folders],
+  );
+  const rootNotes = useMemo(
+    () => notes.filter((n) => !isSuijiPath(n.path) && n.format === "qingji"),
+    [notes],
+  );
+
+  const stats = useMemo(() => {
+    let totalNotes = rootNotes.length;
+    for (const f of rootFolders) {
+      const child = folderChildren[f];
+      if (child) {
+        totalNotes += child.notes.filter(
+          (n) => !isSuijiPath(n.path) && n.format === "qingji",
+        ).length;
+      }
+    }
+    return { folderCount: rootFolders.length, noteCount: totalNotes };
+  }, [rootFolders, rootNotes, folderChildren]);
+
+  const renderNoteRow = (n: Note, paddingLeft: number) => {
+    const dialog = isDialogPath(n.path);
+    const row = (
+      <button
+        type="button"
+        className="and-tree-note-btn"
+        style={{ paddingLeft }}
+        onClick={() => onOpenNote(n)}
+      >
+        <span className="and-tree-note-left">
+          <span
+            className={"and-tree-note-icon" + (dialog ? " is-dialog" : "")}
+          >
+            {dialog ? <MessageSquare size={14} /> : <FileText size={14} />}
+          </span>
+          <span className="and-tree-note-info">
+            <span className="and-tree-note-name">{n.name}</span>
+            {dialog && <span className="and-tree-note-badge">问答</span>}
+          </span>
+        </span>
+        <ChevronRight size={14} className="and-tree-note-arrow" />
+      </button>
+    );
+    if (!onDeleteNote) return <React.Fragment key={n.path}>{row}</React.Fragment>;
+    return (
+      <SwipeDeleteRow
+        key={n.path}
+        itemLabel={n.name}
+        onConfirmDelete={() => onDeleteNote(n)}
+        className="and-tree-swipe-item"
+      >
+        {row}
+      </SwipeDeleteRow>
+    );
+  };
+
   const renderLevel = (
     folderList: string[],
     noteList: Note[],
     depth: number,
     visited: Set<string> = new Set(),
   ): React.ReactNode => {
-    const indentPx = 12 + depth * 16;
+    const indentPx = 14 + depth * 18;
     const visibleFolders = folderList.filter((f) => !isSuijiPath(f));
-    const visibleNotes = noteList.filter((n) => !isSuijiPath(n.path));
+    const visibleNotes = noteList.filter(
+      (n) => !isSuijiPath(n.path) && n.format === "qingji",
+    );
     return (
       <>
         {visibleFolders.map((f) => {
@@ -51,8 +121,12 @@ export function AndroidFilesView({
               )
             : [];
           const childNotes = childData
-            ? childData.notes.filter((cn) => !isSuijiPath(cn.path))
+            ? childData.notes.filter(
+                (cn) => !isSuijiPath(cn.path) && cn.format === "qingji",
+              )
             : [];
+          const childCount = childFolders.length + childNotes.length;
+          const isEmptyFolder = Boolean(childData) && childCount === 0;
           const name = f.split("/").pop() || f;
           const dialog = isDialogPath(f);
 
@@ -63,15 +137,23 @@ export function AndroidFilesView({
                   type="button"
                   className="and-tree-folder-btn"
                   style={{ paddingLeft: indentPx }}
-                  aria-expanded={isOpen}
+                  aria-expanded={isEmptyFolder ? undefined : isOpen}
                   onClick={() => onToggleFolder(f)}
                 >
-                  {isOpen ? (
-                    <ChevronDown size={14} color="var(--faint)" />
-                  ) : (
-                    <ChevronRight size={14} color="var(--faint)" />
-                  )}
-                  <span className={"and-tree-badge " + (dialog ? "dialog" : "")}>
+                  <span className="and-tree-chevron">
+                    {!isEmptyFolder &&
+                      (isOpen ? (
+                        <ChevronDown size={14} color="var(--faint)" />
+                      ) : (
+                        <ChevronRight size={14} color="var(--faint)" />
+                      ))}
+                  </span>
+                  <span
+                    className={
+                      "and-tree-badge " +
+                      (dialog ? "dialog" : isOpen ? "open" : "")
+                    }
+                  >
                     {dialog ? (
                       <MessageSquare size={15} />
                     ) : isOpen ? (
@@ -81,72 +163,94 @@ export function AndroidFilesView({
                     )}
                   </span>
                   <span className="tree-label">{name}</span>
+                  {childData && childCount > 0 && (
+                    <span className="and-tree-count">{childCount}</span>
+                  )}
                 </button>
-                <button
-                  type="button"
-                  className="and-tree-dir-chip"
-                  onClick={() => onOpenFolderDirectory(f)}
-                >
-                  目录
-                </button>
+                {!isEmptyFolder && (
+                  <button
+                    type="button"
+                    className="and-tree-dir-chip"
+                    aria-label={`查看 ${name} 目录`}
+                    onClick={() => onOpenFolderDirectory(f)}
+                  >
+                    <LayoutGrid size={12} />
+                    <span>目录</span>
+                  </button>
+                )}
               </div>
               {isOpen &&
                 childData &&
-                (childFolders.length > 0 || childNotes.length > 0 ? (
-                  renderLevel(childFolders, childNotes, depth + 1, nextVisited)
-                ) : (
-                  <div
-                    className="and-tree-empty"
-                    style={{ paddingLeft: indentPx + 28 }}
-                  >
-                    空文件夹
-                  </div>
-                ))}
+                !isEmptyFolder &&
+                renderLevel(childFolders, childNotes, depth + 1, nextVisited)}
             </React.Fragment>
           );
         })}
-        {visibleNotes.map((n) => {
-          const dialog = isDialogPath(n.path);
-          return (
-            <button
-              key={n.path}
-              type="button"
-              className="and-tree-note-btn"
-              style={{ paddingLeft: indentPx + (depth > 0 ? 22 : 6) }}
-              onClick={() => onOpenNote(n)}
-            >
-              <span className="and-tree-note-left">
-                {dialog ? (
-                  <MessageSquare size={14} className="tree-dialog-icon" />
-                ) : (
-                  <FileText size={14} color="var(--faint)" />
-                )}
-                <span className="and-tree-note-name">{n.name}</span>
-              </span>
-            </button>
-          );
-        })}
+        {visibleNotes.map((n) =>
+          renderNoteRow(n, indentPx + (depth > 0 ? 22 : 6)),
+        )}
       </>
     );
   };
 
-  const rootFolders = folders.filter((f) => !isSuijiPath(f));
-  const rootNotes = notes.filter((n) => !isSuijiPath(n.path));
-
   return (
     <div className="and-files-scroll">
-      <header className="and-page-head">
-        <div>
-          <h1>我的笔记</h1>
-          <p className="and-page-sub">点文件夹展开查看，点右侧「目录」快速总览</p>
+      <header className="and-files-header">
+        <div className="and-files-title-group">
+          <h1>文件</h1>
+          <span className="and-files-subtitle">
+            {stats.folderCount} 个文件夹 · {stats.noteCount} 篇笔记
+          </span>
         </div>
+        {onOpenTags && (
+          <button
+            type="button"
+            className="and-files-tag-pill"
+            onClick={onOpenTags}
+          >
+            <Tag size={13} />
+            <span>标签</span>
+          </button>
+        )}
       </header>
 
+      {onOpenSearch && (
+        <button
+          type="button"
+          className="and-files-search-trigger"
+          aria-label="搜索笔记"
+          onClick={onOpenSearch}
+        >
+          <Search size={15} />
+          <span>搜索笔记或文件夹…</span>
+        </button>
+      )}
+
       {rootFolders.length === 0 && rootNotes.length === 0 ? (
-        <p className="hint">当前文件夹为空，点击右下角「+」开始记录。</p>
+        <div className="and-files-empty">
+          <FolderOpen size={30} color="var(--faint)" />
+          <p>当前文件夹为空，点击右下角「+」开始记录</p>
+        </div>
       ) : (
-        <div className="and-tree-card">
-          {renderLevel(rootFolders, rootNotes, 0)}
+        <div className="and-files-sections">
+          {rootFolders.length > 0 && (
+            <section className="and-files-section">
+              <div className="and-files-section-label">文件夹</div>
+              <div className="and-tree-card">
+                {renderLevel(rootFolders, [], 0)}
+              </div>
+            </section>
+          )}
+          {rootNotes.length > 0 && (
+            <section className="and-files-section">
+              <div className="and-files-section-label">
+                笔记 · 左滑可删除
+              </div>
+              <div className="and-tree-card">
+                {rootNotes.map((n) => renderNoteRow(n, 14))}
+              </div>
+            </section>
+          )}
         </div>
       )}
     </div>

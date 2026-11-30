@@ -3,6 +3,7 @@ export type CalendarDayActivity = {
   noteCount: number;
   suijiCount: number;
   taskCount: number;
+  scheduleCount: number;
   totalCount: number;
   level: 0 | 1 | 2 | 3 | 4;
 };
@@ -46,7 +47,7 @@ export function parseDateKey(dateKey: string): Date {
  */
 export function buildYearHeatmapMonths(
   year: number,
-  activityMap: Record<string, CalendarDayActivity>,
+  activityMap: Record<string, CalendarDayActivity> = {},
 ): HeatmapMonthBlock[] {
   const blocks: HeatmapMonthBlock[] = [];
 
@@ -70,6 +71,7 @@ export function buildYearHeatmapMonths(
         noteCount: 0,
         suijiCount: 0,
         taskCount: 0,
+        scheduleCount: 0,
         totalCount: 0,
         level: 0,
       };
@@ -102,6 +104,7 @@ export function formatHeatmapTooltip(
   if (activity.noteCount > 0) parts.push(`${activity.noteCount} 篇笔记`);
   if (activity.suijiCount > 0) parts.push(`${activity.suijiCount} 条闪念`);
   if (activity.taskCount > 0) parts.push(`${activity.taskCount} 项任务`);
+  if (activity.scheduleCount > 0) parts.push(`${activity.scheduleCount} 条日程`);
   return `${dateLabel} · ${parts.join(" · ")}`;
 }
 

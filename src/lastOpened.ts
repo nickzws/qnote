@@ -1,3 +1,4 @@
+import { noteFormatFromFilename, noteNameFromFilename } from "./model";
 import type { Note } from "./types";
 
 export function readLastOpened(
@@ -23,15 +24,11 @@ export function readLastOpened(
     if (parts.some((part) => !part || part === "." || part === ".."))
       return null;
     const filename = parts.pop()!;
-    const format = filename.endsWith(".qnote")
-      ? "qingji"
-      : filename.endsWith(".md")
-        ? "md"
-        : null;
+    const format = noteFormatFromFilename(filename);
     if (!format) return null;
     return {
       path,
-      name: filename.replace(/\.(qnote|md)$/, ""),
+      name: noteNameFromFilename(filename),
       folder: parts.join("/"),
       format,
     };

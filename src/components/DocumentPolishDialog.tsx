@@ -1,6 +1,7 @@
 import { Check, Sparkles, X } from "lucide-react";
 import { POLISH_RULES, type PolishCounts, type PolishRuleId } from "../documentPolish";
 import type { FitWidth } from "../tableOperations";
+import { useDialogFocus } from "./useDialogFocus";
 
 const FIT_LABEL: Record<FitWidth, string> = {
   narrow: "紧凑",
@@ -14,6 +15,7 @@ export function DocumentPolishDialog({
   enabled,
   tableFit,
   onToggle,
+  onToggleAll,
   onApply,
   onClose,
 }: {
@@ -21,10 +23,13 @@ export function DocumentPolishDialog({
   enabled: PolishRuleId[];
   tableFit: FitWidth;
   onToggle: (rule: PolishRuleId) => void;
+  onToggleAll?: () => void;
   onApply: () => void;
   onClose: () => void;
 }) {
   const total = enabled.reduce((sum, rule) => sum + (counts[rule] || 0), 0);
+  const allSelected = enabled.length === POLISH_RULES.length;
+  const panelRef = useDialogFocus<HTMLElement>(onClose);
   return (
     <div
       className="overlay qj-polish-overlay"
@@ -33,6 +38,8 @@ export function DocumentPolishDialog({
       }}
     >
       <section
+        ref={panelRef}
+        tabIndex={-1}
         className="qj-polish-panel"
         role="dialog"
         aria-modal="true"
@@ -62,8 +69,19 @@ export function DocumentPolishDialog({
         </header>
 
         <div className="qj-polish-body">
-          <div className="qj-polish-note">
-            表格宽度将按设置里的「{FIT_LABEL[tableFit]}」档自适应。
+          <div className="qj-polish-toolbar-row">
+            <div className="qj-polish-note">
+              表格宽度将按设置里的「{FIT_LABEL[tableFit]}」档自适应。
+            </div>
+            {onToggleAll && (
+              <button
+                type="button"
+                className="qj-polish-select-all"
+                onClick={onToggleAll}
+              >
+                {allSelected ? "取消全选" : "全选"}
+              </button>
+            )}
           </div>
           <div className="qj-polish-rules" role="group" aria-label="整理规则">
             {POLISH_RULES.map((rule) => {

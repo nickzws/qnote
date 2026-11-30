@@ -1,6 +1,6 @@
 import { lazy, Suspense, useRef, useState } from "react";
 import type { EditorDocBridge } from "../EditorPane";
-import type { EditorStyle, NoteFormat } from "../model";
+import type { EditorStyle } from "../model";
 import type { Data, Note } from "../types";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { toggleZoomOnDoubleClick } from "../windowZoom";
@@ -13,16 +13,19 @@ export function RightNotePane({
   note,
   data,
   readOnly,
-  defaultFormat,
   editorStyle,
   onEditorStyleChange,
   onReload,
   onLibraryChanged,
   onOpenPage,
+  onOpenPageInRight,
+  onSubpageCreated,
   onDeleted,
   onSavedCopy,
   onRenamed,
   onClose,
+  onFloat,
+  qaDefaultCollapsed = false,
 }: {
   /** 双栏中右栏宽度（px）；为空时默认与左栏平分 */
   width?: number | null;
@@ -30,16 +33,19 @@ export function RightNotePane({
   note: Note;
   data: Data;
   readOnly: boolean;
-  defaultFormat: NoteFormat;
   editorStyle: EditorStyle;
   onEditorStyleChange: (style: EditorStyle) => void;
   onReload: () => Promise<boolean>;
   onLibraryChanged: () => Promise<void>;
   onOpenPage: (filename: string) => void;
+  onOpenPageInRight?: (filename: string) => void;
+  onSubpageCreated?: (parentPath: string) => void;
   onDeleted: () => void;
   onSavedCopy: (copy: Data & { path: string }) => void;
   onRenamed: (renamed: Data & { path: string }) => void;
   onClose: () => void;
+  onFloat?: () => void;
+  qaDefaultCollapsed?: boolean;
 }) {
   const asideRef = useRef<HTMLElement>(null);
   const [docBridge, setDocBridge] = useState<EditorDocBridge | null>(null);
@@ -115,7 +121,7 @@ export function RightNotePane({
                       style={{
                         paddingLeft: 8 + Math.max(0, item.level - 1) * 11,
                       }}
-                      title={item.title}
+                      data-hover-full={item.fullTitle || item.title}
                       onClick={() => docBridge.jumpToPos(item.pos)}
                     >
                       {item.title}
@@ -149,10 +155,11 @@ export function RightNotePane({
                 onStatus={() => {}}
                 onReload={onReload}
                 readOnly={readOnly}
-                defaultFormat={defaultFormat}
                 editorStyle={editorStyle}
                 onEditorStyleChange={onEditorStyleChange}
                 onOpenPage={onOpenPage}
+                onOpenPageInRight={onOpenPageInRight}
+                onSubpageCreated={onSubpageCreated}
                 onLibraryChanged={onLibraryChanged}
                 onDeleted={onDeleted}
                 onSavedCopy={onSavedCopy}
@@ -161,6 +168,8 @@ export function RightNotePane({
                 docOutlineOpen={outlineOpen}
                 onToggleDocOutline={toggleOutline}
                 onClosePane={onClose}
+                onFloatPane={onFloat}
+                qaDefaultCollapsed={qaDefaultCollapsed}
               />
             </Suspense>
           </ErrorBoundary>

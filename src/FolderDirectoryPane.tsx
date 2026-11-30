@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownUp,
   BookOpen,
@@ -11,19 +11,29 @@ import {
   Columns2,
   CornerDownLeft,
   FileDown,
+  FilePlus2,
   FolderOpen,
+  Loader2,
+  MessageSquare,
+  Pin,
   Star,
 } from "lucide-react";
 import {
   buildDirectoryMarkdown,
   compareNaturalNames,
-  extractNoteSummary,
+  isDialogPath,
   sortDirectoryNotes,
   type DirectoryEntry,
   type QAItem,
 } from "./folderDirectory";
+import {
+  getCachedDirectoryEntry,
+  loadDirectoryEntry,
+  readPinnedNotePath,
+  writePinnedNotePath,
+} from "./folderDirectoryCache";
 import { loadRecitationProgress } from "./recitation";
-import { listDirectory, readNote } from "./storage";
+import { listDirectory } from "./storage";
 import type { FavoriteEntry } from "./tags";
 import type { Note } from "./types";
 import { SidebarExpandButton } from "./components/SidebarExpandButton";
@@ -42,9 +52,41 @@ type Props = {
   onOpenInRightPane?: (note: Note) => void;
   onExportDirectory: (markdown: string) => Promise<string>;
   onStartRecitation: (items: QAItem[], startIndex?: number) => void;
+  /** 在当前文件夹里新建笔记 / 对话，普通文件夹同样可用 */
+  onCreateNote?: (kind: "normal" | "qa") => void;
   favorites?: FavoriteEntry[];
   onToggleFavorite?: (note: Note) => void;
 };
+
+const MAX_BATCH_EXPAND = 8;
+const SUMMARY_CONCURRENCY = 4;
+const AUTO_ADVANCE_COOLDOWN_MS = 800;
+const AUTO_ADVANCE_ARM_DELAY_MS = 400;
+const AUTO_ADVANCE_DWELL_MS = 260;
+const AUTO_ADVANCE_MAX_STEP_PX = 160;
+const AUTO_ADVANCE_NEXT_VISIBLE_PX = 72;
+const AUTO_ADVANCE_LOOKAHEAD = 6;
+const SCROLL_TOP_OFFSET = 76;
+
+function emptyEntry(note: Note): DirectoryEntry {
+  return { note, headings: [], qaItems: [] };
+}
+
+function findScrollContainer(node: HTMLElement | null): HTMLElement | null {
+  let current = node;
+  while (current) {
+    const style = window.getComputedStyle(current);
+    const overflowY = style.overflowY;
+    if (
+      (overflowY === "auto" || overflowY === "scroll") &&
+      current.scrollHeight > current.clientHeight + 2
+    ) {
+      return current;
+    }
+    current = current.parentElement;
+  }
+  return (document.scrollingElement as HTMLElement | null) ?? null;
+}
 
 function renderInlineHeadingMarkdown(text: string): React.ReactNode {
   const cleaned = text.replace(/^#{1,6}\s+/, "").trim();
@@ -89,18 +131,42 @@ export function FolderDirectoryPane({
   onOpenInRightPane,
   onExportDirectory,
   onStartRecitation,
+  onCreateNote,
   favorites = [],
   onToggleFavorite,
 }: Props) {
   // Strictly load ONLY 1st-level folders and 1st-level notes of the current `folder` (#14/#15)
   const [levelFolders, setLevelFolders] = useState<string[]>([]);
-  const [entries, setEntries] = useState<DirectoryEntry[]>([]);
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [summaries, setSummaries] = useState<Record<string, DirectoryEntry>>({});
+  const [loadingPaths, setLoadingPaths] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
   const [descending, setDescending] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [pinnedPath, setPinnedPath] = useState<string | null>(null);
+  const [activePath, setActivePath] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [batchExpanding, setBatchExpanding] = useState(false);
+  const [reciting, setReciting] = useState(false);
   const [exportHint, setExportHint] = useState("");
   const [loadError, setLoadError] = useState("");
+
+  const mainRef = useRef<HTMLElement | null>(null);
+  const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const folderTokenRef = useRef(0);
+  const summariesRef = useRef<Record<string, DirectoryEntry>>({});
+  const notesRef = useRef<Note[]>([]);
+  const activePathRef = useRef<string | null>(null);
+  const activeSinceRef = useRef(0);
+  const bottomVisibleSinceRef = useRef(0);
+  const lastScrollTopRef = useRef(0);
+  const lastScrollAtRef = useRef(0);
+  const lastAdvanceAtRef = useRef(0);
+  const advancingRef = useRef(false);
+  const pendingScrollPathRef = useRef<string | null>(null);
+  const prefetchForRef = useRef<string | null>(null);
+  const scrollLockUntilRef = useRef(0);
+  const hintTimerRef = useRef<number | null>(null);
 
   const rootName = useMemo(
     () => root.split("/").filter(Boolean).pop() || "我的笔记",
@@ -130,56 +196,303 @@ export function FolderDirectoryPane({
     return list;
   }, [folder, rootName]);
 
+  const showHint = useCallback((message: string, duration = 2200) => {
+    setExportHint(message);
+    if (hintTimerRef.current !== null) {
+      window.clearTimeout(hintTimerRef.current);
+    }
+    hintTimerRef.current = window.setTimeout(() => {
+      setExportHint("");
+      hintTimerRef.current = null;
+    }, duration);
+  }, []);
+
+  const ensureSummary = useCallback(
+    async (note: Note, withSpinner: boolean): Promise<DirectoryEntry> => {
+      const current = summariesRef.current[note.path];
+      if (current) return current;
+      const token = folderTokenRef.current;
+      if (withSpinner) {
+        setLoadingPaths((prev) => ({ ...prev, [note.path]: true }));
+      }
+      try {
+        const entry = await loadDirectoryEntry(android, root, note);
+        if (token === folderTokenRef.current) {
+          setSummaries((prev) =>
+            prev[note.path] ? prev : { ...prev, [note.path]: entry },
+          );
+        }
+        return entry;
+      } finally {
+        if (token === folderTokenRef.current) {
+          setLoadingPaths((prev) => {
+            if (!prev[note.path]) return prev;
+            const next = { ...prev };
+            delete next[note.path];
+            return next;
+          });
+        }
+      }
+    },
+    [android, root],
+  );
+
+  const prefetchAhead = useCallback(
+    async (fromPath: string) => {
+      const token = folderTokenRef.current;
+      const list = notesRef.current;
+      const start = list.findIndex((item) => item.path === fromPath);
+      if (start < 0) return;
+      for (let i = start + 1; i < list.length && i <= start + 2; i++) {
+        const note = list[i];
+        if (summariesRef.current[note.path]) continue;
+        await ensureSummary(note, false);
+        if (token !== folderTokenRef.current) return;
+      }
+    },
+    [ensureSummary],
+  );
+
+  const advanceToNext = useCallback(
+    async (fromPath: string) => {
+      if (advancingRef.current) return;
+      advancingRef.current = true;
+      const token = folderTokenRef.current;
+      const list = notesRef.current;
+      const start = list.findIndex((item) => item.path === fromPath);
+      try {
+        if (start < 0) return;
+        const known = new Map<string, DirectoryEntry>();
+        let found: Note | null = null;
+        const limit = Math.min(list.length - 1, start + AUTO_ADVANCE_LOOKAHEAD);
+        for (let i = start + 1; i <= limit; i++) {
+          const candidate = list[i];
+          let entry =
+            summariesRef.current[candidate.path] ?? known.get(candidate.path);
+          if (!entry) {
+            entry = await ensureSummary(candidate, true);
+          }
+          if (token !== folderTokenRef.current) return;
+          known.set(candidate.path, entry);
+          if (entry.headings.length > 0) {
+            found = candidate;
+            break;
+          }
+        }
+        if (token !== folderTokenRef.current) return;
+        const target = found;
+        if (!target) {
+          showHint("后面暂时没有找到带目录的笔记");
+          return;
+        }
+        lastAdvanceAtRef.current = performance.now();
+        bottomVisibleSinceRef.current = 0;
+        activePathRef.current = target.path;
+        setExpanded((prev) => ({
+          ...prev,
+          [fromPath]: false,
+          [target.path]: true,
+        }));
+        setActivePath(target.path);
+        activeSinceRef.current = performance.now();
+        pendingScrollPathRef.current = target.path;
+        prefetchForRef.current = null;
+      } finally {
+        advancingRef.current = false;
+      }
+    },
+    [ensureSummary, showHint],
+  );
+
+  const handleScrollEvent = useCallback(
+    (event: Event) => {
+      const target = event.target;
+      let scroller: HTMLElement | null = null;
+      if (target === document) {
+        scroller = document.scrollingElement as HTMLElement | null;
+      } else if (target instanceof HTMLElement) {
+        scroller = target;
+      }
+      if (!scroller) return;
+      const rootEl = mainRef.current;
+      if (!rootEl) return;
+      if (
+        scroller !== document.scrollingElement &&
+        !rootEl.contains(scroller) &&
+        !scroller.contains(rootEl)
+      ) {
+        return;
+      }
+      if (
+        scroller !== document.scrollingElement &&
+        scroller.scrollHeight <= scroller.clientHeight + 2
+      ) {
+        return;
+      }
+
+      const active = activePathRef.current;
+      if (!active) return;
+      const activeEl = cardRefs.current.get(active);
+      if (!activeEl) return;
+
+      const top =
+        scroller === document.scrollingElement ? window.scrollY : scroller.scrollTop;
+      const now = performance.now();
+      const previousTop = lastScrollTopRef.current;
+      const previousAt = lastScrollAtRef.current;
+      lastScrollTopRef.current = top;
+      lastScrollAtRef.current = now;
+      if (!previousAt) return;
+      if (now < scrollLockUntilRef.current) {
+        bottomVisibleSinceRef.current = 0;
+        return;
+      }
+
+      const delta = top - previousTop;
+      if (delta <= 0 || delta > AUTO_ADVANCE_MAX_STEP_PX) {
+        bottomVisibleSinceRef.current = 0;
+        return;
+      }
+      if (now - lastAdvanceAtRef.current < AUTO_ADVANCE_COOLDOWN_MS) return;
+      if (now - activeSinceRef.current < AUTO_ADVANCE_ARM_DELAY_MS) return;
+
+      const scrollerRect =
+        scroller === document.scrollingElement
+          ? { top: 0, bottom: window.innerHeight }
+          : scroller.getBoundingClientRect();
+      const viewportHeight = scrollerRect.bottom - scrollerRect.top;
+      if (viewportHeight <= 0) return;
+      const activeRect = activeEl.getBoundingClientRect();
+
+      if (
+        prefetchForRef.current !== active &&
+        activeRect.bottom < scrollerRect.bottom + viewportHeight * 0.9
+      ) {
+        prefetchForRef.current = active;
+        void prefetchAhead(active);
+      }
+
+      const nearEnd =
+        activeRect.bottom <= scrollerRect.bottom + 2 &&
+        activeRect.bottom >= scrollerRect.top;
+      if (!nearEnd) {
+        bottomVisibleSinceRef.current = 0;
+        return;
+      }
+      if (bottomVisibleSinceRef.current === 0) {
+        bottomVisibleSinceRef.current = now;
+        return;
+      }
+      if (now - bottomVisibleSinceRef.current < AUTO_ADVANCE_DWELL_MS) return;
+
+      const list = notesRef.current;
+      const index = list.findIndex((item) => item.path === active);
+      if (index < 0 || index >= list.length - 1) return;
+      const nextEl = cardRefs.current.get(list[index + 1].path);
+      if (!nextEl) return;
+      const nextRect = nextEl.getBoundingClientRect();
+      if (
+        nextRect.top > scrollerRect.bottom - AUTO_ADVANCE_NEXT_VISIBLE_PX ||
+        nextRect.top < scrollerRect.top
+      ) {
+        return;
+      }
+
+      void advanceToNext(active);
+    },
+    [advanceToNext, prefetchAhead],
+  );
+
   useEffect(() => {
-    let active = true;
+    document.addEventListener("scroll", handleScrollEvent, true);
+    return () => document.removeEventListener("scroll", handleScrollEvent, true);
+  }, [handleScrollEvent]);
+
+  useEffect(() => {
+    return () => {
+      if (hintTimerRef.current !== null) {
+        window.clearTimeout(hintTimerRef.current);
+        hintTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const token = ++folderTokenRef.current;
+    cardRefs.current.clear();
+    prefetchForRef.current = null;
+    pendingScrollPathRef.current = null;
+    activePathRef.current = null;
+    bottomVisibleSinceRef.current = 0;
+    activeSinceRef.current = 0;
+    lastScrollTopRef.current = 0;
+    lastScrollAtRef.current = 0;
+    lastAdvanceAtRef.current = 0;
+    scrollLockUntilRef.current = 0;
+    advancingRef.current = false;
+    if (hintTimerRef.current !== null) {
+      window.clearTimeout(hintTimerRef.current);
+      hintTimerRef.current = null;
+    }
+
     setLoading(true);
     setExportHint("");
     setLoadError("");
+    setNotes([]);
+    setLevelFolders([]);
+    setSummaries({});
+    setLoadingPaths({});
+    setExpanded({});
+    setPinnedPath(null);
+    setActivePath(null);
 
     const loadCurrentLevel = async () => {
       try {
         const listing = await listDirectory(android, root, folder);
-        if (!active) return;
+        if (!alive || token !== folderTokenRef.current) return;
 
         // Only 1st-level subfolders (do NOT eagerly recurse into 2nd-level folders)
         const directFolders = listing.folders.filter(
           (f) => (f.split("/").pop() || "").toLowerCase() !== "assets",
         );
-        setLevelFolders(directFolders);
-
-        // Only 1st-level notes in the current folder
         const sorted = sortDirectoryNotes(listing.notes);
-        const noteResults = await Promise.all(
-          sorted.map(async (note) => {
-            try {
-              const data = await readNote(android, root, note.path);
-              return extractNoteSummary(note, data.content);
-            } catch (e) {
-              return {
-                note,
-                headings: [],
-                qaItems: [],
-                error: e instanceof Error ? e.message : String(e),
-              } satisfies DirectoryEntry;
-            }
-          }),
-        );
-        if (!active) return;
-        setEntries(noteResults);
+        setLevelFolders(directFolders);
+        setNotes(sorted);
         setLoading(false);
-        setExpanded({});
+
+        const pinned = readPinnedNotePath(root, folder);
+        const pinnedNote = pinned
+          ? sorted.find((note) => note.path === pinned)
+          : undefined;
+        if (pinned && !pinnedNote) {
+          writePinnedNotePath(root, folder, null);
+        }
+        if (!pinnedNote) return;
+
+        setPinnedPath(pinnedNote.path);
+        setLoadingPaths({ [pinnedNote.path]: true });
+        const entry = await loadDirectoryEntry(android, root, pinnedNote);
+        if (!alive || token !== folderTokenRef.current) return;
+        setSummaries({ [pinnedNote.path]: entry });
+        setLoadingPaths({});
+        setExpanded({ [pinnedNote.path]: true });
+        setActivePath(pinnedNote.path);
+        activePathRef.current = pinnedNote.path;
+        activeSinceRef.current = performance.now();
+        pendingScrollPathRef.current = pinnedNote.path;
       } catch (e) {
-        if (!active) return;
+        if (!alive || token !== folderTokenRef.current) return;
         setLoadError(e instanceof Error ? e.message : String(e));
         setLevelFolders([]);
-        setEntries([]);
+        setNotes([]);
         setLoading(false);
       }
     };
 
     void loadCurrentLevel();
     return () => {
-      active = false;
+      alive = false;
     };
   }, [root, folder, android]);
 
@@ -190,24 +503,62 @@ export function FolderDirectoryPane({
     return descending ? list.reverse() : list;
   }, [levelFolders, descending]);
 
-  const visibleEntries = useMemo(
-    () => (descending ? [...entries].reverse() : entries),
-    [entries, descending],
+  const visibleNotes = useMemo(
+    () => (descending ? [...notes].reverse() : notes),
+    [notes, descending],
   );
 
+  notesRef.current = visibleNotes;
+  summariesRef.current = summaries;
+  activePathRef.current = activePath;
+
+  useEffect(() => {
+    const target = pendingScrollPathRef.current;
+    if (!target) return;
+    const el = cardRefs.current.get(target);
+    if (!el) return;
+    pendingScrollPathRef.current = null;
+    const scroller = findScrollContainer(el);
+    const scrollerTop = scroller ? scroller.getBoundingClientRect().top : 0;
+    const baseTop = scroller ? scroller.scrollTop : window.scrollY;
+    const top = Math.max(
+      0,
+      baseTop + el.getBoundingClientRect().top - scrollerTop - SCROLL_TOP_OFFSET,
+    );
+    lastScrollTopRef.current = top;
+    lastScrollAtRef.current = performance.now();
+    scrollLockUntilRef.current = performance.now() + 900;
+    if (scroller) {
+      scroller.scrollTo({ top, behavior: "smooth" });
+    } else {
+      window.scrollTo({ top, behavior: "smooth" });
+    }
+  }, [activePath, expanded]);
+
+  const allLoadedSummaries = useMemo(
+    () =>
+      visibleNotes
+        .map((note) => summaries[note.path])
+        .filter((entry): entry is DirectoryEntry => Boolean(entry)),
+    [visibleNotes, summaries],
+  );
+
+  const allLoaded =
+    visibleNotes.length > 0 && allLoadedSummaries.length === visibleNotes.length;
+
   const allQAItems = useMemo(
-    () => visibleEntries.flatMap((e) => e.qaItems),
-    [visibleEntries],
+    () => allLoadedSummaries.flatMap((entry) => entry.qaItems),
+    [allLoadedSummaries],
   );
 
   const mdCount = useMemo(
-    () => visibleEntries.filter((e) => e.note.format === "md").length,
-    [visibleEntries],
+    () => visibleNotes.filter((note) => note.format === "md").length,
+    [visibleNotes],
   );
 
   const progress = useMemo(
     () => loadRecitationProgress(root, folder),
-    [root, folder, entries.length],
+    [root, folder, notes.length],
   );
 
   const masteredSet = useMemo(
@@ -216,55 +567,158 @@ export function FolderDirectoryPane({
   );
 
   const masteredCount = useMemo(
-    () => allQAItems.filter((i) => masteredSet.has(i.id)).length,
+    () => allQAItems.filter((item) => masteredSet.has(item.id)).length,
     [allQAItems, masteredSet],
+  );
+
+  const loadAllEntries = useCallback(
+    async (list: Note[]): Promise<DirectoryEntry[]> => {
+      const token = folderTokenRef.current;
+      const loaded = new Map<string, DirectoryEntry>();
+      const missing = list.filter((note) => !summariesRef.current[note.path]);
+      let cursor = 0;
+      const workerCount = Math.min(SUMMARY_CONCURRENCY, missing.length);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (cursor < missing.length) {
+          const note = missing[cursor++];
+          const entry = await ensureSummary(note, false);
+          if (token !== folderTokenRef.current) return;
+          loaded.set(note.path, entry);
+        }
+      });
+      await Promise.all(workers);
+      return list.map(
+        (note) =>
+          summariesRef.current[note.path] ??
+          loaded.get(note.path) ??
+          getCachedDirectoryEntry(root, note) ??
+          emptyEntry(note),
+      );
+    },
+    [ensureSummary],
   );
 
   const handleExport = async () => {
     if (exporting) return;
+    const token = folderTokenRef.current;
     setExporting(true);
     setExportHint("");
     try {
-      const md = buildDirectoryMarkdown(folderTitle, visibleEntries);
+      setExportHint("正在整理全部目录…");
+      const entries = await loadAllEntries(visibleNotes);
+      if (token !== folderTokenRef.current) return;
+      const md = buildDirectoryMarkdown(folderTitle, entries);
       const target = await onExportDirectory(md);
-      setExportHint(`已导出 ${target}`);
+      if (token !== folderTokenRef.current) return;
+      showHint(`已导出 ${target}`, 4000);
     } catch (e) {
-      setExportHint(e instanceof Error ? e.message : String(e));
+      showHint(e instanceof Error ? e.message : String(e), 4000);
     } finally {
       setExporting(false);
     }
   };
 
-  const MAX_BATCH_EXPAND = 8;
+  const handleStartRecitation = async () => {
+    if (reciting) return;
+    const token = folderTokenRef.current;
+    setReciting(true);
+    showHint("正在整理全部目录…");
+    try {
+      const entries = await loadAllEntries(visibleNotes);
+      if (token !== folderTokenRef.current) return;
+      const items = entries.flatMap((entry) => entry.qaItems);
+      if (items.length === 0) {
+        showHint("本文件夹暂无知识点");
+        return;
+      }
+      onStartRecitation(items, 0);
+    } finally {
+      setReciting(false);
+    }
+  };
+
   const anyExpanded = useMemo(
-    () => visibleEntries.some((e) => Boolean(expanded[e.note.path])),
-    [visibleEntries, expanded],
+    () => visibleNotes.some((note) => Boolean(expanded[note.path])),
+    [visibleNotes, expanded],
   );
-  const handleToggleExpandAll = () => {
+
+  const handleToggleExpandAll = async () => {
     if (anyExpanded) {
       setExpanded({});
+      setActivePath(null);
+      activePathRef.current = null;
       setExportHint("");
       return;
     }
-    const next: Record<string, boolean> = {};
-    const limit = Math.min(visibleEntries.length, MAX_BATCH_EXPAND);
-    for (let i = 0; i < limit; i++) {
-      next[visibleEntries[i].note.path] = true;
+    if (batchExpanding) return;
+    const token = folderTokenRef.current;
+    const targets = visibleNotes.slice(0, MAX_BATCH_EXPAND);
+    setBatchExpanding(true);
+    try {
+      await Promise.all(targets.map((note) => ensureSummary(note, true)));
+      if (token !== folderTokenRef.current) return;
+      const next: Record<string, boolean> = {};
+      for (const note of targets) next[note.path] = true;
+      setExpanded(next);
+      setActivePath(null);
+      activePathRef.current = null;
+      if (visibleNotes.length > MAX_BATCH_EXPAND) {
+        showHint(
+          `为保证流畅，已展开前 ${MAX_BATCH_EXPAND} 篇（共 ${visibleNotes.length} 篇）`,
+        );
+      } else {
+        setExportHint("");
+      }
+    } finally {
+      setBatchExpanding(false);
     }
-    setExpanded(next);
-    if (visibleEntries.length > MAX_BATCH_EXPAND) {
-      setExportHint(
-        `为保证流畅，已展开前 ${MAX_BATCH_EXPAND} 篇（共 ${visibleEntries.length} 篇）`,
-      );
-    } else {
-      setExportHint("");
+  };
+
+  const handleToggleExpanded = async (note: Note) => {
+    if (expanded[note.path]) {
+      setExpanded((prev) => ({ ...prev, [note.path]: false }));
+      if (activePath === note.path) {
+        setActivePath(null);
+        activePathRef.current = null;
+      }
+      return;
     }
+    const token = folderTokenRef.current;
+    await ensureSummary(note, true);
+    if (token !== folderTokenRef.current) return;
+    setExpanded((prev) => ({ ...prev, [note.path]: true }));
+    setActivePath(note.path);
+    activePathRef.current = note.path;
+    activeSinceRef.current = performance.now();
+    bottomVisibleSinceRef.current = 0;
+    prefetchForRef.current = null;
+  };
+
+  const handleTogglePin = async (note: Note) => {
+    if (pinnedPath === note.path) {
+      writePinnedNotePath(root, folder, null);
+      setPinnedPath(null);
+      return;
+    }
+    writePinnedNotePath(root, folder, note.path);
+    setPinnedPath(note.path);
+    if (!expanded[note.path]) {
+      const token = folderTokenRef.current;
+      await ensureSummary(note, true);
+      if (token !== folderTokenRef.current) return;
+      setExpanded((prev) => ({ ...prev, [note.path]: true }));
+    }
+    setActivePath(note.path);
+    activePathRef.current = note.path;
+    activeSinceRef.current = performance.now();
+    bottomVisibleSinceRef.current = 0;
+    prefetchForRef.current = null;
   };
 
   const parentFolder = folder ? folder.split("/").slice(0, -1).join("/") : null;
 
   return (
-    <main className="workspace-card">
+    <main ref={mainRef} className="workspace-card">
       <div
         className="pen-top-nav"
         data-tauri-drag-region="deep"
@@ -305,14 +759,15 @@ export function FolderDirectoryPane({
         </div>
         <div className="actions">
           {exportHint && <span className="dir-toast">{exportHint}</span>}
-          {visibleEntries.length > 0 && (
+          {visibleNotes.length > 0 && (
             <button
               type="button"
-              onClick={handleToggleExpandAll}
+              disabled={batchExpanding}
+              onClick={() => void handleToggleExpandAll()}
               title={
                 anyExpanded
                   ? "收起全部小节目录"
-                  : visibleEntries.length > MAX_BATCH_EXPAND
+                  : visibleNotes.length > MAX_BATCH_EXPAND
                     ? `一键展开前 ${MAX_BATCH_EXPAND} 篇目录`
                     : "一键展开全部目录"
               }
@@ -325,7 +780,7 @@ export function FolderDirectoryPane({
               ) : (
                 <>
                   <ChevronsUpDown size={13} />
-                  <span>一键展开</span>
+                  <span>{batchExpanding ? "正在读取…" : "一键展开"}</span>
                 </>
               )}
             </button>
@@ -341,22 +796,31 @@ export function FolderDirectoryPane({
           {!android && (
             <button
               type="button"
-              disabled={exporting || visibleEntries.length === 0}
+              disabled={exporting || visibleNotes.length === 0}
               onClick={() => void handleExport()}
             >
               <FileDown size={13} />
-              {exporting ? "正在导出…" : "导出 MD 目录"}
+              {exporting ? "正在导出…" : "导出目录笔记"}
             </button>
           )}
-          {allQAItems.length > 0 && (
+          {visibleNotes.length > 0 && (!allLoaded || allQAItems.length > 0) && (
             <button
               type="button"
               className="accent-btn"
-              onClick={() => onStartRecitation(allQAItems, 0)}
-              title={`共 ${allQAItems.length} 个知识点`}
+              disabled={reciting}
+              onClick={() => void handleStartRecitation()}
+              title={
+                allLoaded
+                  ? `共 ${allQAItems.length} 个知识点`
+                  : "点击后统计全部目录中的知识点"
+              }
             >
               <BookOpen size={13} />
-              背诵模式 ({allQAItems.length})
+              {reciting
+                ? "正在统计…"
+                : allLoaded
+                  ? `背诵模式 (${allQAItems.length})`
+                  : "背诵模式"}
             </button>
           )}
         </div>
@@ -371,23 +835,49 @@ export function FolderDirectoryPane({
             {sortedFolders.length > 0
               ? ` · ${sortedFolders.length} 个子文件夹`
               : ""}
-            {` · ${visibleEntries.length} 篇笔记`}
+            {` · ${visibleNotes.length} 篇笔记`}
             {mdCount > 0 ? `（含 ${mdCount} 篇 .md）` : ""}
-            {allQAItems.length > 0
+            {allLoaded && allQAItems.length > 0
               ? ` · ${allQAItems.length} 个知识点 · 已掌握 ${masteredCount}`
               : ""}
           </p>
+          {onCreateNote && (
+            <div className="dir-create-row">
+              {!isDialogPath(folder) && (
+                <button
+                  type="button"
+                  className="dir-create-btn"
+                  onClick={() => onCreateNote("normal")}
+                >
+                  <FilePlus2 size={14} />
+                  <span>新建笔记</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="dir-create-btn is-accent"
+                onClick={() => onCreateNote("qa")}
+              >
+                <MessageSquare size={14} />
+                <span>新建问答</span>
+              </button>
+            </div>
+          )}
         </header>
 
         {loadError && <p className="error">{loadError}</p>}
 
         {loading &&
-        visibleEntries.length === 0 &&
+        visibleNotes.length === 0 &&
         sortedFolders.length === 0 ? (
           <p className="hint">正在读取当前文件夹目录…</p>
-        ) : visibleEntries.length === 0 && sortedFolders.length === 0 ? (
+        ) : visibleNotes.length === 0 && sortedFolders.length === 0 ? (
           <p className="hint">
-            当前文件夹还没有笔记或子文件夹，点击左侧「+」新建第一篇笔记。
+            {onCreateNote
+              ? isDialogPath(folder)
+                ? "当前问答文件夹还没有内容，点上方「新建问答」开始。"
+                : "当前文件夹还没有内容，点上方「新建笔记」或「新建问答」开始。"
+              : "当前文件夹还没有笔记或子文件夹，点击左侧「+」新建第一篇笔记。"}
           </p>
         ) : (
           <div className="dir-list">
@@ -412,66 +902,93 @@ export function FolderDirectoryPane({
               </div>
             )}
 
-            {visibleEntries.map((entry, idx) => {
-              const isOpen = Boolean(expanded[entry.note.path]);
+            {visibleNotes.map((note, idx) => {
+              const entry = summaries[note.path];
+              const isOpen = Boolean(expanded[note.path]);
+              const isLoading = Boolean(loadingPaths[note.path]);
+              const isPinned = pinnedPath === note.path;
               const num = String(idx + 1).padStart(2, "0");
-              const entryMastered = entry.qaItems.filter((q) =>
-                masteredSet.has(q.id),
-              ).length;
+              const entryMastered = entry
+                ? entry.qaItems.filter((q) => masteredSet.has(q.id)).length
+                : 0;
               return (
                 <section
-                  key={entry.note.path}
+                  key={note.path}
+                  ref={(el) => {
+                    if (el) cardRefs.current.set(note.path, el);
+                    else cardRefs.current.delete(note.path);
+                  }}
                   className={`dir-card ${isOpen ? "expanded" : ""}`}
                 >
                   <div className="dir-card-head">
                     <button
                       type="button"
                       className="dir-card-title-btn"
-                      onClick={() => onOpenNote(entry.note)}
+                      onClick={() => onOpenNote(note)}
                     >
                       <span className="dir-card-index">{num}</span>
-                      <span className="dir-card-title">{entry.note.name}</span>
-                      {entry.note.format === "md" && (
+                      <span className="dir-card-title">{note.name}</span>
+                      {note.format === "md" && (
                         <span className="format-pill">.md</span>
                       )}
                     </button>
                     <div className="dir-card-right">
-                      <span className="dir-card-stats">
-                        {entry.headings.length} 个小节
-                        {entry.qaItems.length > 0
-                          ? ` · ${entry.qaItems.length} 个知识点`
-                          : ""}
-                      </span>
-                      {entry.qaItems.length > 0 && (
+                      {entry && (
+                        <span className="dir-card-stats">
+                          {entry.headings.length} 个小节
+                          {entry.qaItems.length > 0
+                            ? ` · ${entry.qaItems.length} 个知识点`
+                            : ""}
+                        </span>
+                      )}
+                      {entry && entry.qaItems.length > 0 && (
                         <span className="dir-mastered-pill">
                           已掌握 {entryMastered}
                         </span>
                       )}
+                      <button
+                        type="button"
+                        className={
+                          "dir-card-toggle dir-pin-toggle" +
+                          (isPinned ? " active" : "")
+                        }
+                        title={
+                          isPinned
+                            ? "取消钉住"
+                            : "钉住此篇，打开文件夹时默认展开"
+                        }
+                        aria-label={isPinned ? "取消钉住" : "钉住此篇"}
+                        aria-pressed={isPinned}
+                        onClick={() => void handleTogglePin(note)}
+                      >
+                        <Pin
+                          size={14}
+                          fill={isPinned ? "currentColor" : "none"}
+                        />
+                      </button>
                       {onToggleFavorite && (
                         <button
                           type="button"
                           className={
                             "dir-card-toggle dir-fav-toggle" +
-                            (favoritePathSet.has(entry.note.path)
-                              ? " active"
-                              : "")
+                            (favoritePathSet.has(note.path) ? " active" : "")
                           }
                           title={
-                            favoritePathSet.has(entry.note.path)
+                            favoritePathSet.has(note.path)
                               ? "取消收藏"
                               : "收藏"
                           }
                           aria-label={
-                            favoritePathSet.has(entry.note.path)
+                            favoritePathSet.has(note.path)
                               ? "取消收藏"
                               : "收藏"
                           }
-                          onClick={() => onToggleFavorite(entry.note)}
+                          onClick={() => onToggleFavorite(note)}
                         >
                           <Star
                             size={14}
                             fill={
-                              favoritePathSet.has(entry.note.path)
+                              favoritePathSet.has(note.path)
                                 ? "currentColor"
                                 : "none"
                             }
@@ -483,45 +1000,56 @@ export function FolderDirectoryPane({
                           type="button"
                           className="dir-card-toggle"
                           title="在右侧边栏打开"
-                          aria-label={`在右侧边栏打开 ${entry.note.name}`}
-                          onClick={() => onOpenInRightPane(entry.note)}
+                          aria-label={`在右侧边栏打开 ${note.name}`}
+                          onClick={() => onOpenInRightPane(note)}
                         >
                           <Columns2 size={14} />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="dir-card-toggle"
-                        aria-label={isOpen ? "收起小节" : "展开小节"}
-                        onClick={() =>
-                          setExpanded((prev) => ({
-                            ...prev,
-                            [entry.note.path]: !prev[entry.note.path],
-                          }))
-                        }
-                      >
-                        {isOpen ? (
-                          <ChevronUp size={16} />
-                        ) : (
-                          <ChevronDown size={16} />
-                        )}
-                      </button>
+                      {!entry || entry.headings.length > 0 || entry.error ? (
+                        <button
+                          type="button"
+                          className="dir-card-toggle"
+                          aria-label={isOpen ? "收起小节" : "展开小节"}
+                          disabled={isLoading}
+                          onClick={() => void handleToggleExpanded(note)}
+                        >
+                          {isLoading ? (
+                            <Loader2 size={15} className="qj-spin" />
+                          ) : isOpen ? (
+                            <ChevronUp size={16} />
+                          ) : (
+                            <ChevronDown size={16} />
+                          )}
+                        </button>
+                      ) : (
+                        <span
+                          className="dir-card-toggle-spacer"
+                          aria-hidden="true"
+                        />
+                      )}
                     </div>
                   </div>
                   {isOpen && (
                     <div className="dir-headings">
                       <div className="dir-sub-label">本章目录</div>
-                      {entry.headings.length === 0 ? (
+                      {!entry ? (
                         <div className="dir-empty-headings">
-                          暂无文内标题，点击上方标题打开正文
+                          正在读取本章目录…
+                        </div>
+                      ) : entry.headings.length === 0 ? (
+                        <div className="dir-empty-headings">
+                          {entry.error
+                            ? `目录读取失败：${entry.error}`
+                            : "暂无文内标题，点击上方标题打开正文"}
                         </div>
                       ) : (
                         entry.headings.map((h, hIdx) => (
                           <button
-                            key={`${entry.note.path}-h-${hIdx}`}
+                            key={`${note.path}-h-${hIdx}`}
                             type="button"
                             className={`dir-heading-item level-${h.level}`}
-                            onClick={() => onOpenNote(entry.note, h.text)}
+                            onClick={() => onOpenNote(note, h.text)}
                           >
                             <span
                               className={`dir-heading-bullet level-${h.level}`}
@@ -541,7 +1069,8 @@ export function FolderDirectoryPane({
 
         <footer className="dir-footer">
           <div>
-            {allQAItems.length > 0 &&
+            {allLoaded &&
+              allQAItems.length > 0 &&
               progress.lastIndex > 0 &&
               progress.lastIndex < allQAItems.length && (
                 <button

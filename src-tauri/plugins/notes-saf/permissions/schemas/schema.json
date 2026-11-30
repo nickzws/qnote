@@ -307,6 +307,30 @@
           "markdownDescription": "Denies the create_directory command without any pre-configured scope."
         },
         {
+          "description": "Enables the delete_note command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-delete-note",
+          "markdownDescription": "Enables the delete_note command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the delete_note command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-delete-note",
+          "markdownDescription": "Denies the delete_note command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_assets command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-assets",
+          "markdownDescription": "Enables the list_assets command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_assets command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-assets",
+          "markdownDescription": "Denies the list_assets command without any pre-configured scope."
+        },
+        {
           "description": "Enables the list_directory command without any pre-configured scope.",
           "type": "string",
           "const": "allow-list-directory",
@@ -331,6 +355,18 @@
           "markdownDescription": "Denies the list_notes command without any pre-configured scope."
         },
         {
+          "description": "Enables the notify_sync command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-notify-sync",
+          "markdownDescription": "Enables the notify_sync command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the notify_sync command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-notify-sync",
+          "markdownDescription": "Denies the notify_sync command without any pre-configured scope."
+        },
+        {
           "description": "Enables the pick command without any pre-configured scope.",
           "type": "string",
           "const": "allow-pick",
@@ -341,6 +377,18 @@
           "type": "string",
           "const": "deny-pick",
           "markdownDescription": "Denies the pick command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the pick_and_import_image command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pick-and-import-image",
+          "markdownDescription": "Enables the pick_and_import_image command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pick_and_import_image command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pick-and-import-image",
+          "markdownDescription": "Denies the pick_and_import_image command without any pre-configured scope."
         },
         {
           "description": "Enables the read_asset command without any pre-configured scope.",
@@ -355,6 +403,18 @@
           "markdownDescription": "Denies the read_asset command without any pre-configured scope."
         },
         {
+          "description": "Enables the read_asset_b64 command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-read-asset-b64",
+          "markdownDescription": "Enables the read_asset_b64 command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the read_asset_b64 command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-read-asset-b64",
+          "markdownDescription": "Denies the read_asset_b64 command without any pre-configured scope."
+        },
+        {
           "description": "Enables the read_note command without any pre-configured scope.",
           "type": "string",
           "const": "allow-read-note",
@@ -365,6 +425,18 @@
           "type": "string",
           "const": "deny-read-note",
           "markdownDescription": "Denies the read_note command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the write_asset_b64 command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-write-asset-b64",
+          "markdownDescription": "Enables the write_asset_b64 command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the write_asset_b64 command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-write-asset-b64",
+          "markdownDescription": "Denies the write_asset_b64 command without any pre-configured scope."
         },
         {
           "description": "Enables the write_note command without any pre-configured scope.",
@@ -379,10 +451,10 @@
           "markdownDescription": "Denies the write_note command without any pre-configured scope."
         },
         {
-          "description": "Read and write access to a user-selected Android document tree\n#### This default permission set includes:\n\n- `allow-pick`\n- `allow-list-directory`\n- `allow-list-notes`\n- `allow-read-note`\n- `allow-read-asset`\n- `allow-write-note`\n- `allow-create-directory`",
+          "description": "Read and write access to a user-selected Android document tree\n#### This default permission set includes:\n\n- `allow-pick`\n- `allow-list-directory`\n- `allow-list-notes`\n- `allow-read-note`\n- `allow-read-asset`\n- `allow-write-note`\n- `allow-create-directory`\n- `allow-delete-note`\n- `allow-notify-sync`\n- `allow-pick-and-import-image`\n- `allow-list-assets`\n- `allow-read-asset-b64`\n- `allow-write-asset-b64`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Read and write access to a user-selected Android document tree\n#### This default permission set includes:\n\n- `allow-pick`\n- `allow-list-directory`\n- `allow-list-notes`\n- `allow-read-note`\n- `allow-read-asset`\n- `allow-write-note`\n- `allow-create-directory`"
+          "markdownDescription": "Read and write access to a user-selected Android document tree\n#### This default permission set includes:\n\n- `allow-pick`\n- `allow-list-directory`\n- `allow-list-notes`\n- `allow-read-note`\n- `allow-read-asset`\n- `allow-write-note`\n- `allow-create-directory`\n- `allow-delete-note`\n- `allow-notify-sync`\n- `allow-pick-and-import-image`\n- `allow-list-assets`\n- `allow-read-asset-b64`\n- `allow-write-asset-b64`"
         }
       ]
     }

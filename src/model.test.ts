@@ -3,17 +3,16 @@ import {
   decodeDocument,
   emptyDocument,
   encodeDocument,
-  readDefaultFormat,
   readEditorStyle,
   preservesOriginal,
+  migrateDocument,
+  NOTE_EXTENSION,
+  isQingjiNoteFilename,
+  noteFormatFromFilename,
+  noteNameFromFilename,
 } from "./model";
 
 describe("轻记文件格式", () => {
-  it("新建默认自有格式，设置后可选 Markdown", () => {
-    expect(readDefaultFormat(null)).toBe("qingji");
-    expect(readDefaultFormat("markdown")).toBe("markdown");
-    expect(readDefaultFormat("bad")).toBe("qingji");
-  });
   it("编辑器排版风格默认为当前格式，可选飞书格式", () => {
     expect(readEditorStyle(null)).toBe("default");
     expect(readEditorStyle("feishu")).toBe("feishu");
@@ -60,5 +59,85 @@ describe("轻记文件格式", () => {
       }),
     ).toBe(false);
     expect(preservesOriginal(["a", "b"], ["a"])).toBe(false);
+  });
+  it("允许 ProseMirror 合并相邻同类文本节点或重排 marks，不误报不支持的内容", () => {
+    const original = {
+      type: "paragraph",
+      content: [
+        { type: "text", text: "交互设计" },
+        { type: "text", text: " · " },
+        {
+          type: "text",
+          text: "重点",
+          marks: [
+            { type: "bold" },
+            { type: "highlight", attrs: { color: "#FEF0C7" } },
+          ],
+        },
+      ],
+    };
+    const normalized = {
+      type: "paragraph",
+      content: [
+        { type: "text", text: "交互设计 · " },
+        {
+          type: "text",
+          text: "重点",
+          marks: [
+            { type: "highlight", attrs: { color: "#FEF0C7" } },
+            { type: "bold" },
+          ],
+        },
+      ],
+    };
+    expect(preservesOriginal(original, normalized)).toBe(true);
+    // 如果丢掉了某个 mark，仍然必须拦截保护
+    expect(
+      preservesOriginal(original, {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "交互设计 · " },
+          { type: "text", text: "重点", marks: [{ type: "bold" }] },
+        ],
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("笔记扩展名口径", () => {
+  it("新建与写入统一为 .qn", () => {
+    expect(NOTE_EXTENSION).toBe(".qn");
+    expect(noteFormatFromFilename("新笔记.qn")).toBe("qingji");
+    expect(noteNameFromFilename("新笔记.qn")).toBe("新笔记");
+    expect(noteFormatFromFilename("笔记.md")).toBe("md");
+    expect(noteFormatFromFilename("图片.png")).toBeNull();
+  });
+
+  it("旧扩展名不再识别，避免多格式并存", () => {
+    for (const filename of ["旧笔记.qnote", "更旧.qingji"]) {
+      expect(isQingjiNoteFilename(filename)).toBe(false);
+      expect(noteFormatFromFilename(filename)).toBeNull();
+    }
+  });
+});
+
+describe("格式迁移入口", () => {
+  it("当前版本 v1 原样通过", () => {
+    expect(decodeDocument(JSON.stringify(emptyDocument())).version).toBe(1);
+  });
+
+  it("未来版本给出明确提示，而不是笼统地报格式损坏", () => {
+    const future = JSON.stringify({
+      format: "qingji",
+      version: 2,
+      content: { type: "doc", content: [{ type: "paragraph" }] },
+    });
+    expect(() => decodeDocument(future)).toThrow(/版本 2 高于当前应用支持的版本 1/);
+    expect(() => migrateDocument({ version: 2 })).toThrow(/请升级应用/);
+  });
+
+  it("缺版本与损坏文件仍给出清晰错误", () => {
+    expect(() => decodeDocument("{}")).toThrow(/不受支持或已损坏/);
+    expect(() => migrateDocument(null)).toThrow(/不是有效的轻记文件/);
   });
 });

@@ -410,7 +410,7 @@ describe("编辑器内容", () => {
             },
             {
               type: "pageCard",
-              attrs: { title: "清单", filename: "清单.qnote" },
+              attrs: { title: "清单", filename: "清单.qn" },
             },
           ],
         },
@@ -419,7 +419,7 @@ describe("编辑器内容", () => {
     expect(e.getMarkdown()).toContain(
       "[旅行计划](%E6%97%85%E8%A1%8C%E8%AE%A1%E5%88%92.md)",
     );
-    expect(e.getMarkdown()).toContain("[清单](%E6%B8%85%E5%8D%95.qnote)");
+    expect(e.getMarkdown()).toContain("[清单](%E6%B8%85%E5%8D%95.qn)");
     e.destroy();
   });
   it("页面卡片文件名含百分号和括号时导出可解析的链接", () => {

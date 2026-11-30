@@ -64,3 +64,45 @@ describe("划线跨行内代码", () => {
     editor.destroy();
   });
 });
+
+describe("容器内的划线摘录", () => {
+  it("列表项里的划线只统计一次，不因容器与段落各扫一遍而重复", () => {
+    const editor = new Editor({
+      extensions: [
+        StarterKit.configure({ code: false, underline: false }),
+        InlineCode,
+        Underline,
+      ],
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "bulletList",
+            content: [
+              {
+                type: "listItem",
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [
+                      {
+                        type: "text",
+                        text: "列表里的划线",
+                        marks: [{ type: "underline" }],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const result = extractUnderlinesFromDoc(editor.state.doc);
+    expect(result.totalCount).toBe(1);
+    expect(result.groups).toHaveLength(1);
+    expect(result.groups[0].items[0].text).toContain("列表里的划线");
+    editor.destroy();
+  });
+});

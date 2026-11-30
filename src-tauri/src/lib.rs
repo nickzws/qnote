@@ -1,11 +1,61 @@
-use serde::Serialize;
+mod caldav;
+mod diag;
+mod envelope;
+mod recovery;
+mod s3;
+mod webdav;
+
+use caldav::{SyncConfig, build_ics_event as caldav_build_ics_inner, delete_event, fetch_events, push_event, test_connection as caldav_test_connection};
+use envelope::VaultKeyState;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
+
+fn app_data_dir_or_fallback(app: &tauri::AppHandle) -> PathBuf {
+    app.path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("qingji-appdata"))
+}
+
+fn is_qingji_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| is_qingji_ext(&e.to_ascii_lowercase()))
+        .unwrap_or(false)
+}
+
+fn resolve_vault_dek_for_write(
+    root: &Path,
+    keys: &VaultKeyState,
+) -> Result<Option<[u8; 32]>, String> {
+    if envelope::vault_meta_path(root).is_file() {
+        if let Some(dek) = keys.get(root) {
+            Ok(Some(*dek))
+        } else {
+            Err(envelope::EnvelopeError::VaultLocked.to_string())
+        }
+    } else {
+        Ok(None)
+    }
+}
+
+fn encode_content_for_path(
+    path: &Path,
+    content: &str,
+    dek: Option<&[u8; 32]>,
+) -> Result<Vec<u8>, String> {
+    if is_qingji_path(path) {
+        envelope::encode_note_bytes(content, dek).map_err(|e| e.to_string())
+    } else {
+        Ok(content.as_bytes().to_vec())
+    }
+}
 
 #[derive(Default)]
 struct FileLock(Arc<Mutex<()>>);
@@ -97,13 +147,23 @@ fn file_revision(path: &Path) -> Result<String, String> {
     }
     Ok(format!("{:x}", hash.finalize()))
 }
-/// 笔记文件后缀：md 为普通 Markdown，qnote 为轻记结构化笔记。
+/// 全应用唯一的轻记笔记扩展名，新建、写入、导出、重命名统一使用。
+const NOTE_EXT: &str = "qn";
+
 /// 内部格式标识仍使用 "qingji"，避免影响前端与文档内容格式。
+fn is_qingji_ext(ext: &str) -> bool {
+    ext == NOTE_EXT
+}
+fn is_note_ext(ext: &str) -> bool {
+    ext == "md" || is_qingji_ext(ext)
+}
 fn note_format(ext: &str) -> Option<&'static str> {
-    match ext {
-        "md" => Some("md"),
-        "qnote" => Some("qingji"),
-        _ => None,
+    if ext == "md" {
+        Some("md")
+    } else if is_qingji_ext(ext) {
+        Some("qingji")
+    } else {
+        None
     }
 }
 fn collect_notes(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Result<(), String> {
@@ -176,7 +236,7 @@ fn list_directory_blocking(root: String, folder: String) -> Result<DirectoryList
             .map_err(|e| e.to_string())?
             .to_string_lossy()
             .into_owned();
-        if kind.is_dir() && name != "assets" && !name.starts_with('.') {
+        if kind.is_dir() && name != "assets" && name != "subpages" && !name.starts_with('.') {
             result.folders.push(relative.clone());
         }
         if kind.is_file() {
@@ -201,12 +261,41 @@ fn list_directory_blocking(root: String, folder: String) -> Result<DirectoryList
     Ok(result)
 }
 #[tauri::command]
-async fn read_note(root: String, path: String) -> Result<NoteData, String> {
+async fn read_note(
+    root: String,
+    path: String,
+    app: tauri::AppHandle,
+    keys: State<'_, VaultKeyState>,
+) -> Result<NoteData, String> {
+    let root_dir = root_path(&root)?;
+    let dek = keys.get(&root_dir);
+    let data_dir = app_data_dir_or_fallback(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        let file = existing_file(&root_path(&root)?, &path)?;
-        let bytes = fs::read(file).map_err(|e| format!("读取失败：{e}"))?;
+        let file = existing_file(&root_dir, &path)?;
+        let bytes = fs::read(&file).map_err(|e| format!("读取失败：{e}"))?;
         let rev = revision(&bytes);
-        let content = String::from_utf8(bytes).map_err(|_| "文件不是 UTF-8 文本".to_string())?;
+        let content = if is_qingji_path(&file) {
+            match envelope::decode_note_bytes(&bytes, dek.as_deref()) {
+                Ok((text, _level)) => text,
+                Err(err) => {
+                    let code = match err {
+                        envelope::EnvelopeError::VaultLocked => "VAULT_LOCKED",
+                        _ => "DECODE_ERR",
+                    };
+                    diag::log_event(
+                        &data_dir,
+                        "ENVELOPE_DECODE_ERR",
+                        Some(code),
+                        Some(bytes.len()),
+                        None,
+                        Some(&path),
+                    );
+                    return Err(err.to_string());
+                }
+            }
+        } else {
+            String::from_utf8(bytes).map_err(|_| "文件不是 UTF-8 文本".to_string())?
+        };
         Ok(NoteData {
             content,
             revision: rev,
@@ -272,31 +361,20 @@ async fn import_image(root: String, path: String, source: String) -> Result<Stri
         .await
         .map_err(|e| format!("导入图片失败：{e}"))?
 }
-fn import_image_file(root: String, path: String, source: String) -> Result<String, String> {
+fn save_image_bytes(
+    root: &Path,
+    note: &Path,
+    stem: &str,
+    extension: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
     use std::io::Write;
-    let root = root_path(&root)?;
-    let note = existing_file(&root, &path)?;
-    let source = Path::new(&source);
-    let extension = source
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") {
-        return Err("仅支持 PNG、JPEG、GIF 和 WebP 图片".into());
-    }
-    let bytes = read_limited_image(source)?;
     let directory = note.parent().ok_or("无法读取笔记目录")?.join("assets");
     fs::create_dir_all(&directory).map_err(|e| format!("创建附件目录失败：{e}"))?;
     let directory = fs::canonicalize(directory).map_err(|e| e.to_string())?;
-    if !directory.starts_with(&root) {
+    if !directory.starts_with(root) {
         return Err("附件目录不在笔记库中".into());
     }
-    let stem = source
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("image");
     for index in 0..10000 {
         let name = if index == 0 {
             format!("{stem}.{extension}")
@@ -310,7 +388,7 @@ fn import_image_file(root: String, path: String, source: String) -> Result<Strin
             .open(&target)
         {
             Ok(mut output) => {
-                if let Err(e) = output.write_all(&bytes).and_then(|_| output.sync_all()) {
+                if let Err(e) = output.write_all(bytes).and_then(|_| output.sync_all()) {
                     drop(output);
                     let _ = fs::remove_file(&target);
                     return Err(format!("保存图片失败：{e}"));
@@ -319,10 +397,10 @@ fn import_image_file(root: String, path: String, source: String) -> Result<Strin
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 if fs::canonicalize(&target)
-                    .map(|p| p.starts_with(&root))
+                    .map(|p| p.starts_with(root))
                     .unwrap_or(false)
                     && read_limited_image(&target)
-                        .map(|old| old == bytes)
+                        .map(|old| old.as_slice() == bytes)
                         .unwrap_or(false)
                 {
                     return Ok(format!("assets/{name}"));
@@ -333,22 +411,145 @@ fn import_image_file(root: String, path: String, source: String) -> Result<Strin
     }
     Err("同名附件过多，无法保存图片".into())
 }
+fn import_image_file(root: String, path: String, source: String) -> Result<String, String> {
+    let root = root_path(&root)?;
+    let note = existing_file(&root, &path)?;
+    let source = Path::new(&source);
+    let extension = source
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") {
+        return Err("仅支持 PNG、JPEG、GIF 和 WebP 图片".into());
+    }
+    let bytes = read_limited_image(source)?;
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("image");
+    save_image_bytes(&root, &note, stem, &extension, &bytes)
+}
+#[tauri::command]
+async fn download_image_asset(root: String, path: String, url: String) -> Result<String, String> {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let parsed = url::Url::parse(url.trim()).map_err(|_| "图片地址无效".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("仅支持 HTTP/HTTPS 外链图片".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("初始化网络请求失败：{e}"))?;
+    let resp = client
+        .get(parsed.clone())
+        .send()
+        .await
+        .map_err(|e| format!("下载图片失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载图片失败：HTTP {}", resp.status()));
+    }
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let url_ext = parsed
+        .path_segments()
+        .and_then(|mut s| s.next_back())
+        .and_then(|seg| Path::new(seg).extension())
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let extension = if content_type.contains("image/png") {
+        "png"
+    } else if content_type.contains("image/jpeg") || content_type.contains("image/jpg") {
+        "jpg"
+    } else if content_type.contains("image/gif") {
+        "gif"
+    } else if content_type.contains("image/webp") {
+        "webp"
+    } else if matches!(url_ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") {
+        if url_ext == "jpeg" { "jpg" } else { url_ext.as_str() }
+    } else {
+        return Err("不支持的图片格式".into());
+    }
+    .to_string();
+
+    if let Some(len) = resp.content_length() {
+        if len as usize > LIMIT {
+            return Err("图片超过 16 MB".into());
+        }
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取图片数据失败：{e}"))?;
+    if bytes.len() > LIMIT {
+        return Err("图片超过 16 MB".into());
+    }
+    let raw_stem = parsed
+        .path_segments()
+        .and_then(|mut s| s.next_back())
+        .and_then(|seg| Path::new(seg).file_stem())
+        .and_then(|s| s.to_str())
+        .unwrap_or("image");
+    let stem: String = raw_stem
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(48)
+        .collect();
+    let stem = if stem.is_empty() {
+        "image".to_string()
+    } else {
+        stem
+    };
+    let data = bytes.to_vec();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root_dir = root_path(&root)?;
+        let note_file = existing_file(&root_dir, &path)?;
+        save_image_bytes(&root_dir, &note_file, &stem, &extension, &data)
+    })
+    .await
+    .map_err(|e| format!("保存下载图片失败：{e}"))?
+}
 #[tauri::command]
 async fn create_note(
     root: String,
     folder: String,
     name: String,
     format: String,
+    keys: State<'_, VaultKeyState>,
 ) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || create_note_file(root, folder, name, format))
-        .await
-        .map_err(|e| format!("新建笔记失败：{e}"))?
+    let root_dir = root_path(&root)?;
+    let dek = if format == "qingji" {
+        resolve_vault_dek_for_write(&root_dir, &keys)?
+    } else {
+        None
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        create_note_file_with_dek(root, folder, name, format, dek.as_ref())
+    })
+    .await
+    .map_err(|e| format!("新建笔记失败：{e}"))?
 }
+#[allow(dead_code)]
 fn create_note_file(
     root: String,
     folder: String,
     name: String,
     format: String,
+) -> Result<String, String> {
+    create_note_file_with_dek(root, folder, name, format, None)
+}
+fn create_note_file_with_dek(
+    root: String,
+    folder: String,
+    name: String,
+    format: String,
+    dek: Option<&[u8; 32]>,
 ) -> Result<String, String> {
     let root = root_path(&root)?;
     let dir = existing_directory(&root, &folder)?;
@@ -363,8 +564,8 @@ fn create_note_file(
         return Err("请输入有效的笔记名称".into());
     }
     let ext = match format.as_str() {
-        "markdown" => "md",
-        "qingji" => "qnote",
+        "md" => "md",
+        "qingji" => NOTE_EXT,
         _ => return Err("不支持的文件格式".into()),
     };
     let filename = format!("{name}.{ext}");
@@ -379,15 +580,144 @@ fn create_note_file(
         "{\"format\":\"qingji\",\"version\":1,\"content\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\"}]}}\n"
     };
     use std::io::Write;
+    let target = dir.join(filename);
+    let encoded = encode_content_for_path(&target, content, dek)?;
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(dir.join(filename))
+        .open(&target)
         .map_err(|e| format!("无法新建笔记：{e}"))?;
-    file.write_all(content.as_bytes())
+    if let Err(e) = file
+        .write_all(&encoded)
         .and_then(|_| file.sync_all())
-        .map_err(|e| format!("写入失败，可能留下不完整的新文件：{e}"))?;
+    {
+        drop(file);
+        let _ = fs::remove_file(&target);
+        return Err(format!("新建笔记失败：{e}"));
+    }
     Ok(path)
+}
+#[derive(Serialize)]
+struct CreatedSubpage {
+    path: String,
+    relative_path: String,
+    name: String,
+    folder: String,
+}
+#[tauri::command]
+async fn create_subpage(
+    root: String,
+    folder: String,
+    title: String,
+    content: String,
+    keys: State<'_, VaultKeyState>,
+) -> Result<CreatedSubpage, String> {
+    let root_dir = root_path(&root)?;
+    let dek = resolve_vault_dek_for_write(&root_dir, &keys)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        create_subpage_file_with_dek(&root, &folder, &title, &content, dek.as_ref())
+    })
+    .await
+    .map_err(|e| format!("新建子页面失败：{e}"))?
+}
+fn sanitize_subpage_stem(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+                || c.is_control()
+            {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_start_matches('.').trim();
+    let collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        "未命名子页".into()
+    } else {
+        collapsed.chars().take(48).collect()
+    }
+}
+#[allow(dead_code)]
+fn create_subpage_file(
+    root: &str,
+    folder: &str,
+    title: &str,
+    content: &str,
+) -> Result<CreatedSubpage, String> {
+    create_subpage_file_with_dek(root, folder, title, content, None)
+}
+fn create_subpage_file_with_dek(
+    root: &str,
+    folder: &str,
+    title: &str,
+    content: &str,
+    dek: Option<&[u8; 32]>,
+) -> Result<CreatedSubpage, String> {
+    use std::io::Write;
+    let root_dir = root_path(root)?;
+    let parent_dir = existing_directory(&root_dir, folder)?;
+    let normalized_folder = folder.trim_matches('/');
+    let already_in_subpages = normalized_folder == "subpages"
+        || normalized_folder.ends_with("/subpages");
+    let (target_dir, target_folder, rel_prefix) = if already_in_subpages {
+        (parent_dir, normalized_folder.to_string(), String::new())
+    } else {
+        let dir = parent_dir.join("subpages");
+        fs::create_dir_all(&dir).map_err(|e| format!("无法创建子页面目录：{e}"))?;
+        let tf = if normalized_folder.is_empty() {
+            "subpages".to_string()
+        } else {
+            format!("{normalized_folder}/subpages")
+        };
+        (dir, tf, "subpages/".to_string())
+    };
+    let stem = sanitize_subpage_stem(title);
+    let body = if content.trim().is_empty() {
+        "{\"format\":\"qingji\",\"version\":1,\"content\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\"}]}}\n"
+    } else {
+        content
+    };
+    let encoded = envelope::encode_note_bytes(body, dek).map_err(|e| e.to_string())?;
+    for index in 0..=10000 {
+        let candidate_name = if index == 0 {
+            stem.clone()
+        } else {
+            format!("{stem}-{index}")
+        };
+        let filename = format!("{candidate_name}.{NOTE_EXT}");
+        let target = target_dir.join(&filename);
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("无法新建子页面：{e}")),
+        };
+        if let Err(e) = file
+            .write_all(&encoded)
+            .and_then(|_| file.sync_all())
+        {
+            drop(file);
+            let _ = fs::remove_file(&target);
+            return Err(format!("新建子页面失败：{e}"));
+        }
+        let full_path = format!("{target_folder}/{filename}");
+        let relative_path = format!("{rel_prefix}{filename}");
+        return Ok(CreatedSubpage {
+            path: full_path,
+            relative_path,
+            name: candidate_name,
+            folder: target_folder,
+        });
+    }
+    Err("同名子页面过多，无法创建".into())
 }
 #[tauri::command]
 async fn create_directory(root: String, folder: String, name: String) -> Result<(), String> {
@@ -403,6 +733,7 @@ fn create_directory_path(root: String, folder: String, name: String) -> Result<(
         || name == "."
         || name == ".."
         || name == "assets"
+        || name == "subpages"
         || name.contains('/')
         || name.contains('\\')
         || name.starts_with('.')
@@ -412,20 +743,44 @@ fn create_directory_path(root: String, folder: String, name: String) -> Result<(
     fs::create_dir(dir.join(name)).map_err(|e| format!("无法新建文件夹：{e}"))
 }
 #[tauri::command]
-async fn save_copy(root: String, path: String, content: String) -> Result<CopyData, String> {
-    tauri::async_runtime::spawn_blocking(move || save_copy_file(&root, &path, &content))
-        .await
-        .map_err(|e| format!("保存副本失败：{e}"))?
+async fn save_copy(
+    root: String,
+    path: String,
+    content: String,
+    keys: State<'_, VaultKeyState>,
+) -> Result<CopyData, String> {
+    let root_dir = root_path(&root)?;
+    let dek = if path.to_ascii_lowercase().ends_with(&format!(".{NOTE_EXT}")) {
+        resolve_vault_dek_for_write(&root_dir, &keys)?
+    } else {
+        None
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        save_copy_file_with_dek(&root, &path, &content, dek.as_ref())
+    })
+    .await
+    .map_err(|e| format!("保存副本失败：{e}"))?
 }
+#[allow(dead_code)]
 fn save_copy_file(root: &str, path: &str, content: &str) -> Result<CopyData, String> {
+    save_copy_file_with_dek(root, path, content, None)
+}
+fn save_copy_file_with_dek(
+    root: &str,
+    path: &str,
+    content: &str,
+    dek: Option<&[u8; 32]>,
+) -> Result<CopyData, String> {
     use std::io::Write;
     let root = root_path(root)?;
     let relative = relative_path(path)?;
     let ext = relative
         .extension()
         .and_then(|v| v.to_str())
-        .filter(|v| *v == "md" || *v == "qnote")
+        .filter(|v| is_note_ext(*v))
         .ok_or("不支持的笔记格式")?;
+    // 副本是新写入的文件，统一用当前扩展名，不再产生旧版后缀。
+    let ext = if ext == "md" { "md" } else { NOTE_EXT };
     let stem = relative
         .file_stem()
         .and_then(|v| v.to_str())
@@ -441,6 +796,7 @@ fn save_copy_file(root: &str, path: &str, content: &str) -> Result<CopyData, Str
             format!("{stem} - 副本 {index}.{ext}")
         };
         let destination = dir.join(&filename);
+        let encoded = encode_content_for_path(&destination, content, dek)?;
         let mut file = match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -451,7 +807,7 @@ fn save_copy_file(root: &str, path: &str, content: &str) -> Result<CopyData, Str
             Err(e) => return Err(format!("无法创建副本：{e}")),
         };
         if let Err(e) = file
-            .write_all(content.as_bytes())
+            .write_all(&encoded)
             .and_then(|_| file.sync_all())
         {
             drop(file);
@@ -461,7 +817,7 @@ fn save_copy_file(root: &str, path: &str, content: &str) -> Result<CopyData, Str
         return Ok(CopyData {
             path: parent.join(filename).to_string_lossy().into_owned(),
             content: content.to_string(),
-            revision: revision(content.as_bytes()),
+            revision: revision(&encoded),
         });
     }
     Err("同名副本过多，无法保存".into())
@@ -479,65 +835,70 @@ fn backup_root(root: &Path) -> PathBuf {
 /// 把要修改的文件原内容写入库内隐藏目录 .qingji-backups/<id>/，返回备份 id。
 #[tauri::command]
 async fn backup_notes(root: String, entries: Vec<BackupEntry>) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let root = root_path(&root)?;
-        if entries.is_empty() {
-            return Err("没有需要备份的文件".into());
+    tauri::async_runtime::spawn_blocking(move || backup_notes_files(root, entries))
+        .await
+        .map_err(|e| format!("备份失败：{e}"))?
+}
+
+fn backup_notes_files(root: String, entries: Vec<BackupEntry>) -> Result<String, String> {
+    let root = root_path(&root)?;
+    if entries.is_empty() {
+        return Err("没有需要备份的文件".into());
+    }
+    let base = backup_root(&root);
+    fs::create_dir_all(&base).map_err(|e| format!("创建备份目录失败：{e}"))?;
+    let mut id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_millis()
+        .to_string();
+    while base.join(&id).exists() {
+        id.push('_');
+    }
+    let target = base.join(&id);
+    for entry in &entries {
+        let relative = relative_path(&entry.path)?;
+        let file = target.join(relative);
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建备份目录失败：{e}"))?;
         }
-        let base = backup_root(&root);
-        fs::create_dir_all(&base).map_err(|e| format!("创建备份目录失败：{e}"))?;
-        let mut id = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_millis()
-            .to_string();
-        while base.join(&id).exists() {
-            id.push('_');
-        }
-        let target = base.join(&id);
-        for entry in entries {
-            let relative = relative_path(&entry.path)?;
-            let file = target.join(relative);
-            if let Some(parent) = file.parent() {
-                fs::create_dir_all(parent).map_err(|e| format!("创建备份目录失败：{e}"))?;
-            }
-            fs::write(&file, entry.content.as_bytes())
-                .map_err(|e| format!("写入备份失败：{e}"))?;
-        }
-        Ok(id)
-    })
-    .await
-    .map_err(|e| format!("备份失败：{e}"))?
+        fs::write(&file, entry.content.as_bytes())
+            .map_err(|e| format!("写入备份失败：{e}"))?;
+    }
+    Ok(id)
 }
 
 /// 用指定备份覆盖回库内文件，返回恢复的文件数。
 #[tauri::command]
 async fn restore_backup(root: String, backup: String) -> Result<usize, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let root = root_path(&root)?;
-        let id = Path::new(&backup);
-        let mut parts = id.components();
-        match (parts.next(), parts.next()) {
-            (Some(Component::Normal(_)), None) => {}
-            _ => return Err("备份标识无效".into()),
-        }
-        let base = fs::canonicalize(backup_root(&root))
-            .map_err(|e| format!("找不到备份目录：{e}"))?;
-        let source =
-            fs::canonicalize(base.join(id)).map_err(|e| format!("找不到备份：{e}"))?;
-        if !source.starts_with(&base) || !source.is_dir() {
-            return Err("备份不在笔记库中".into());
-        }
-        let mut count = 0usize;
-        copy_backup_files(&base, &source, &root, &mut count)?;
-        Ok(count)
-    })
-    .await
-    .map_err(|e| format!("回滚失败：{e}"))?
+    tauri::async_runtime::spawn_blocking(move || restore_backup_files(root, backup))
+        .await
+        .map_err(|e| format!("回滚失败：{e}"))?
+}
+
+fn restore_backup_files(root: String, backup: String) -> Result<usize, String> {
+    let root = root_path(&root)?;
+    let id = Path::new(&backup);
+    let mut parts = id.components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(_)), None) => {}
+        _ => return Err("备份标识无效".into()),
+    }
+    let base = fs::canonicalize(backup_root(&root))
+        .map_err(|e| format!("找不到备份目录：{e}"))?;
+    let source = fs::canonicalize(base.join(id)).map_err(|e| format!("找不到备份：{e}"))?;
+    if !source.starts_with(&base) || !source.is_dir() {
+        return Err("备份不在笔记库中".into());
+    }
+    let mut count = 0usize;
+    // 相对路径必须以「本次备份目录」为基准；用 .qingji-backups 会把备份 id
+    // 当成一层目录写回 root/<id>/…，既恢复不了原文件，还会污染笔记库。
+    copy_backup_files(&source, &source, &root, &mut count)?;
+    Ok(count)
 }
 
 fn copy_backup_files(
-    base: &Path,
+    backup_dir: &Path,
     dir: &Path,
     root: &Path,
     count: &mut usize,
@@ -547,9 +908,15 @@ fn copy_backup_files(
         let path = entry.path();
         let kind = entry.file_type().map_err(|e| e.to_string())?;
         if kind.is_dir() {
-            copy_backup_files(base, &path, root, count)?;
+            copy_backup_files(backup_dir, &path, root, count)?;
         } else if kind.is_file() {
-            let relative = path.strip_prefix(base).map_err(|e| e.to_string())?;
+            let relative = path.strip_prefix(backup_dir).map_err(|e| e.to_string())?;
+            if !relative
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)))
+            {
+                return Err("备份内文件路径无效".into());
+            }
             let destination = root.join(relative);
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
@@ -575,7 +942,8 @@ fn export_markdown_file(root: String, path: String, content: String) -> Result<S
     use std::io::Write;
     let root = root_path(&root)?;
     let source = existing_file(&root, &path)?;
-    if source.extension().and_then(|s| s.to_str()) != Some("qnote") {
+    let extension = source.extension().and_then(|s| s.to_str()).unwrap_or("");
+    if !is_qingji_ext(extension) {
         return Err("只能导出轻记格式的笔记".into());
     }
     let destination = source.with_extension("md");
@@ -598,28 +966,256 @@ fn export_markdown_file(root: String, path: String, content: String) -> Result<S
         .to_string_lossy()
         .into_owned())
 }
+
+#[tauri::command]
+async fn write_export_file(
+    destination: String,
+    relative: String,
+    content: String,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        write_export_file_inner(destination, relative, content)
+    })
+    .await
+    .map_err(|e| format!("导出失败：{e}"))?
+}
+
+/// 写出一篇导出笔记。目标文件已存在时返回 false，绝不覆盖用户文件。
+fn write_export_file_inner(
+    destination: String,
+    relative: String,
+    content: String,
+) -> Result<bool, String> {
+    use std::io::Write;
+    let destination =
+        fs::canonicalize(&destination).map_err(|e| format!("无法访问导出文件夹：{e}"))?;
+    if !destination.is_dir() {
+        return Err("导出位置不是文件夹".into());
+    }
+    let target = destination.join(relative_path(&relative)?);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建导出目录失败：{e}"))?;
+    }
+    let mut file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(format!("无法写入导出文件：{e}")),
+    };
+    if let Err(e) = file.write_all(content.as_bytes()).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&target);
+        return Err(format!("写入导出文件失败：{e}"));
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+async fn copy_export_assets(root: String, destination: String) -> Result<u32, String> {
+    tauri::async_runtime::spawn_blocking(move || copy_export_assets_inner(root, destination))
+        .await
+        .map_err(|e| format!("复制附件失败：{e}"))?
+}
+
+/// 把笔记库中每个目录下的 assets、以及库里其它文件（附件）按原结构复制到导出目录。
+fn copy_export_assets_inner(root: String, destination: String) -> Result<u32, String> {
+    let root = root_path(&root)?;
+    let destination =
+        fs::canonicalize(&destination).map_err(|e| format!("无法访问导出文件夹：{e}"))?;
+    if !destination.is_dir() {
+        return Err("导出位置不是文件夹".into());
+    }
+    let mut copied = 0;
+    copy_assets_recursive(&root, &root, &destination, &mut copied)?;
+    Ok(copied)
+}
+
+fn copy_assets_recursive(
+    root: &Path,
+    current: &Path,
+    destination: &Path,
+    copied: &mut u32,
+) -> Result<(), String> {
+    let entries = fs::read_dir(current).map_err(|e| format!("读取笔记库失败：{e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let file_type = entry.file_type().map_err(|e| e.to_string())?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') {
+            continue;
+        }
+        if file_type.is_dir() {
+            let relative = current.strip_prefix(root).map_err(|e| e.to_string())?;
+            if name_str.as_ref() == "assets" {
+                let target = destination.join(relative).join("assets");
+                copy_directory_files(&path, &target, copied)?;
+            } else {
+                copy_assets_recursive(root, &path, destination, copied)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn copy_directory_files(source: &Path, target: &Path, copied: &mut u32) -> Result<(), String> {
+    fs::create_dir_all(target).map_err(|e| format!("创建附件目录失败：{e}"))?;
+    for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let file_type = entry.file_type().map_err(|e| e.to_string())?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            copy_directory_files(&path, &target.join(entry.file_name()), copied)?;
+        } else if file_type.is_file() {
+            let target_file = target.join(entry.file_name());
+            if target_file.exists() {
+                continue;
+            }
+            fs::copy(&path, &target_file).map_err(|e| format!("复制附件失败：{e}"))?;
+            *copied += 1;
+        }
+    }
+    Ok(())
+}
 #[tauri::command]
 async fn save_note(
     root: String,
     path: String,
     content: String,
     expected_revision: String,
+    app: tauri::AppHandle,
     lock: State<'_, FileLock>,
+    keys: State<'_, VaultKeyState>,
 ) -> Result<String, String> {
     let lock = Arc::clone(&lock.0);
+    let data_dir = app_data_dir_or_fallback(&app);
+    let root_dir_res = root_path(&root);
+    let dek_res = match &root_dir_res {
+        Ok(rd) if path.to_ascii_lowercase().ends_with(&format!(".{NOTE_EXT}")) => {
+            resolve_vault_dek_for_write(rd, &keys)
+        }
+        _ => Ok(None),
+    };
     tauri::async_runtime::spawn_blocking(move || {
+        let started = Instant::now();
         let _guard = lock.lock().map_err(|_| "保存锁不可用".to_string())?;
-        save_file(&root, &path, &content, &expected_revision)
+        let dek = match dek_res {
+            Ok(d) => d,
+            Err(err) => {
+                let _ = recovery::write_recovery_draft(&data_dir, &root, &path, &content, "VAULT_LOCKED");
+                diag::log_event(
+                    &data_dir,
+                    "RECOVERY_WRITTEN",
+                    Some("VAULT_LOCKED"),
+                    Some(content.len()),
+                    Some(started.elapsed().as_millis() as u64),
+                    Some(&path),
+                );
+                return Err(err);
+            }
+        };
+
+        // 瞬时 IO/锁占用自动短退避重试（80ms → 200ms），冲突或只读绝不重试覆盖
+        let backoffs = [0u64, 80, 200];
+        let mut last_err = String::new();
+        for (idx, delay) in backoffs.iter().enumerate() {
+            if *delay > 0 {
+                std::thread::sleep(Duration::from_millis(*delay));
+            }
+            match save_file_with_dek(&root, &path, &content, &expected_revision, dek.as_ref()) {
+                Ok((new_rev, written_bytes)) => {
+                    recovery::clear_recovery_draft_for_path(&data_dir, &root, &path);
+                    if path.to_ascii_lowercase().ends_with(&format!(".{NOTE_EXT}")) {
+                        let _ = recovery::maybe_write_snapshot(
+                            &data_dir,
+                            &root,
+                            &path,
+                            &content,
+                            dek.as_ref(),
+                        );
+                    }
+                    let mode_code = if !path.to_ascii_lowercase().ends_with(&format!(".{NOTE_EXT}")) {
+                        "MD"
+                    } else if dek.is_some() {
+                        "L2"
+                    } else {
+                        "L1"
+                    };
+                    diag::log_event(
+                        &data_dir,
+                        "SAVE_OK",
+                        Some(mode_code),
+                        Some(written_bytes),
+                        Some(started.elapsed().as_millis() as u64),
+                        Some(&path),
+                    );
+                    return Ok(new_rev);
+                }
+                Err(err) => {
+                    let is_conflict = err.contains("已被外部修改") || err.contains("保存期间被修改");
+                    let is_readonly = err.contains("只读");
+                    last_err = err;
+                    if is_conflict || is_readonly || idx + 1 == backoffs.len() {
+                        let code = if is_conflict {
+                            "SAVE_CONFLICT"
+                        } else if is_readonly {
+                            "READONLY"
+                        } else {
+                            "IO_ERR"
+                        };
+                        let _ = recovery::write_recovery_draft(&data_dir, &root, &path, &content, code);
+                        diag::log_event(
+                            &data_dir,
+                            if is_conflict { "SAVE_CONFLICT" } else { "SAVE_ERR" },
+                            Some(code),
+                            Some(content.len()),
+                            Some(started.elapsed().as_millis() as u64),
+                            Some(&path),
+                        );
+                        diag::log_event(
+                            &data_dir,
+                            "RECOVERY_WRITTEN",
+                            Some(code),
+                            Some(content.len()),
+                            None,
+                            Some(&path),
+                        );
+                        return Err(last_err);
+                    }
+                }
+            }
+        }
+        Err(last_err)
     })
     .await
     .map_err(|e| format!("保存失败：{e}"))?
 }
+#[allow(dead_code)]
 fn save_file(
     root: &str,
     path: &str,
     content: &str,
     expected_revision: &str,
 ) -> Result<String, String> {
+    save_file_with_dek(root, path, content, expected_revision, None).map(|(rev, _)| rev)
+}
+fn save_file_with_dek(
+    root: &str,
+    path: &str,
+    content: &str,
+    expected_revision: &str,
+    dek: Option<&[u8; 32]>,
+) -> Result<(String, usize), String> {
     let file = existing_file(&root_path(root)?, path)?;
     let permissions = fs::metadata(&file)
         .map_err(|e| format!("检查文件权限失败：{e}"))?
@@ -630,22 +1226,23 @@ fn save_file(
     if file_revision(&file)? != expected_revision {
         return Err("文件已被外部修改，未覆盖原文件。请复制当前内容后重新打开。".into());
     }
+    let encoded = encode_content_for_path(&file, content, dek)?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?
         .as_nanos();
     let tmp = file.with_file_name(format!(
-        ".{}.qnote-tmp-{}-{nonce}",
+        ".{}.qn-tmp-{}-{nonce}",
         file.file_name().unwrap_or_default().to_string_lossy(),
         std::process::id()
     ));
-    save_with_temp(&file, &tmp, content, expected_revision, permissions)?;
-    Ok(revision(content.as_bytes()))
+    save_with_temp(&file, &tmp, &encoded, expected_revision, permissions)?;
+    Ok((revision(&encoded), encoded.len()))
 }
 fn save_with_temp(
     file: &Path,
     tmp: &Path,
-    content: &str,
+    encoded: &[u8],
     expected_revision: &str,
     permissions: fs::Permissions,
 ) -> Result<(), String> {
@@ -661,13 +1258,20 @@ fn save_with_temp(
             .set_permissions(permissions)
             .map_err(|e| format!("设置文件权限失败：{e}"))?;
         output
-            .write_all(content.as_bytes())
+            .write_all(encoded)
             .and_then(|_| output.sync_all())
             .map_err(|e| format!("保存失败：{e}"))?;
         if file_revision(file)? != expected_revision {
             return Err("文件在保存期间被修改，未覆盖原文件。".into());
         }
         fs::rename(tmp, file).map_err(|e| format!("替换文件失败：{e}"))?;
+        // 目录项也要落盘，否则断电时内容已写入但文件名仍指向旧 inode。
+        // Windows 不允许以这种方式打开目录，失败时安全忽略。
+        if let Some(parent) = file.parent() {
+            if let Ok(dir_handle) = fs::File::open(parent) {
+                let _ = dir_handle.sync_all();
+            }
+        }
         Ok(())
     })();
     if result.is_err() {
@@ -678,6 +1282,63 @@ fn save_with_temp(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn backup_and_restore_restores_original_files_in_place() {
+        let dir = std::env::temp_dir().join(format!(
+            "qingji-backup-restore-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("note.md"), "原始内容").unwrap();
+        fs::write(dir.join("sub/nested.md"), "嵌套内容").unwrap();
+
+        let root = dir.to_str().unwrap().to_string();
+        let id = backup_notes_files(
+            root.clone(),
+            vec![
+                BackupEntry {
+                    path: "note.md".into(),
+                    content: "原始内容".into(),
+                },
+                BackupEntry {
+                    path: "sub/nested.md".into(),
+                    content: "嵌套内容".into(),
+                },
+            ],
+        )
+        .unwrap();
+
+        fs::write(dir.join("note.md"), "整理后").unwrap();
+        fs::write(dir.join("sub/nested.md"), "整理后嵌套").unwrap();
+
+        assert_eq!(restore_backup_files(root.clone(), id.clone()).unwrap(), 2);
+        assert_eq!(fs::read_to_string(dir.join("note.md")).unwrap(), "原始内容");
+        assert_eq!(
+            fs::read_to_string(dir.join("sub/nested.md")).unwrap(),
+            "嵌套内容"
+        );
+        // 旧实现以 .qingji-backups 为剥离基准，会把文件写进 root/<id>/。
+        assert!(
+            !dir.join(&id).exists(),
+            "回滚不应在库内新建以备份 id 命名的目录"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn restore_backup_rejects_path_traversal_ids() {
+        let dir = std::env::temp_dir().join(format!(
+            "qingji-backup-invalid-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_str().unwrap().to_string();
+        for bad in ["../escape", "a/b", ""] {
+            assert!(restore_backup_files(root.clone(), bad.to_string()).is_err());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
     #[test]
     fn trash_folder_rejects_root_assets_hidden_and_symlink_paths() {
         let dir =
@@ -743,7 +1404,7 @@ mod tests {
         assert!(save_with_temp(
             &note,
             &tmp,
-            "新内容",
+            "新内容".as_bytes(),
             &revision("原笔记".as_bytes()),
             permissions
         )
@@ -753,25 +1414,118 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
     #[test]
+    fn create_subpage_uses_hidden_subpages_dir_and_handles_duplicates() {
+        let dir = std::env::temp_dir().join(format!(
+            "qingji-create-subpage-{}-{}",
+            std::process::id(),
+            "create_subpage"
+        ));
+        fs::create_dir_all(dir.join("项目")).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        let first = create_subpage_file(&root, "项目", "深入/分析", "").unwrap();
+        assert_eq!(first.path, format!("项目/subpages/深入 分析.{NOTE_EXT}"));
+        assert_eq!(
+            first.relative_path,
+            format!("subpages/深入 分析.{NOTE_EXT}")
+        );
+        assert_eq!(first.folder, "项目/subpages");
+        // 同名自动编号
+        let second = create_subpage_file(&root, "项目", "深入/分析", "").unwrap();
+        assert_eq!(
+            second.path,
+            format!("项目/subpages/深入 分析-1.{NOTE_EXT}")
+        );
+        // 在子页面内部再次下沉不产生 subpages/subpages
+        let nested = create_subpage_file(&root, "项目/subpages", "三级", "").unwrap();
+        assert_eq!(nested.path, format!("项目/subpages/三级.{NOTE_EXT}"));
+        assert_eq!(nested.relative_path, format!("三级.{NOTE_EXT}"));
+        // list_directory 不暴露 subpages 文件夹
+        let listing = list_directory_blocking(root.clone(), "项目".into()).unwrap();
+        assert!(!listing.folders.iter().any(|f| f.ends_with("subpages")));
+        // 禁止手动删除/重命名 subpages
+        assert!(trash_folder_path(&root, "项目/subpages").is_err());
+        assert!(rename_folder_path(&root, "项目/subpages", "其他").is_err());
+        assert!(create_directory_path(root, "项目".into(), "subpages".into()).is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+    #[test]
     fn create_note_never_overwrites_and_rejects_invalid_names() {
         let dir = std::env::temp_dir().join(format!("qingji-create-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("已有.md"), "原内容").unwrap();
         let root = dir.to_string_lossy().into_owned();
         assert!(
-            create_note_file(root.clone(), "".into(), "已有".into(), "markdown".into()).is_err()
+            create_note_file(root.clone(), "".into(), "已有".into(), "md".into()).is_err()
         );
         assert!(
-            create_note_file(root.clone(), "".into(), "../越界".into(), "markdown".into()).is_err()
+            create_note_file(root.clone(), "".into(), "../越界".into(), "md".into()).is_err()
         );
         assert_eq!(fs::read_to_string(dir.join("已有.md")).unwrap(), "原内容");
         assert_eq!(
             create_note_file(root, "".into(), "新笔记".into(), "qingji".into()).unwrap(),
-            "新笔记.qnote"
+            "新笔记.qn"
         );
-        assert!(fs::read_to_string(dir.join("新笔记.qnote"))
-            .unwrap()
-            .contains("\"format\":\"qingji\""));
+        let raw_qn = fs::read(dir.join("新笔记.qn")).unwrap();
+        assert!(raw_qn.starts_with(envelope::MAGIC));
+        let (decoded_qn, level) = envelope::decode_note_bytes(&raw_qn, None).unwrap();
+        assert_eq!(level, 1);
+        assert!(decoded_qn.contains("\"format\":\"qingji\""));
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn note_format_only_accepts_qn() {
+        assert_eq!(note_format("md"), Some("md"));
+        assert_eq!(note_format("qn"), Some("qingji"));
+        assert_eq!(note_format("qnote"), None);
+        assert_eq!(note_format("qingji"), None);
+        assert_eq!(note_format("txt"), None);
+    }
+    #[test]
+    fn write_export_file_never_overwrites_and_copies_assets() {
+        let dir = std::env::temp_dir().join(format!("qingji-export-test-{}", std::process::id()));
+        let library = dir.join("library");
+        let destination = dir.join("export");
+        fs::create_dir_all(library.join("笔记/assets")).unwrap();
+        fs::write(library.join("笔记/assets/a.png"), [1u8, 2, 3]).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+
+        assert!(write_export_file_inner(
+            destination.to_string_lossy().into_owned(),
+            "笔记/周记.md".into(),
+            "# 周记\n".into(),
+        )
+        .unwrap());
+        assert_eq!(
+            fs::read_to_string(destination.join("笔记/周记.md")).unwrap(),
+            "# 周记\n"
+        );
+        assert!(!write_export_file_inner(
+            destination.to_string_lossy().into_owned(),
+            "笔记/周记.md".into(),
+            "覆盖".into(),
+        )
+        .unwrap());
+        assert_eq!(
+            fs::read_to_string(destination.join("笔记/周记.md")).unwrap(),
+            "# 周记\n"
+        );
+        assert!(write_export_file_inner(
+            destination.to_string_lossy().into_owned(),
+            "../越界.md".into(),
+            "x".into(),
+        )
+        .is_err());
+
+        let copied = copy_export_assets_inner(
+            library.to_string_lossy().into_owned(),
+            destination.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        assert_eq!(copied, 1);
+        assert_eq!(
+            fs::read(destination.join("笔记/assets/a.png")).unwrap(),
+            vec![1u8, 2, 3]
+        );
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
@@ -934,11 +1688,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("qingji-export-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("note.qnote"), "{}").unwrap();
+        fs::write(dir.join("note.qn"), "{}").unwrap();
         fs::write(dir.join("note.md"), "原有内容").unwrap();
         assert!(export_markdown_file(
             dir.to_string_lossy().into(),
-            "note.qnote".into(),
+            "note.qn".into(),
             "导出内容".into()
         )
         .is_err());
@@ -978,13 +1732,13 @@ mod tests {
         let root = base.join("library");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&root).unwrap();
-        fs::write(root.join("note.qnote"), "{}").unwrap();
+        fs::write(root.join("note.qn"), "{}").unwrap();
         let source = base.join("photo.png");
         fs::write(&source, [1u8, 2, 3]).unwrap();
         let args = || {
             (
                 root.to_string_lossy().into_owned(),
-                "note.qnote".to_string(),
+                "note.qn".to_string(),
                 source.to_string_lossy().into_owned(),
             )
         };
@@ -1022,6 +1776,689 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+// ===== CalDAV 同步命令 =====
+
+#[derive(Deserialize)]
+struct CaldavConfig {
+    server_url: String,
+    username: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct CaldavPushArgs {
+    href: String,
+    ics: String,
+    #[serde(default)]
+    expected_etag: Option<String>,
+}
+
+#[tauri::command]
+async fn webdav_test(cfg: webdav::WebDavConfig) -> Result<String, String> {
+    webdav::test_connection(&cfg).await
+}
+
+#[tauri::command]
+async fn webdav_list_remote(
+    cfg: webdav::WebDavConfig,
+) -> Result<Vec<webdav::WebDavRemoteFile>, String> {
+    webdav::list_remote_files(&cfg).await
+}
+
+#[tauri::command]
+async fn webdav_get_file(
+    cfg: webdav::WebDavConfig,
+    rel_path: String,
+) -> Result<(String, Option<String>), String> {
+    webdav::get_remote_file(&cfg, &rel_path).await
+}
+
+#[tauri::command]
+async fn webdav_put_file(
+    cfg: webdav::WebDavConfig,
+    rel_path: String,
+    content: String,
+) -> Result<Option<String>, String> {
+    webdav::put_remote_file(&cfg, &rel_path, &content).await
+}
+
+#[tauri::command]
+async fn webdav_delete_file(cfg: webdav::WebDavConfig, rel_path: String) -> Result<(), String> {
+    webdav::delete_remote_file(&cfg, &rel_path).await
+}
+
+#[tauri::command]
+async fn webdav_get_index(
+    cfg: webdav::WebDavConfig,
+    if_none_match: Option<String>,
+) -> Result<webdav::RemoteIndexFetch, String> {
+    webdav::get_remote_index(&cfg, if_none_match.as_deref()).await
+}
+
+#[tauri::command]
+async fn webdav_put_index(
+    cfg: webdav::WebDavConfig,
+    content: String,
+) -> Result<Option<String>, String> {
+    webdav::put_remote_file(&cfg, ".qingji-sync-index.json", &content).await
+}
+
+#[tauri::command]
+async fn webdav_get_bytes_b64(
+    cfg: webdav::WebDavConfig,
+    rel_path: String,
+) -> Result<(String, Option<String>), String> {
+    webdav::get_remote_bytes_b64(&cfg, &rel_path).await
+}
+
+#[tauri::command]
+async fn webdav_put_bytes_b64(
+    cfg: webdav::WebDavConfig,
+    rel_path: String,
+    data_b64: String,
+) -> Result<Option<String>, String> {
+    webdav::put_remote_bytes_b64(&cfg, &rel_path, &data_b64).await
+}
+
+#[tauri::command]
+async fn s3_test(cfg: s3::S3Config) -> Result<String, String> {
+    s3::s3_test_connection(&cfg).await
+}
+
+#[tauri::command]
+async fn s3_list_remote(cfg: s3::S3Config) -> Result<Vec<webdav::WebDavRemoteFile>, String> {
+    s3::s3_list_remote_files(&cfg).await
+}
+
+#[tauri::command]
+async fn s3_get_file(cfg: s3::S3Config, rel_path: String) -> Result<(String, Option<String>), String> {
+    s3::s3_get_remote_file(&cfg, &rel_path).await
+}
+
+#[tauri::command]
+async fn s3_put_file(
+    cfg: s3::S3Config,
+    rel_path: String,
+    content: String,
+) -> Result<Option<String>, String> {
+    s3::s3_put_remote_file(&cfg, &rel_path, &content).await
+}
+
+#[tauri::command]
+async fn s3_delete_file(cfg: s3::S3Config, rel_path: String) -> Result<(), String> {
+    s3::s3_delete_remote_file(&cfg, &rel_path).await
+}
+
+#[tauri::command]
+async fn s3_get_index(
+    cfg: s3::S3Config,
+    if_none_match: Option<String>,
+) -> Result<webdav::RemoteIndexFetch, String> {
+    s3::s3_get_remote_index(&cfg, if_none_match.as_deref()).await
+}
+
+#[tauri::command]
+async fn s3_put_index(cfg: s3::S3Config, content: String) -> Result<Option<String>, String> {
+    s3::s3_put_remote_file(&cfg, ".qingji-sync-index.json", &content).await
+}
+
+#[tauri::command]
+async fn s3_get_bytes_b64(
+    cfg: s3::S3Config,
+    rel_path: String,
+) -> Result<(String, Option<String>), String> {
+    s3::s3_get_remote_bytes_b64(&cfg, &rel_path).await
+}
+
+#[tauri::command]
+async fn s3_put_bytes_b64(
+    cfg: s3::S3Config,
+    rel_path: String,
+    data_b64: String,
+) -> Result<Option<String>, String> {
+    s3::s3_put_remote_bytes_b64(&cfg, &rel_path, &data_b64).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalAssetInfo {
+    path: String,
+    size: u64,
+    modified_ms: u64,
+}
+
+fn is_syncable_image_ext(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "avif")
+    )
+}
+
+fn collect_local_assets_recursive(
+    root: &Path,
+    dir: &Path,
+    in_assets: bool,
+    out: &mut Vec<LocalAssetInfo>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            let next_in_assets = in_assets || name_str.eq_ignore_ascii_case("assets");
+            collect_local_assets_recursive(root, &path, next_in_assets, out);
+        } else if in_assets && path.is_file() && is_syncable_image_ext(&path) {
+            if let Ok(rel) = path.strip_prefix(root) {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                let meta = fs::metadata(&path).ok();
+                let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                let modified_ms = file_modified_ms(&path).unwrap_or(0);
+                out.push(LocalAssetInfo {
+                    path: rel_str,
+                    size,
+                    modified_ms,
+                });
+            }
+        }
+    }
+}
+
+#[tauri::command]
+async fn list_local_assets(root: String) -> Result<Vec<LocalAssetInfo>, String> {
+    let root_dir = root_path(&root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut out = Vec::new();
+        collect_local_assets_recursive(&root_dir, &root_dir, false, &mut out);
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("读取本地图片列表失败：{e}"))?
+}
+
+#[tauri::command]
+async fn read_local_asset_b64(root: String, path: String) -> Result<String, String> {
+    let root_dir = root_path(&root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let target = existing_file(&root_dir, &path)?;
+        let bytes = read_limited_image(&target)?;
+        Ok(STANDARD.encode(&bytes))
+    })
+    .await
+    .map_err(|e| format!("读取本地图片失败：{e}"))?
+}
+
+#[tauri::command]
+async fn write_sync_asset_b64(
+    root: String,
+    path: String,
+    data_b64: String,
+) -> Result<(), String> {
+    let root_dir = root_path(&root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let lower = path.replace('\\', "/").to_ascii_lowercase();
+        let in_assets = lower.starts_with("assets/") || lower.contains("/assets/");
+        if !in_assets {
+            return Err("仅允许写入 assets/ 目录下的图片附件".into());
+        }
+        let mut target = root_dir.clone();
+        for seg in path.replace('\\', "/").split('/') {
+            let trimmed = seg.trim();
+            if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+                return Err("非法的附件路径".into());
+            }
+            target.push(trimmed);
+        }
+        if !is_syncable_image_ext(&target) {
+            return Err("不支持的图片附件格式".into());
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建附件目录失败：{e}"))?;
+        }
+        let bytes = STANDARD
+            .decode(&data_b64)
+            .map_err(|e| format!("附件解码失败：{e}"))?;
+        let tmp = target.with_file_name(format!(
+            ".{}.qn-asset-tmp-{}",
+            target.file_name().unwrap_or_default().to_string_lossy(),
+            std::process::id()
+        ));
+        fs::write(&tmp, &bytes).map_err(|e| format!("写入附件临时文件失败：{e}"))?;
+        if let Err(e) = fs::rename(&tmp, &target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("替换附件文件失败：{e}"));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("保存同步图片失败：{e}"))?
+}
+
+/// 桌面端云同步写入单个笔记文件（自动安全创建父目录并原子写入，仅允许 .qn / .md）
+#[tauri::command]
+async fn write_sync_note(
+    root: String,
+    path: String,
+    content: String,
+    lock: State<'_, FileLock>,
+    keys: State<'_, VaultKeyState>,
+) -> Result<String, String> {
+    let lock = Arc::clone(&lock.0);
+    let root_dir = root_path(&root)?;
+    let dek = if path.to_ascii_lowercase().ends_with(&format!(".{NOTE_EXT}")) {
+        resolve_vault_dek_for_write(&root_dir, &keys)?
+    } else {
+        None
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock.lock().map_err(|_| "保存锁不可用".to_string())?;
+        let lower = path.to_ascii_lowercase();
+        if !lower.ends_with(".qn") && !lower.ends_with(".md") {
+            return Err("仅支持同步 .qn 或 .md 笔记文件".into());
+        }
+        let mut target = root_dir.clone();
+        for seg in path.replace('\\', "/").split('/') {
+            let trimmed = seg.trim();
+            if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+                return Err("非法的同步路径".into());
+            }
+            target.push(trimmed);
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+        }
+        let encoded = encode_content_for_path(&target, &content, dek.as_ref())?;
+        let tmp = target.with_file_name(format!(
+            ".{}.qn-sync-tmp-{}",
+            target.file_name().unwrap_or_default().to_string_lossy(),
+            std::process::id()
+        ));
+        fs::write(&tmp, &encoded).map_err(|e| format!("写入同步临时文件失败：{e}"))?;
+        if let Err(e) = fs::rename(&tmp, &target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("替换同步文件失败：{e}"));
+        }
+        Ok(revision(&encoded))
+    })
+    .await
+    .map_err(|e| format!("同步写入失败：{e}"))?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultSecurityStatus {
+    l2_enabled: bool,
+    unlocked: bool,
+    default_mode: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EnableL2Result {
+    recovery_key: String,
+    migrated_count: usize,
+}
+
+fn collect_qn_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') || name_str == "assets" {
+            continue;
+        }
+        if path.is_dir() {
+            collect_qn_files_recursive(&path, out);
+        } else if path.is_file() && is_qingji_path(&path) {
+            out.push(path);
+        }
+    }
+}
+
+#[tauri::command]
+async fn vault_security_status(
+    root: String,
+    keys: State<'_, VaultKeyState>,
+) -> Result<VaultSecurityStatus, String> {
+    let root_dir = root_path(&root)?;
+    let l2_enabled = envelope::vault_meta_path(&root_dir).is_file();
+    let unlocked = !l2_enabled || keys.is_unlocked(&root_dir);
+    Ok(VaultSecurityStatus {
+        l2_enabled,
+        unlocked,
+        default_mode: if l2_enabled { "L2".into() } else { "L1".into() },
+    })
+}
+
+#[tauri::command]
+async fn vault_enable_l2(
+    root: String,
+    password: String,
+    migrate_existing: bool,
+    app: tauri::AppHandle,
+    lock: State<'_, FileLock>,
+    keys: State<'_, VaultKeyState>,
+) -> Result<EnableL2Result, String> {
+    let root_dir = root_path(&root)?;
+    if envelope::vault_meta_path(&root_dir).is_file() {
+        return Err("当前笔记库已启用 L2 端到端加密".into());
+    }
+    let data_dir = app_data_dir_or_fallback(&app);
+    let lock = Arc::clone(&lock.0);
+    let root_clone = root_dir.clone();
+    let (dek, recovery_key, migrated_count) = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock.lock().map_err(|_| "保存锁不可用".to_string())?;
+        let (meta, dek, recovery_key) =
+            envelope::create_vault_meta(&password).map_err(|e| e.to_string())?;
+        envelope::save_vault_meta(&root_clone, &meta)?;
+
+        let mut migrated = 0usize;
+        if migrate_existing {
+            let mut files = Vec::new();
+            collect_qn_files_recursive(&root_clone, &mut files);
+            for file in files {
+                let Ok(raw) = fs::read(&file) else {
+                    continue;
+                };
+                if envelope::is_l2_encrypted_bytes(&raw) {
+                    continue;
+                }
+                let Ok((plain, _)) = envelope::decode_note_bytes(&raw, None) else {
+                    continue;
+                };
+                let Ok(enc) = envelope::encode_note_bytes(&plain, Some(&dek)) else {
+                    continue;
+                };
+                let tmp = file.with_file_name(format!(
+                    ".{}.qn-mig-{}",
+                    file.file_name().unwrap_or_default().to_string_lossy(),
+                    std::process::id()
+                ));
+                if fs::write(&tmp, &enc).is_ok() && fs::rename(&tmp, &file).is_ok() {
+                    migrated += 1;
+                } else {
+                    let _ = fs::remove_file(&tmp);
+                }
+            }
+        }
+        Ok::<_, String>((dek, recovery_key, migrated))
+    })
+    .await
+    .map_err(|e| format!("启用加密失败：{e}"))??;
+
+    keys.set(&root_dir, dek);
+    diag::log_event(
+        &data_dir,
+        "VAULT_L2_ENABLED",
+        Some("XCHACHA20_POLY1305"),
+        Some(migrated_count),
+        None,
+        None,
+    );
+    Ok(EnableL2Result {
+        recovery_key,
+        migrated_count,
+    })
+}
+
+#[tauri::command]
+async fn vault_unlock(
+    root: String,
+    password: String,
+    app: tauri::AppHandle,
+    keys: State<'_, VaultKeyState>,
+) -> Result<(), String> {
+    let root_dir = root_path(&root)?;
+    let data_dir = app_data_dir_or_fallback(&app);
+    let root_clone = root_dir.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let meta = envelope::load_vault_meta(&root_clone)?
+            .ok_or_else(|| "当前笔记库未启用 L2 加密".to_string())?;
+        envelope::unlock_with_password(&meta, &password).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("解锁失败：{e}"))?;
+
+    match res {
+        Ok(dek) => {
+            keys.set(&root_dir, dek);
+            diag::log_event(&data_dir, "VAULT_UNLOCKED", Some("PWD"), None, None, None);
+            Ok(())
+        }
+        Err(err) => {
+            diag::log_event(
+                &data_dir,
+                "VAULT_UNLOCK_ERR",
+                Some("INVALID_PWD"),
+                None,
+                None,
+                None,
+            );
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+async fn vault_lock(
+    root: String,
+    app: tauri::AppHandle,
+    keys: State<'_, VaultKeyState>,
+) -> Result<(), String> {
+    let root_dir = root_path(&root)?;
+    keys.lock(&root_dir);
+    let data_dir = app_data_dir_or_fallback(&app);
+    diag::log_event(&data_dir, "VAULT_LOCKED", None, None, None, None);
+    Ok(())
+}
+
+#[tauri::command]
+async fn vault_recover_with_key(
+    root: String,
+    recovery_key: String,
+    new_password: String,
+    app: tauri::AppHandle,
+    keys: State<'_, VaultKeyState>,
+) -> Result<(), String> {
+    let root_dir = root_path(&root)?;
+    let data_dir = app_data_dir_or_fallback(&app);
+    let root_clone = root_dir.clone();
+    let dek = tauri::async_runtime::spawn_blocking(move || {
+        let meta = envelope::load_vault_meta(&root_clone)?
+            .ok_or_else(|| "当前笔记库未启用 L2 加密".to_string())?;
+        let dek = envelope::unlock_with_recovery_key(&meta, &recovery_key)
+            .map_err(|e| e.to_string())?;
+        let updated = envelope::rewrap_password(&meta, &dek, &new_password)
+            .map_err(|e| e.to_string())?;
+        envelope::save_vault_meta(&root_clone, &updated)?;
+        Ok::<_, String>(dek)
+    })
+    .await
+    .map_err(|e| format!("恢复密钥解锁失败：{e}"))??;
+
+    keys.set(&root_dir, dek);
+    diag::log_event(&data_dir, "VAULT_RECOVERED", Some("RECOVERY_KEY"), None, None, None);
+    Ok(())
+}
+
+#[tauri::command]
+async fn list_recovery_drafts(
+    root: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<Vec<recovery::RecoveryDraft>, String> {
+    let data_dir = app_data_dir_or_fallback(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(recovery::list_recovery_drafts(&data_dir, root.as_deref()))
+    })
+    .await
+    .map_err(|e| format!("读取恢复草稿失败：{e}"))?
+}
+
+#[tauri::command]
+async fn restore_recovery_draft(
+    id: String,
+    app: tauri::AppHandle,
+) -> Result<recovery::RecoveryDraft, String> {
+    let data_dir = app_data_dir_or_fallback(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let draft = recovery::get_recovery_draft(&data_dir, &id)?;
+        diag::log_event(
+            &data_dir,
+            "RECOVERY_RESTORED",
+            None,
+            Some(draft.content.len()),
+            None,
+            Some(&draft.path),
+        );
+        Ok(draft)
+    })
+    .await
+    .map_err(|e| format!("读取恢复草稿失败：{e}"))?
+}
+
+#[tauri::command]
+async fn dismiss_recovery_draft(id: String, app: tauri::AppHandle) -> Result<(), String> {
+    let data_dir = app_data_dir_or_fallback(&app);
+    tauri::async_runtime::spawn_blocking(move || recovery::remove_recovery_draft(&data_dir, &id))
+        .await
+        .map_err(|e| format!("清理恢复草稿失败：{e}"))?
+}
+
+#[tauri::command]
+async fn export_diag_log(app: tauri::AppHandle) -> Result<String, String> {
+    let data_dir = app_data_dir_or_fallback(&app);
+    tauri::async_runtime::spawn_blocking(move || diag::export_logs(&data_dir))
+        .await
+        .map_err(|e| format!("导出诊断日志失败：{e}"))?
+}
+
+#[tauri::command]
+async fn read_note_snapshot(
+    root: String,
+    path: String,
+    id: String,
+    app: tauri::AppHandle,
+    keys: State<'_, VaultKeyState>,
+) -> Result<String, String> {
+    let data_dir = app_data_dir_or_fallback(&app);
+    let root_dir = root_path(&root)?;
+    let dek = resolve_vault_dek_for_write(&root_dir, &keys)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        recovery::read_snapshot(&data_dir, &root, &path, &id, dek.as_ref())
+    })
+    .await
+    .map_err(|e| format!("读取快照失败：{e}"))?
+}
+
+#[tauri::command]
+async fn record_note_snapshot(
+    root: String,
+    path: String,
+    content: String,
+    app: tauri::AppHandle,
+    keys: State<'_, VaultKeyState>,
+) -> Result<bool, String> {
+    let data_dir = app_data_dir_or_fallback(&app);
+    let root_dir = root_path(&root)?;
+    let dek = resolve_vault_dek_for_write(&root_dir, &keys)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        recovery::maybe_write_snapshot(&data_dir, &root, &path, &content, dek.as_ref())
+    })
+    .await
+    .map_err(|e| format!("记录快照失败：{e}"))?
+}
+
+#[tauri::command]
+async fn list_note_snapshots(
+    root: String,
+    path: String,
+    app: tauri::AppHandle,
+) -> Result<Vec<recovery::SnapshotMeta>, String> {
+    let data_dir = app_data_dir_or_fallback(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(recovery::list_snapshots(&data_dir, &root, &path))
+    })
+    .await
+    .map_err(|e| format!("读取本地快照失败：{e}"))?
+}
+
+#[tauri::command]
+async fn caldav_test_connect(cfg: CaldavConfig) -> Result<String, String> {
+    let config = SyncConfig {
+        server_url: cfg.server_url,
+        username: cfg.username,
+        password: cfg.password,
+    };
+    caldav_test_connection(&config).await
+}
+
+#[tauri::command]
+async fn caldav_pull_events(cfg: CaldavConfig) -> Result<Vec<caldav::RemoteEvent>, String> {
+    let config = SyncConfig {
+        server_url: cfg.server_url,
+        username: cfg.username,
+        password: cfg.password,
+    };
+    fetch_events(&config).await
+}
+
+#[tauri::command]
+async fn caldav_push_event(cfg: CaldavConfig, args: CaldavPushArgs) -> Result<(String, String), String> {
+    let config = SyncConfig {
+        server_url: cfg.server_url,
+        username: cfg.username,
+        password: cfg.password,
+    };
+    push_event(&config, &args.href, &args.ics, args.expected_etag.as_deref()).await
+}
+
+#[tauri::command]
+async fn caldav_delete_event(cfg: CaldavConfig, href: String) -> Result<(), String> {
+    let config = SyncConfig {
+        server_url: cfg.server_url,
+        username: cfg.username,
+        password: cfg.password,
+    };
+    delete_event(&config, &href).await
+}
+
+#[tauri::command]
+fn caldav_build_ics(
+    uid: String,
+    title: String,
+    start_ms: i64,
+    end_ms: Option<i64>,
+    description: Option<String>,
+    location: Option<String>,
+    color: Option<String>,
+    all_day: Option<bool>,
+) -> Result<String, String> {
+    Ok(caldav_build_ics_inner(
+        &uid,
+        &title,
+        start_ms,
+        end_ms,
+        description.as_deref(),
+        location.as_deref(),
+        color.as_deref(),
+        all_day.unwrap_or(false),
+    ))
+}
+
 #[tauri::command]
 fn platform() -> String {
     std::env::consts::OS.to_string()
@@ -1094,10 +2531,7 @@ async fn trash_note(
 }
 fn trash_file(root: &str, path: &str, expected_revision: &str) -> Result<(), String> {
     let file = existing_file(&root_path(root)?, path)?;
-    if !matches!(
-        file.extension().and_then(|v| v.to_str()),
-        Some("md" | "qnote")
-    ) {
+    if !is_note_ext(file.extension().and_then(|v| v.to_str()).unwrap_or("")) {
         return Err("只能将笔记移入废纸篓".into());
     }
     if file_revision(&file)? != expected_revision {
@@ -1135,8 +2569,8 @@ fn trash_folder_path(root: &str, path: &str) -> Result<(), String> {
             return Err("文件夹路径无效".into());
         };
         let name = value.to_str().ok_or("文件夹名称无效")?;
-        if name == "assets" || name.starts_with('.') {
-            return Err("不能移除附件或隐藏文件夹".into());
+        if name == "assets" || name == "subpages" || name.starts_with('.') {
+            return Err("不能移除附件、子页面或隐藏文件夹".into());
         }
         checked.push(value);
         let meta = fs::symlink_metadata(&checked).map_err(|e| format!("无法检查文件夹：{e}"))?;
@@ -1189,7 +2623,7 @@ fn rename_note_file(
     let ext = file
         .extension()
         .and_then(|v| v.to_str())
-        .filter(|v| *v == "md" || *v == "qnote")
+        .filter(|v| is_note_ext(*v))
         .ok_or("只能重命名笔记")?;
     let name = name.trim();
     if name.is_empty() || name.starts_with('.') || name.contains('/') || name.contains('\\') {
@@ -1245,11 +2679,11 @@ fn rename_folder_path(root: &str, path: &str, name: &str) -> Result<String, Stri
     if relative.components().any(|c| match c {
         Component::Normal(value) => value
             .to_str()
-            .map(|s| s == "assets" || s.starts_with('.'))
+            .map(|s| s == "assets" || s == "subpages" || s.starts_with('.'))
             .unwrap_or(true),
         _ => true,
     }) {
-        return Err("不能重命名附件或隐藏文件夹".into());
+        return Err("不能重命名附件、子页面或隐藏文件夹".into());
     }
     let mut checked = root.clone();
     for component in relative.components() {
@@ -1264,6 +2698,7 @@ fn rename_folder_path(root: &str, path: &str, name: &str) -> Result<String, Stri
     if name.is_empty()
         || name.starts_with('.')
         || name == "assets"
+        || name == "subpages"
         || name.contains('/')
         || name.contains('\\')
     {
@@ -1298,36 +2733,166 @@ fn rename_folder_path(root: &str, path: &str, name: &str) -> Result<String, Stri
 pub fn run() {
     let builder = tauri::Builder::default()
         .manage(FileLock::default())
+        .manage(VaultKeyState::default())
         .plugin(tauri_plugin_dialog::init());
+    // 单实例：再次启动时只把已有窗口唤到前台，不新建第二个窗口
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }));
     #[cfg(target_os = "android")]
     let builder = builder.plugin(tauri_plugin_notes_saf::init());
-    builder
+    // 应用菜单只在桌面端存在；移动端构建时 tauri::menu 模块不参与编译。
+    #[cfg(not(mobile))]
+    let builder = builder
         .menu(|app| {
-            let menu = tauri::menu::Menu::default(app)?;
-            #[cfg(target_os = "macos")]
-            {
-                // 在应用菜单「关于」之后加入「设置…」，作为界面上隐藏入口的兜底
-                let settings_item = tauri::menu::MenuItem::with_id(
-                    app,
-                    "settings",
-                    "设置…",
-                    true,
-                    Some("CmdOrCtrl+,"),
-                )?;
-                if let Some(tauri::menu::MenuItemKind::Submenu(app_menu)) =
-                    menu.items()?.into_iter().next()
-                {
-                    app_menu.insert(&settings_item, 2)?;
-                    app_menu.insert(&tauri::menu::PredefinedMenuItem::separator(app)?, 3)?;
-                }
-            }
-            Ok(menu)
+            use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+
+            let item = |id: &str, text: &str, accel: Option<&str>| {
+                MenuItem::with_id(app, id, text, true, accel)
+            };
+            let sep = || PredefinedMenuItem::separator(app);
+
+            let app_menu = Submenu::with_items(
+                app,
+                "轻记",
+                true,
+                &[
+                    &PredefinedMenuItem::about(app, Some("关于轻记"), None)?,
+                    &sep()?,
+                    &item("settings", "偏好设置…", Some("CmdOrCtrl+,"))?,
+                    &sep()?,
+                    &PredefinedMenuItem::services(app, Some("服务"))?,
+                    &sep()?,
+                    &PredefinedMenuItem::hide(app, Some("隐藏轻记"))?,
+                    &PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?,
+                    &PredefinedMenuItem::show_all(app, Some("全部显示"))?,
+                    &sep()?,
+                    &PredefinedMenuItem::quit(app, Some("退出轻记"))?,
+                ],
+            )?;
+
+            let file_menu = Submenu::with_items(
+                app,
+                "文件",
+                true,
+                &[
+                    &item("file:new-note", "新建笔记", Some("CmdOrCtrl+N"))?,
+                    &item("file:new-qa", "新建问答笔记", None)?,
+                    &item("file:qa-dropbox", "问答投递箱…", Some("CmdOrCtrl+Shift+Q"))?,
+                    &item("file:new-folder", "新建文件夹", Some("CmdOrCtrl+Shift+N"))?,
+                    &sep()?,
+                    &item("file:open-folder", "打开文件夹…", Some("CmdOrCtrl+O"))?,
+                    &item("file:quick-open", "快速打开…", Some("CmdOrCtrl+Shift+O"))?,
+                    &sep()?,
+                    &item("file:reveal-in-finder", "在 Finder 中显示", None)?,
+                    &item("file:refresh", "刷新文件列表", Some("CmdOrCtrl+R"))?,
+                    &sep()?,
+                    &item("file:save", "保存", Some("CmdOrCtrl+S"))?,
+                    &item("file:rename", "重命名…", None)?,
+                    &item("file:trash", "移入废纸篓…", None)?,
+                    &sep()?,
+                    &item("file:close-tab", "关闭当前标签页", Some("CmdOrCtrl+W"))?,
+                    &item("file:close-all-tabs", "关闭全部标签页", None)?,
+                    &sep()?,
+                    &item("file:export-markdown", "导出整库为 Markdown…", None)?,
+                    &item("file:print", "打印…", Some("CmdOrCtrl+P"))?,
+                ],
+            )?;
+
+            let edit_menu = Submenu::with_items(
+                app,
+                "编辑",
+                true,
+                &[
+                    &PredefinedMenuItem::undo(app, Some("撤销"))?,
+                    &PredefinedMenuItem::redo(app, Some("重做"))?,
+                    &sep()?,
+                    &PredefinedMenuItem::cut(app, Some("剪切"))?,
+                    &PredefinedMenuItem::copy(app, Some("复制"))?,
+                    &PredefinedMenuItem::paste(app, Some("粘贴"))?,
+                    &PredefinedMenuItem::select_all(app, Some("全选"))?,
+                    &sep()?,
+                    &item("edit:global-search", "全局搜索…", Some("CmdOrCtrl+K"))?,
+                ],
+            )?;
+
+            let view_menu = Submenu::with_items(
+                app,
+                "显示",
+                true,
+                &[
+                    &item("view:toggle-sidebar", "显示/隐藏侧边栏", Some("CmdOrCtrl+\\"))?,
+                    &item("view:toggle-outline", "显示/隐藏文档目录", None)?,
+                    &sep()?,
+                    &item("view:home", "主页", None)?,
+                    &item("view:files", "文件", None)?,
+                    &item("view:suiji", "闪念", None)?,
+                    &item("view:tasks", "任务", None)?,
+                    &item("view:calendar", "日历", None)?,
+                    &sep()?,
+                    &PredefinedMenuItem::fullscreen(app, Some("进入/退出全屏"))?,
+                ],
+            )?;
+
+            let theme_menu = Submenu::with_items(
+                app,
+                "主题",
+                true,
+                &[
+                    &item("theme:craft-pure", "沉静石墨", None)?,
+                    &item("theme:craft-iris", "暮光紫", None)?,
+                    &item("theme:craft-sage", "清透青", None)?,
+                    &item("theme:craft-rose", "樱雾粉", None)?,
+                    &item("theme:craft-dark", "静谧夜", None)?,
+                ],
+            )?;
+
+            let window_menu = Submenu::with_items(
+                app,
+                "窗口",
+                true,
+                &[
+                    &PredefinedMenuItem::minimize(app, Some("最小化"))?,
+                    &PredefinedMenuItem::maximize(app, Some("缩放"))?,
+                    &sep()?,
+                    &PredefinedMenuItem::close_window(app, Some("关闭窗口"))?,
+                ],
+            )?;
+
+            let help_menu = Submenu::with_items(
+                app,
+                "帮助",
+                true,
+                &[&item("help:settings", "偏好设置与关于", None)?],
+            )?;
+
+            Menu::with_items(
+                app,
+                &[
+                    &app_menu,
+                    &file_menu,
+                    &edit_menu,
+                    &view_menu,
+                    &theme_menu,
+                    &window_menu,
+                    &help_menu,
+                ],
+            )
         })
         .on_menu_event(|app, event| {
-            if event.id() == "settings" {
+            let id = event.id().as_ref();
+            if id == "settings" || id == "help:settings" {
                 let _ = app.emit("qingji-open-settings", ());
+            } else {
+                let _ = app.emit("qingji-menu", id);
             }
-        })
+        });
+    builder
         .invoke_handler(tauri::generate_handler![
             platform,
             reveal_in_finder,
@@ -1341,13 +2906,56 @@ pub fn run() {
             read_note,
             read_asset,
             import_image,
+            download_image_asset,
             create_note,
+            create_subpage,
             create_directory,
             save_copy,
             backup_notes,
             restore_backup,
             export_markdown,
-            save_note
+            write_export_file,
+            copy_export_assets,
+            save_note,
+            caldav_test_connect,
+            caldav_pull_events,
+            caldav_push_event,
+            caldav_delete_event,
+            caldav_build_ics,
+            webdav_test,
+            webdav_list_remote,
+            webdav_get_file,
+            webdav_put_file,
+            webdav_delete_file,
+            webdav_get_index,
+            webdav_put_index,
+            webdav_get_bytes_b64,
+            webdav_put_bytes_b64,
+            s3_test,
+            s3_list_remote,
+            s3_get_file,
+            s3_put_file,
+            s3_delete_file,
+            s3_get_index,
+            s3_put_index,
+            s3_get_bytes_b64,
+            s3_put_bytes_b64,
+            list_local_assets,
+            read_local_asset_b64,
+            write_sync_asset_b64,
+            write_sync_note,
+            vault_security_status,
+            vault_enable_l2,
+            vault_unlock,
+            vault_lock,
+            vault_recover_with_key,
+            list_recovery_drafts,
+            restore_recovery_draft,
+            dismiss_recovery_draft,
+            export_diag_log,
+            list_note_snapshots,
+            read_note_snapshot,
+            record_note_snapshot
         ])
         .run(tauri::generate_context!())
         .expect("轻记启动失败");

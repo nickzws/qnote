@@ -1,14 +1,85 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/core";
-import { ChevronRight, GripVertical, Plus } from "lucide-react";
+import { Check, ChevronRight, GripVertical, Plus } from "lucide-react";
+import {
+  computeAutoScrollDelta,
+  computeBlockDropTarget,
+  resolveTargetIndex,
+  type DropCalculation,
+} from "../blockDrag";
 import {
   moveBlockByIndex,
   moveBlockToEdge,
   moveCurrentBlock,
   moveListItemByIndex,
 } from "../moveBlock";
+import {
+  autoFitTableAtPos,
+  distributeTableColumnsEvenly,
+  resetTableColumnWidthsAtPos,
+  setTableAllAlign,
+} from "../tableOperations";
+import {
+  BLOCK_TEXT_COLOR_SWATCHES,
+  INLINE_FONT_SIZE_OPTIONS,
+} from "../typography";
 
 const HANDLE_HEIGHT = 26;
+const DRAG_THRESHOLD_PX = 4;
+
+function createDragGhostClone(sourceEl: HTMLElement): HTMLElement {
+  const clone = sourceEl.cloneNode(true) as HTMLElement;
+  clone.classList.remove("qj-block-dragging-source", "qj-block-just-dropped");
+  clone.removeAttribute("id");
+  clone.removeAttribute("contenteditable");
+  clone.style.margin = "0";
+  clone.style.opacity = "1";
+  clone.style.pointerEvents = "none";
+  for (const el of Array.from(clone.querySelectorAll("*"))) {
+    el.removeAttribute("id");
+    el.removeAttribute("contenteditable");
+    if (
+      el instanceof HTMLInputElement ||
+      el instanceof HTMLTextAreaElement ||
+      el instanceof HTMLButtonElement ||
+      el instanceof HTMLSelectElement
+    ) {
+      el.disabled = true;
+      el.tabIndex = -1;
+    }
+  }
+  return clone;
+}
+
+type FormatItem = {
+  id: string;
+  label: string;
+  active: (type: string, level?: number) => boolean;
+};
+const FORMAT_ITEMS: FormatItem[] = [
+  { id: "h1", label: "标题", active: (t, l) => t === "heading" && l === 1 },
+  { id: "h2", label: "副标题", active: (t, l) => t === "heading" && l === 2 },
+  { id: "h3", label: "中标题", active: (t, l) => t === "heading" && l === 3 },
+  { id: "h4", label: "小标题", active: (t, l) => t === "heading" && l === 4 },
+  { id: "paragraph", label: "正文", active: (t) => t === "paragraph" },
+  { id: "list", label: "无序列表", active: (t) => t === "bulletList" },
+  { id: "ordered-list", label: "编号列表", active: (t) => t === "orderedList" },
+  { id: "task-list", label: "任务清单", active: (t) => t === "taskList" },
+  { id: "outline-list", label: "大纲笔记", active: (t) => t === "outlineList" },
+  { id: "code", label: "代码块", active: (t) => t === "codeBlock" },
+  { id: "quote", label: "引用", active: (t) => t === "blockquote" },
+  { id: "toggle", label: "折叠块", active: (t) => t === "toggleBlock" },
+  { id: "qa", label: "问答块", active: (t) => t === "qaBlock" },
+];
+
+function FormatCheck({ active }: { active: boolean }) {
+  return (
+    <span className="qj-format-check" aria-hidden="true">
+      {active ? <Check size={13} strokeWidth={2.4} /> : null}
+    </span>
+  );
+}
 
 type ListItemTarget = {
   index: number;
@@ -25,8 +96,21 @@ type HoveredBlock = {
   left: number;
   height: number;
   handleTop: number;
+  el?: HTMLElement;
   item?: ListItemTarget;
   listEl?: HTMLElement;
+};
+
+type DragVisualState = {
+  fromIndex: number;
+  dropIndex: number;
+  indicatorTop: number;
+  indicatorLeft: number;
+  indicatorWidth: number;
+  isNoOp: boolean;
+  ghostWidth: number;
+  initialX: number;
+  initialY: number;
 };
 
 export function BlockControls({
@@ -34,6 +118,7 @@ export function BlockControls({
   containerRef,
   editable,
   onOpenInsertMenu,
+  onSinkBlock,
 }: {
   editor: Editor;
   containerRef: React.RefObject<HTMLDivElement | null>;
@@ -42,18 +127,20 @@ export function BlockControls({
     pos: number,
     coords: { top: number; left: number },
   ) => void;
+  onSinkBlock?: (pos: number) => void;
 }) {
   const [hovered, setHovered] = useState<HoveredBlock | null>(null);
   const [selectedBlock, setSelectedBlock] = useState<HoveredBlock | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [formatSubOpen, setFormatSubOpen] = useState(false);
-  const [dragState, setDragState] = useState<{
-    fromIndex: number;
-    dropIndex: number;
-    indicatorTop: number;
-  } | null>(null);
+  const [tableSubOpen, setTableSubOpen] = useState(false);
+  const [dragState, setDragState] = useState<DragVisualState | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const dragMovedRef = useRef(false);
+  const isDraggingRef = useRef(false);
+  const ghostElRef = useRef<HTMLDivElement | null>(null);
+  const ghostCloneRef = useRef<HTMLElement | null>(null);
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
   const handleHoveredRef = useRef(false);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isScrollingRef = useRef(false);
@@ -63,6 +150,12 @@ export function BlockControls({
     clientY: number;
     target: EventTarget | null;
   } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      activeDragCleanupRef.current?.();
+    };
+  }, []);
 
   const safeNodeAt = (pos: number) => {
     if (!editor || editor.isDestroyed) return null;
@@ -108,6 +201,20 @@ export function BlockControls({
       }
     };
 
+    const isTextLikeBlock = (el: HTMLElement) => {
+      const tag = el.tagName;
+      return (
+        tag === "P" ||
+        tag === "H1" ||
+        tag === "H2" ||
+        tag === "H3" ||
+        tag === "H4" ||
+        tag === "H5" ||
+        tag === "H6" ||
+        tag === "BLOCKQUOTE"
+      );
+    };
+
     const buildBlock = (
       index: number,
       el: HTMLElement,
@@ -121,6 +228,9 @@ export function BlockControls({
       }
       const rect = el.getBoundingClientRect();
       const top = rect.top - containerRect.top;
+      const handleTop = isTextLikeBlock(el)
+        ? handleTopForFirstLine(el, containerRect)
+        : top + 4;
       return {
         index,
         pos,
@@ -128,7 +238,8 @@ export function BlockControls({
         top,
         left: rect.left - containerRect.left,
         height: rect.height,
-        handleTop: top + 2,
+        handleTop,
+        el,
       };
     };
 
@@ -188,6 +299,7 @@ export function BlockControls({
         top: liRect.top - containerRect.top,
         height: liRect.height,
         handleTop: handleTopForFirstLine(li, containerRect),
+        el: li,
         item: {
           index: itemIndex,
           pos,
@@ -284,8 +396,10 @@ export function BlockControls({
       return null;
     };
 
-    const scrollParent = container.closest(".document");
+    const scrollParent = container.closest(".document") as HTMLElement | null;
+    const hoverRoot = scrollParent ?? container;
     const onScroll = () => {
+      if (isDraggingRef.current) return;
       isScrollingRef.current = true;
       if (!menuOpen) setHovered(null);
       if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
@@ -294,15 +408,44 @@ export function BlockControls({
       }, 140);
     };
 
+    const scheduleHide = () => {
+      if (menuOpen || isDraggingRef.current || handleHoveredRef.current) return;
+      if (hideTimerRef.current) return;
+      hideTimerRef.current = setTimeout(() => {
+        hideTimerRef.current = null;
+        if (!handleHoveredRef.current && !menuOpen && !isDraggingRef.current) {
+          setHovered(null);
+        }
+      }, 180);
+    };
+
     const onMouseMove = (e: MouseEvent) => {
-      if (menuOpen || isScrollingRef.current) return;
+      if (menuOpen || isScrollingRef.current || isDraggingRef.current) return;
+      if (handleHoveredRef.current) {
+        clearHideTimer();
+        return;
+      }
+      const containerRect = container.getBoundingClientRect();
+      const inEditorBand =
+        e.clientX >= containerRect.left - 56 &&
+        e.clientX <= containerRect.right + 16 &&
+        e.clientY >= containerRect.top - 12 &&
+        e.clientY <= containerRect.bottom + 12;
+      if (!inEditorBand) {
+        scheduleHide();
+        return;
+      }
       clearHideTimer();
-      if (handleHoveredRef.current) return;
       lastMouseRef.current = { clientY: e.clientY, target: e.target };
       if (rafIdRef.current !== null) return;
       rafIdRef.current = requestAnimationFrame(() => {
         rafIdRef.current = null;
-        if (menuOpen || isScrollingRef.current || handleHoveredRef.current)
+        if (
+          menuOpen ||
+          isScrollingRef.current ||
+          handleHoveredRef.current ||
+          isDraggingRef.current
+        )
           return;
         const last = lastMouseRef.current;
         if (!last) return;
@@ -321,17 +464,12 @@ export function BlockControls({
       });
     };
     const onMouseLeave = () => {
-      if (menuOpen) return;
-      clearHideTimer();
-      hideTimerRef.current = setTimeout(() => {
-        if (!handleHoveredRef.current && !menuOpen) {
-          setHovered(null);
-        }
-      }, 160);
+      if (menuOpen || isDraggingRef.current) return;
+      scheduleHide();
     };
 
-    container.addEventListener("mousemove", onMouseMove, { passive: true });
-    container.addEventListener("mouseleave", onMouseLeave);
+    hoverRoot.addEventListener("mousemove", onMouseMove, { passive: true });
+    hoverRoot.addEventListener("mouseleave", onMouseLeave);
     scrollParent?.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       clearHideTimer();
@@ -340,8 +478,8 @@ export function BlockControls({
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
-      container.removeEventListener("mousemove", onMouseMove);
-      container.removeEventListener("mouseleave", onMouseLeave);
+      hoverRoot.removeEventListener("mousemove", onMouseMove);
+      hoverRoot.removeEventListener("mouseleave", onMouseLeave);
       scrollParent?.removeEventListener("scroll", onScroll);
     };
   }, [containerRef, editor, editable, menuOpen]);
@@ -371,7 +509,8 @@ export function BlockControls({
   }, [menuOpen, selectedBlock]);
 
   const active = selectedBlock ?? hovered;
-  if (!editable || !active || !editor || editor.isDestroyed) return null;
+  if (!editable || (!active && !dragState) || !editor || editor.isDestroyed)
+    return null;
 
   const focusBlock = (block: HoveredBlock) => {
     try {
@@ -392,10 +531,12 @@ export function BlockControls({
 
   // 悬停在有序/无序列表项上时，手柄只作用于该项；其它块仍作用于整个顶层块
   const activeNode = () =>
-    safeNodeAt(active.item ? active.item.pos : active.pos);
-  const activeStart = () => (active.item ? active.item.pos : active.pos);
+    active ? safeNodeAt(active.item ? active.item.pos : active.pos) : null;
+  const activeStart = () =>
+    active ? (active.item ? active.item.pos : active.pos) : 0;
 
   const deleteActive = () => {
+    if (!active) return;
     const node = activeNode();
     if (!node) return;
     if (active.item) {
@@ -444,6 +585,7 @@ export function BlockControls({
   };
 
   const pasteAfterBlock = async () => {
+    if (!active) return closeAll();
     try {
       const clip = await navigator.clipboard?.readText();
       const node = activeNode();
@@ -481,6 +623,7 @@ export function BlockControls({
 
   const moveActiveBlock = (kind: "up" | "down" | "top" | "bottom") => {
     const target = selectedBlock ?? active;
+    if (!target) return closeAll();
     if (target.item) {
       const count = target.item.count;
       const from = target.item.index;
@@ -501,7 +644,19 @@ export function BlockControls({
     closeAll();
   };
 
+  const selectHoveredBlockContent = (): boolean => {
+    if (!active) return false;
+    const node = activeNode();
+    if (!node || node.nodeSize <= 2) return false;
+    const basePos = active.item ? active.item.pos : active.pos;
+    const from = Math.min(basePos + 1, editor.state.doc.content.size);
+    const to = Math.max(from, Math.min(basePos + node.nodeSize - 1, editor.state.doc.content.size));
+    editor.chain().focus().setTextSelection({ from, to }).run();
+    return true;
+  };
+
   const applyFormat = (kind: string) => {
+    if (!active) return closeAll();
     focusBlock(active);
     const chain = editor.chain().focus();
     if (kind === "clear") chain.clearNodes().unsetAllMarks().run();
@@ -513,6 +668,7 @@ export function BlockControls({
     else if (kind === "list") chain.toggleBulletList().run();
     else if (kind === "ordered-list") chain.toggleOrderedList().run();
     else if (kind === "task-list") chain.toggleTaskList().run();
+    else if (kind === "outline-list") chain.toggleOutlineList().run();
     else if (kind === "code") chain.toggleCodeBlock().run();
     else if (kind === "quote") chain.toggleBlockquote().run();
     else if (kind === "toggle") {
@@ -567,17 +723,22 @@ export function BlockControls({
     closeAll();
   };
 
-  const currentNode = safeNodeAt(active.item ? active.item.pos : active.pos);
-  if (!currentNode) return null;
-  const innerNode = active.item ? currentNode.firstChild : null;
-  const currentType = innerNode ? innerNode.type.name : currentNode.type.name;
+  const currentNode = active
+    ? safeNodeAt(active.item ? active.item.pos : active.pos)
+    : null;
+  if (!currentNode && !dragState) return null;
+  const innerNode = active?.item && currentNode ? currentNode.firstChild : null;
+  const currentType = innerNode
+    ? innerNode.type.name
+    : (currentNode?.type.name ?? "paragraph");
   const currentLevel = innerNode
     ? innerNode.attrs?.level
-    : currentNode.attrs?.level;
+    : currentNode?.attrs?.level;
   const isEmptyParagraph =
-    !active.item &&
+    Boolean(active) &&
+    !active?.item &&
     currentType === "paragraph" &&
-    currentNode.content.size === 0;
+    (currentNode?.content.size ?? 0) === 0;
 
   const onHandleEnter = () => {
     handleHoveredRef.current = true;
@@ -588,17 +749,39 @@ export function BlockControls({
   };
   const onHandleLeave = () => {
     handleHoveredRef.current = false;
-    if (!menuOpen) {
+    if (!menuOpen && !isDraggingRef.current) {
       if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
       hideTimerRef.current = setTimeout(() => {
-        if (!handleHoveredRef.current && !menuOpen) setHovered(null);
-      }, 160);
+        if (!handleHoveredRef.current && !menuOpen && !isDraggingRef.current) {
+          setHovered(null);
+        }
+      }, 180);
+    }
+  };
+
+  const computeSafeHandleLeft = (blockLeft: number) => {
+    const ideal = blockLeft - 32;
+    const container = containerRef.current;
+    if (!container) return ideal;
+    const clipParent = container.closest(".document") as HTMLElement | null;
+    if (!clipParent) return ideal;
+    const containerLeft = container.getBoundingClientRect().left;
+    const clipLeft = clipParent.getBoundingClientRect().left;
+    const minLeft = clipLeft - containerLeft + 4;
+    return Math.max(ideal, minLeft);
+  };
+  const safeHandleLeft = active ? computeSafeHandleLeft(active.left) : 0;
+
+  const renderGhostContent = (host: HTMLDivElement | null) => {
+    if (!host || !ghostCloneRef.current) return;
+    if (host.firstChild !== ghostCloneRef.current) {
+      host.replaceChildren(ghostCloneRef.current);
     }
   };
 
   return (
     <>
-      {selectedBlock && (
+      {selectedBlock && !dragState && (
         <div
           className="qj-block-selection-bg"
           aria-hidden="true"
@@ -610,178 +793,397 @@ export function BlockControls({
           }}
         />
       )}
-      {isEmptyParagraph && onOpenInsertMenu && !menuOpen && !selectedBlock ? (
-        <button
-          type="button"
-          className="qj-block-handle qj-block-add-btn"
-          style={{ top: active.top, left: active.left - 32 }}
-          aria-label="插入内容块"
-          title="点击插入内容块或格式（相当于输入 /）"
-          onMouseEnter={onHandleEnter}
-          onMouseLeave={onHandleLeave}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onClick={(e) => {
-            e.stopPropagation();
-            const rect = e.currentTarget.getBoundingClientRect();
-            const menuH = 300;
-            const spaceBelow = window.innerHeight - rect.bottom;
-            const top =
-              spaceBelow >= menuH + 16
-                ? rect.bottom + 6
-                : Math.max(16, rect.top - menuH - 6);
-            const left = Math.max(
-              16,
-              Math.min(window.innerWidth - 260, rect.right + 8),
-            );
-            onOpenInsertMenu(active.pos, { top, left });
-          }}
-        >
-          <Plus size={18} strokeWidth={2.2} />
-        </button>
-      ) : (
-        <button
-          type="button"
-          className={"qj-block-handle " + (selectedBlock ? "selected" : "")}
-          style={{ top: active.handleTop, left: active.left - 32 }}
-          aria-label="块操作手柄"
-          title="拖动排序或点击打开块菜单"
-          onMouseEnter={onHandleEnter}
-          onMouseLeave={onHandleLeave}
-          onMouseDown={(e) => {
-            if (e.button !== 0) return;
-            e.preventDefault();
-            const container = containerRef.current;
-            if (!container) return;
-            const startY = e.clientY;
-            const fromIndex = active.index;
-            const fromItem = active.item?.index ?? null;
-            const listEl = active.listEl ?? null;
-            dragMovedRef.current = false;
+      {active && !dragState && (
+        isEmptyParagraph && onOpenInsertMenu && !menuOpen && !selectedBlock ? (
+          <button
+            type="button"
+            className="qj-block-handle qj-block-add-btn"
+            style={{ top: active.handleTop, left: safeHandleLeft }}
+            aria-label="插入内容块"
+            title="点击插入内容或设置格式"
+            onMouseEnter={onHandleEnter}
+            onMouseLeave={onHandleLeave}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              const rect = e.currentTarget.getBoundingClientRect();
+              const menuH = 300;
+              const spaceBelow = window.innerHeight - rect.bottom;
+              const top =
+                spaceBelow >= menuH + 16
+                  ? rect.bottom + 6
+                  : Math.max(16, rect.top - menuH - 6);
+              const left = Math.max(
+                16,
+                Math.min(window.innerWidth - 260, rect.right + 8),
+              );
+              onOpenInsertMenu(active.pos, { top, left });
+            }}
+          >
+            <Plus size={18} strokeWidth={2.2} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={"qj-block-handle " + (selectedBlock ? "selected" : "")}
+            style={{ top: active.handleTop, left: safeHandleLeft }}
+            aria-label="块操作手柄"
+            title="拖动排序或点击打开块菜单"
+            onMouseEnter={onHandleEnter}
+            onMouseLeave={onHandleLeave}
+            onMouseDown={(e) => {
+              if (e.button !== 0) return;
+              e.preventDefault();
+              e.stopPropagation();
+              const container = containerRef.current;
+              if (!container) return;
 
-            const computeDrop = (clientY: number) => {
-              const containerRect = container.getBoundingClientRect();
-              if (fromItem !== null && listEl) {
-                const items = Array.from(listEl.children).filter(
-                  (child): child is HTMLElement =>
-                    child instanceof HTMLElement && child.tagName === "LI",
+              const startX = e.clientX;
+              const startY = e.clientY;
+              const fromIndex = active.index;
+              const fromItem = active.item?.index ?? null;
+              const listEl = active.listEl ?? null;
+              const listPos = active.pos;
+              const sourceIndex = fromItem !== null ? fromItem : fromIndex;
+              const scrollParent = container.closest(
+                ".document",
+              ) as HTMLElement | null;
+
+              const getSiblings = (): HTMLElement[] => {
+                if (fromItem !== null && listEl) {
+                  return Array.from(listEl.children).filter(
+                    (child): child is HTMLElement =>
+                      child instanceof HTMLElement && child.tagName === "LI",
+                  );
+                }
+                const prose = container.querySelector(".ProseMirror");
+                if (!prose) return [];
+                return Array.from(prose.children).filter(
+                  (child): child is HTMLElement => child instanceof HTMLElement,
                 );
-                if (!items.length) return null;
-                let dropIndex = items.length;
-                let indicatorTop =
-                  items[items.length - 1].getBoundingClientRect().bottom -
-                  containerRect.top;
-                for (let i = 0; i < items.length; i++) {
-                  const rect = items[i].getBoundingClientRect();
-                  if (clientY < rect.top + rect.height / 2) {
-                    dropIndex = i;
-                    indicatorTop = rect.top - containerRect.top;
-                    break;
-                  }
-                }
-                return { dropIndex, indicatorTop };
-              }
-              const prose = container.querySelector(".ProseMirror");
-              if (!prose) return null;
-              const children = Array.from(prose.children);
-              if (!children.length) return null;
-              let dropIndex = children.length;
-              let indicatorTop =
-                (
-                  children[children.length - 1] as HTMLElement
-                ).getBoundingClientRect().bottom - containerRect.top;
-              for (let i = 0; i < children.length; i++) {
-                const rect = (
-                  children[i] as HTMLElement
-                ).getBoundingClientRect();
-                const mid = rect.top + rect.height / 2;
-                if (clientY < mid) {
-                  dropIndex = i;
-                  indicatorTop = rect.top - containerRect.top;
-                  break;
-                }
-              }
-              return { dropIndex, indicatorTop };
-            };
+              };
 
-            const onMove = (ev: MouseEvent) => {
-              if (!dragMovedRef.current && Math.abs(ev.clientY - startY) < 5) {
-                return;
-              }
-              dragMovedRef.current = true;
-              setMenuOpen(false);
-              setFormatSubOpen(false);
-              const drop = computeDrop(ev.clientY);
-              if (drop) {
+              const sourceEl = active.el ?? getSiblings()[sourceIndex] ?? null;
+              dragMovedRef.current = false;
+
+              let cleanedUp = false;
+              let lastDrop: DropCalculation | null = null;
+              let pointerX = startX;
+              let pointerY = startY;
+              let ghostWidth = 360;
+              let autoScrollRaf: number | null = null;
+
+              const computeGhostCoords = (cx: number, cy: number) => {
+                const maxLeft = Math.max(12, window.innerWidth - ghostWidth - 12);
+                const x = Math.max(12, Math.min(maxLeft, cx - 18));
+                const y = Math.max(8, Math.min(window.innerHeight - 36, cy - 18));
+                return { x, y };
+              };
+
+              const positionGhost = (cx: number, cy: number) => {
+                const ghostEl = ghostElRef.current;
+                if (!ghostEl) return;
+                const { x, y } = computeGhostCoords(cx, cy);
+                ghostEl.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+              };
+
+              const computeDropAt = (clientY: number): DropCalculation | null => {
+                const siblings = getSiblings();
+                if (!siblings.length) return null;
+                const containerRect = container.getBoundingClientRect();
+                const rects = siblings.map((el) => el.getBoundingClientRect());
+                return computeBlockDropTarget(
+                  rects,
+                  containerRect,
+                  clientY,
+                  sourceIndex,
+                );
+              };
+
+              const syncDropState = (drop: DropCalculation) => {
+                const changed =
+                  !lastDrop ||
+                  lastDrop.dropIndex !== drop.dropIndex ||
+                  lastDrop.isNoOp !== drop.isNoOp ||
+                  Math.abs(lastDrop.indicatorTop - drop.indicatorTop) >= 0.5 ||
+                  Math.abs(lastDrop.indicatorLeft - drop.indicatorLeft) >= 0.5 ||
+                  Math.abs(lastDrop.indicatorWidth - drop.indicatorWidth) >= 0.5;
+                if (!changed) return;
+                lastDrop = drop;
+                const { x, y } = computeGhostCoords(pointerX, pointerY);
                 setDragState({
-                  fromIndex,
+                  fromIndex: sourceIndex,
                   dropIndex: drop.dropIndex,
                   indicatorTop: drop.indicatorTop,
+                  indicatorLeft: drop.indicatorLeft,
+                  indicatorWidth: drop.indicatorWidth,
+                  isNoOp: drop.isNoOp,
+                  ghostWidth,
+                  initialX: x,
+                  initialY: y,
                 });
-              }
-            };
+              };
 
-            const onUp = (ev: MouseEvent) => {
-              window.removeEventListener("mousemove", onMove);
-              window.removeEventListener("mouseup", onUp);
-              if (dragMovedRef.current) {
-                const drop = computeDrop(ev.clientY);
-                if (drop) {
-                  let targetIndex = drop.dropIndex;
-                  if (fromItem !== null) {
-                    if (targetIndex > fromItem) targetIndex -= 1;
-                    if (targetIndex !== fromItem) {
-                      moveListItemByIndex(
-                        editor,
-                        active.pos,
-                        fromItem,
-                        targetIndex,
-                      );
-                    }
-                  } else {
-                    if (targetIndex > fromIndex) targetIndex -= 1;
-                    if (targetIndex !== fromIndex) {
-                      moveBlockByIndex(editor, fromIndex, targetIndex);
+              const tickAutoScroll = () => {
+                if (!isDraggingRef.current || cleanedUp) {
+                  autoScrollRaf = null;
+                  return;
+                }
+                positionGhost(pointerX, pointerY);
+                if (scrollParent) {
+                  const rect = scrollParent.getBoundingClientRect();
+                  const delta = computeAutoScrollDelta(
+                    pointerY,
+                    rect.top,
+                    rect.bottom,
+                  );
+                  if (delta !== 0) {
+                    const prevScrollTop = scrollParent.scrollTop;
+                    scrollParent.scrollTop += delta;
+                    if (scrollParent.scrollTop !== prevScrollTop) {
+                      const drop = computeDropAt(pointerY);
+                      if (drop) syncDropState(drop);
                     }
                   }
                 }
-                setDragState(null);
-                setSelectedBlock(null);
-              }
-            };
+                autoScrollRaf = requestAnimationFrame(tickAutoScroll);
+              };
 
-            window.addEventListener("mousemove", onMove);
-            window.addEventListener("mouseup", onUp);
-          }}
-          onClick={() => {
-            if (dragMovedRef.current) {
-              dragMovedRef.current = false;
-              return;
-            }
-            setSelectedBlock(active);
-            setMenuOpen((v) => !v);
-            setFormatSubOpen(false);
-          }}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setSelectedBlock(active);
-            setMenuOpen(true);
-            setFormatSubOpen(false);
-          }}
-        >
-          <GripVertical size={18} />
-        </button>
+              const flashLandedBlock = (targetIndex: number) => {
+                requestAnimationFrame(() => {
+                  let landedEl: HTMLElement | null = null;
+                  if (fromItem !== null) {
+                    const prose = container.querySelector(".ProseMirror");
+                    const currentList = prose?.children[fromIndex] as
+                      | HTMLElement
+                      | undefined;
+                    if (currentList) {
+                      const items = Array.from(currentList.children).filter(
+                        (child): child is HTMLElement =>
+                          child instanceof HTMLElement &&
+                          child.tagName === "LI",
+                      );
+                      landedEl = items[targetIndex] ?? null;
+                    }
+                  } else {
+                    const prose = container.querySelector(".ProseMirror");
+                    const child = prose?.children[targetIndex];
+                    landedEl = child instanceof HTMLElement ? child : null;
+                  }
+                  if (!landedEl) return;
+                  landedEl.classList.remove("qj-block-just-dropped");
+                  // Force reflow so rapid consecutive drops replay the settle animation
+                  void landedEl.offsetWidth;
+                  landedEl.classList.add("qj-block-just-dropped");
+                  setTimeout(() => {
+                    landedEl?.classList.remove("qj-block-just-dropped");
+                  }, 480);
+                });
+              };
+
+              const finishDrag = (commit: boolean, finalY?: number) => {
+                if (cleanedUp) return;
+                cleanedUp = true;
+                activeDragCleanupRef.current = null;
+                if (autoScrollRaf !== null) {
+                  cancelAnimationFrame(autoScrollRaf);
+                  autoScrollRaf = null;
+                }
+                window.removeEventListener("mousemove", onMove);
+                window.removeEventListener("mouseup", onUp);
+                window.removeEventListener("keydown", onKeyDown, true);
+                window.removeEventListener("blur", onBlur);
+                document.body.classList.remove("qj-is-dragging-block");
+                sourceEl?.classList.remove("qj-block-dragging-source");
+
+                const wasDragging = isDraggingRef.current;
+                isDraggingRef.current = false;
+                ghostCloneRef.current = null;
+
+                if (wasDragging) {
+                  if (commit) {
+                    const drop = computeDropAt(finalY ?? pointerY);
+                    if (drop && !drop.isNoOp) {
+                      const targetIndex = resolveTargetIndex(
+                        sourceIndex,
+                        drop.dropIndex,
+                      );
+                      if (targetIndex !== sourceIndex) {
+                        const moved =
+                          fromItem !== null
+                            ? moveListItemByIndex(
+                                editor,
+                                listPos,
+                                fromItem,
+                                targetIndex,
+                              )
+                            : moveBlockByIndex(editor, fromIndex, targetIndex);
+                        if (moved) {
+                          flashLandedBlock(targetIndex);
+                        }
+                      }
+                    }
+                  }
+                  setDragState(null);
+                  setSelectedBlock(null);
+                  setHovered(null);
+                }
+              };
+
+              const startDrag = (ev: MouseEvent) => {
+                dragMovedRef.current = true;
+                isDraggingRef.current = true;
+                setMenuOpen(false);
+                setFormatSubOpen(false);
+                setSelectedBlock(null);
+                document.body.classList.add("qj-is-dragging-block");
+
+                if (sourceEl) {
+                  const sourceRect = sourceEl.getBoundingClientRect();
+                  ghostWidth = Math.max(
+                    180,
+                    Math.min(540, Math.round(sourceRect.width + 44)),
+                  );
+                  ghostCloneRef.current = createDragGhostClone(sourceEl);
+                  sourceEl.classList.add("qj-block-dragging-source");
+                }
+
+                pointerX = ev.clientX;
+                pointerY = ev.clientY;
+                const drop = computeDropAt(ev.clientY);
+                if (drop) {
+                  syncDropState(drop);
+                }
+                autoScrollRaf = requestAnimationFrame(tickAutoScroll);
+              };
+
+              const onMove = (ev: MouseEvent) => {
+                pointerX = ev.clientX;
+                pointerY = ev.clientY;
+                if (!isDraggingRef.current) {
+                  if (
+                    Math.hypot(ev.clientX - startX, ev.clientY - startY) <
+                    DRAG_THRESHOLD_PX
+                  ) {
+                    return;
+                  }
+                  startDrag(ev);
+                  return;
+                }
+                if (ev.buttons === 0) {
+                  finishDrag(true, ev.clientY);
+                  return;
+                }
+                positionGhost(ev.clientX, ev.clientY);
+                const drop = computeDropAt(ev.clientY);
+                if (drop) {
+                  syncDropState(drop);
+                }
+              };
+
+              const onUp = (ev: MouseEvent) => {
+                finishDrag(true, ev.clientY);
+              };
+
+              const onKeyDown = (ev: KeyboardEvent) => {
+                if (ev.key === "Escape" && isDraggingRef.current) {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  finishDrag(false);
+                }
+              };
+
+              const onBlur = () => {
+                if (isDraggingRef.current) {
+                  finishDrag(false);
+                }
+              };
+
+              activeDragCleanupRef.current = () => finishDrag(false);
+              window.addEventListener("mousemove", onMove);
+              window.addEventListener("mouseup", onUp);
+              window.addEventListener("keydown", onKeyDown, true);
+              window.addEventListener("blur", onBlur);
+            }}
+            onClick={() => {
+              if (dragMovedRef.current) {
+                dragMovedRef.current = false;
+                return;
+              }
+              const targetPos = active.item ? active.item.pos : active.pos;
+              const targetNode = editor.state.doc.nodeAt(targetPos);
+              // 单击块手柄：立刻选中整块文本并聚焦编辑器，让划选工具栏（标黄/下划线/胶带/撕掉胶带）立即浮出
+              if (targetNode && targetNode.content.size > 0) {
+                const from = targetPos + 1;
+                const to = targetPos + targetNode.nodeSize - 1;
+                if (to > from) {
+                  editor
+                    .chain()
+                    .focus()
+                    .setTextSelection({ from, to })
+                    .run();
+                }
+              }
+              const alreadySelected =
+                selectedBlock &&
+                (selectedBlock.item ? selectedBlock.item.pos : selectedBlock.pos) ===
+                  targetPos;
+              setSelectedBlock(active);
+              // 第一次点块手柄直接选中整块并弹出上方工具栏；再点一次或右键打开完整块菜单
+              setMenuOpen(Boolean(alreadySelected) ? !menuOpen : false);
+              setFormatSubOpen(false);
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setSelectedBlock(active);
+              setMenuOpen(true);
+              setFormatSubOpen(false);
+            }}
+          >
+            <GripVertical size={20} />
+          </button>
+        )
       )}
 
       {dragState && (
         <div
-          className="qj-block-drop-indicator"
-          style={{ top: dragState.indicatorTop }}
+          className={
+            "qj-block-drop-indicator" + (dragState.isNoOp ? " is-noop" : "")
+          }
+          style={{
+            left: dragState.indicatorLeft,
+            width: dragState.indicatorWidth,
+            transform: `translate3d(0, ${dragState.indicatorTop}px, 0)`,
+          }}
           aria-hidden="true"
         />
       )}
+
+      {dragState &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={ghostElRef}
+            className="qj-block-drag-ghost"
+            style={{
+              width: dragState.ghostWidth,
+              transform: `translate3d(${dragState.initialX}px, ${dragState.initialY}px, 0)`,
+            }}
+            aria-hidden="true"
+          >
+            <span className="qj-block-drag-ghost-grip">
+              <GripVertical size={15} />
+            </span>
+            <div
+              ref={renderGhostContent}
+              className="qj-block-drag-ghost-content"
+            />
+          </div>,
+          document.body,
+        )}
 
       {menuOpen && selectedBlock && (
         <div
@@ -838,20 +1240,191 @@ export function BlockControls({
             >
               移动到底部
             </button>
+            {currentType === "table" && (
+              <button
+                type="button"
+                role="menuitem"
+                className={tableSubOpen ? "active" : ""}
+                onMouseEnter={() => {
+                  setTableSubOpen(true);
+                  setFormatSubOpen(false);
+                }}
+                onClick={() => {
+                  setTableSubOpen(!tableSubOpen);
+                  setFormatSubOpen(false);
+                }}
+              >
+                <span>表格设置</span>
+                <ChevronRight size={14} />
+              </button>
+            )}
             <button
               type="button"
               role="menuitem"
               className={formatSubOpen ? "active" : ""}
-              onMouseEnter={() => setFormatSubOpen(true)}
-              onClick={() => setFormatSubOpen(!formatSubOpen)}
+              onMouseEnter={() => {
+                setFormatSubOpen(true);
+                setTableSubOpen(false);
+              }}
+              onClick={() => {
+                setFormatSubOpen(!formatSubOpen);
+                setTableSubOpen(false);
+              }}
             >
               <span>格式</span>
               <ChevronRight size={14} />
             </button>
+            {onSinkBlock && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const targetPos = selectedBlock.pos;
+                  setMenuOpen(false);
+                  setFormatSubOpen(false);
+                  onSinkBlock(targetPos);
+                }}
+              >
+                下沉为子页
+              </button>
+            )}
+            {Boolean(
+              editor.schema.marks.highlight ||
+                editor.schema.marks.underline ||
+                editor.schema.marks.memoryTape,
+            ) && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const targetPos = selectedBlock.item
+                    ? selectedBlock.item.pos
+                    : selectedBlock.pos;
+                  const node = editor.state.doc.nodeAt(targetPos);
+                  if (node) {
+                    const from = targetPos;
+                    const to = targetPos + node.nodeSize;
+                    const { tr, schema } = editor.state;
+                    if (schema.marks.highlight) {
+                      tr.removeMark(from, to, schema.marks.highlight);
+                    }
+                    if (schema.marks.underline) {
+                      tr.removeMark(from, to, schema.marks.underline);
+                    }
+                    if (schema.marks.memoryTape) {
+                      tr.removeMark(from, to, schema.marks.memoryTape);
+                    }
+                    editor.view.dispatch(tr);
+                  }
+                  setMenuOpen(false);
+                  setFormatSubOpen(false);
+                }}
+              >
+                清除本块复习标记
+              </button>
+            )}
             <button type="button" role="menuitem" onClick={deleteBlock}>
               删除块
             </button>
           </div>
+
+          {tableSubOpen && currentType === "table" && (
+            <div
+              className="qj-format-submenu"
+              role="menu"
+              aria-label="表格设置子菜单"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  autoFitTableAtPos(editor, selectedBlock.pos, "narrow");
+                  setMenuOpen(false);
+                  setTableSubOpen(false);
+                }}
+              >
+                <span>自适应列宽 · 紧凑</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  autoFitTableAtPos(editor, selectedBlock.pos, "standard");
+                  setMenuOpen(false);
+                  setTableSubOpen(false);
+                }}
+              >
+                <span>自适应列宽 · 标准</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  autoFitTableAtPos(editor, selectedBlock.pos, "wide");
+                  setMenuOpen(false);
+                  setTableSubOpen(false);
+                }}
+              >
+                <span>自适应列宽 · 宽松</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  distributeTableColumnsEvenly(editor, selectedBlock.pos);
+                  setMenuOpen(false);
+                  setTableSubOpen(false);
+                }}
+              >
+                <span>平均分配列宽</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  resetTableColumnWidthsAtPos(editor, selectedBlock.pos);
+                  setMenuOpen(false);
+                  setTableSubOpen(false);
+                }}
+              >
+                <span>重置列宽</span>
+              </button>
+              <div className="qj-menu-sep" role="separator" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setTableAllAlign(editor, selectedBlock.pos, "left");
+                  setMenuOpen(false);
+                  setTableSubOpen(false);
+                }}
+              >
+                <span>整表左对齐</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setTableAllAlign(editor, selectedBlock.pos, "center");
+                  setMenuOpen(false);
+                  setTableSubOpen(false);
+                }}
+              >
+                <span>整表居中对齐</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setTableAllAlign(editor, selectedBlock.pos, "right");
+                  setMenuOpen(false);
+                  setTableSubOpen(false);
+                }}
+              >
+                <span>整表右对齐</span>
+              </button>
+            </div>
+          )}
 
           {formatSubOpen && (
             <div
@@ -864,96 +1437,78 @@ export function BlockControls({
                 role="menuitem"
                 onClick={() => applyFormat("clear")}
               >
-                清除格式
+                <FormatCheck active={false} />
+                <span>清除格式</span>
               </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => applyFormat("h1")}
-              >
-                {currentType === "heading" && currentLevel === 1 ? "✓  " : ""}
-                标题
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => applyFormat("h2")}
-              >
-                {currentType === "heading" && currentLevel === 2 ? "✓  " : ""}
-                副标题
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => applyFormat("h3")}
-              >
-                {currentType === "heading" && currentLevel === 3 ? "✓  " : ""}
-                中标题
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => applyFormat("h4")}
-              >
-                {currentType === "heading" && currentLevel === 4 ? "✓  " : ""}
-                小标题
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => applyFormat("paragraph")}
-              >
-                {currentType === "paragraph" ? "✓  " : ""}正文
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => applyFormat("list")}
-              >
-                {currentType === "bulletList" ? "✓  " : ""}列表
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => applyFormat("ordered-list")}
-              >
-                {currentType === "orderedList" ? "✓  " : ""}编号列表
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => applyFormat("task-list")}
-              >
-                {currentType === "taskList" ? "✓  " : ""}任务列表
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => applyFormat("code")}
-              >
-                {currentType === "codeBlock" ? "✓  " : ""}代码块
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => applyFormat("quote")}
-              >
-                {currentType === "blockquote" ? "✓  " : ""}引用
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => applyFormat("toggle")}
-              >
-                {currentType === "toggleBlock" ? "✓  " : ""}折叠块
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => applyFormat("qa")}
-              >
-                {currentType === "qaBlock" ? "✓  " : ""}问答块
-              </button>
+              <div className="qj-menu-sep" role="separator" />
+              {FORMAT_ITEMS.map((item) => {
+                const active = item.active(currentType, currentLevel);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={active}
+                    className={active ? "active" : ""}
+                    onClick={() => applyFormat(item.id)}
+                  >
+                    <FormatCheck active={active} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+              <div className="qj-menu-sep" role="separator" />
+              <div className="qj-block-format-extra">
+                <span className="qj-block-format-label">字号</span>
+                <div className="qj-block-size-pills">
+                  {INLINE_FONT_SIZE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      className="qj-block-size-pill"
+                      onClick={() => {
+                        if (!selectHoveredBlockContent()) return;
+                        if (opt.value) {
+                          editor.chain().focus().setFontSize(opt.value).run();
+                        } else {
+                          editor.chain().focus().unsetFontSize().run();
+                        }
+                        closeAll();
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="qj-block-format-extra">
+                <span className="qj-block-format-label">字色</span>
+                <div className="qj-block-color-dots">
+                  {BLOCK_TEXT_COLOR_SWATCHES.map((swatch) => (
+                    <button
+                      key={swatch.label}
+                      type="button"
+                      title={swatch.label}
+                      aria-label={`文字颜色 ${swatch.label}`}
+                      className={
+                        "qj-block-color-dot" + (!swatch.value ? " is-default" : "")
+                      }
+                      style={
+                        swatch.value ? { background: swatch.value } : undefined
+                      }
+                      onClick={() => {
+                        if (!selectHoveredBlockContent()) return;
+                        if (swatch.value) {
+                          editor.chain().focus().setColor(swatch.value).run();
+                        } else {
+                          editor.chain().focus().unsetColor().run();
+                        }
+                        closeAll();
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
             </div>
           )}
         </div>

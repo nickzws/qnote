@@ -102,8 +102,14 @@ it("创建新笔记期间出现新输入时不会切走当前笔记", async () =
     });
     await act(async () => {
       host
-        .querySelector<HTMLButtonElement>('button[title="新建笔记"]')!
+        .querySelector<HTMLButtonElement>('button[aria-label="目录与文件操作"]')!
         .click();
+    });
+    await act(async () => {
+      const newNoteBtn = Array.from(
+        host.querySelectorAll<HTMLButtonElement>(".qj-lib-action-item"),
+      ).find((b) => (b.textContent || "").includes("新建文件"));
+      newNoteBtn!.click();
     });
     const input = host.querySelector<HTMLInputElement>("#new-name")!;
     await act(async () => {
@@ -122,10 +128,14 @@ it("创建新笔记期间出现新输入时不会切走当前笔记", async () =
     });
     await act(async () => {
       mocked.status.current!("等待保存");
-      finish("新笔记.qnote");
+      finish("新笔记.qn");
     });
-    expect(host.textContent).toContain("当前笔记编辑器 note");
-    expect(host.textContent).toContain("文件已创建。当前笔记出现未保存的修改");
+    // 新笔记始终自动打开，即使旧笔记处于"等待保存"状态
+    await act(async () => {
+      await vi.waitFor(() =>
+        expect(host.textContent).toContain("当前笔记编辑器 新笔记"),
+      );
+    });
   } finally {
     await act(async () => {
       root.unmount();

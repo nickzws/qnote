@@ -1,6 +1,21 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { isAndroidWebPreview } from "./android/mockStorage";
-import { listNotes, readNote, writeAndroidNote } from "./storage";
+import {
+  createAndroidDirectory,
+  listNotes,
+  readNote,
+  writeAndroidNote,
+} from "./storage";
+import { enqueueNoteSync } from "./syncStatus";
+
+export type SuijiReply = {
+  id: string;
+  /** YYYY-MM-DD HH:mm */
+  timestamp: string;
+  content: string;
+  /** 在闪念详情内置顶显示 */
+  pinned?: boolean;
+};
 
 export type SuijiEntry = {
   id: string;
@@ -11,6 +26,8 @@ export type SuijiEntry = {
   hasTodo: boolean;
   hasImage: boolean;
   filePath: string;
+  /** 单层扁平的「碎碎念」追记列表（不支持嵌套回复） */
+  replies?: SuijiReply[];
 };
 
 export type SuijiDayGroup = {
@@ -183,7 +200,7 @@ export function currentTimeString(now = new Date()): string {
 
 export function isSuijiPath(path: string): boolean {
   const clean = path.replace(/^\/+/, "");
-  return clean === "随记" || clean.startsWith("随记/");
+  return clean === "闪念" || clean.startsWith("闪念/");
 }
 
 export function getSuijiDayPath(date: string): {
@@ -194,7 +211,7 @@ export function getSuijiDayPath(date: string): {
   filePath: string;
 } {
   const [y = "2026", m = "01"] = date.split("-");
-  const rootFolder = "随记";
+  const rootFolder = "闪念";
   const yearFolder = `${rootFolder}/${y}`;
   const monthFolder = `${yearFolder}/${y}-${m}`;
   const fileName = `${date}.md`;
@@ -202,25 +219,41 @@ export function getSuijiDayPath(date: string): {
   return { rootFolder, yearFolder, monthFolder, fileName, filePath };
 }
 
+const FENCE_RE = /^\s*```/;
+const HEADING_PREFIX_RE = /^\s*[#＃]{1,6}\s/;
+const STD_HEADING_PREFIX_RE = /^\s*#{1,6}\s/;
+const INLINE_CODE_RE = /`[^`]*`/g;
+const URL_RE = /https?:\/\/\S+/g;
+const INLINE_TAG_RE_SOURCE =
+  "(?:^|[^A-Za-z0-9_#])#([^\\s#`[\\]()<>，。；、！？：:\"' ]+)";
+const STRIP_INLINE_TAG_RE =
+  /(^|[^A-Za-z0-9_#])#([^\s#`[\]()<>，。；、！？：:"']+)/g;
+const MULTI_SPACE_RE = /\s{2,}/g;
+const TODO_MD_RE = /(?:^|\n)\s*[-*+]\s+\[[ xX]\]\s+/;
+const IMAGE_MD_RE = /!\[[^\]]*\]\([^)]+\)/;
+const TAG_STRIP_CHARS_RE = /[\s，。；、！？：:"'<>()[\]`]/g;
+
 export function extractSuijiTags(content: string): string[] {
   const tags = new Set<string>();
   const lines = content.split(/\r?\n/);
   let inFence = false;
+  const tagRe = new RegExp(INLINE_TAG_RE_SOURCE, "g");
   for (const line of lines) {
-    if (/^\s*```/.test(line)) {
+    if (FENCE_RE.test(line)) {
       inFence = !inFence;
       continue;
     }
     if (inFence) continue;
     // Skip markdown heading lines (e.g. "## 14:52", "# 标题", "＃ 标题")
-    if (/^\s*[#＃]{1,6}\s/.test(line)) continue;
+    if (HEADING_PREFIX_RE.test(line)) continue;
+    if (!line.includes("#")) continue;
     // Strip inline code and URLs so `#` inside code/URLs are not treated as tags
     const cleaned = line
-      .replace(/`[^`]*`/g, " ")
-      .replace(/https?:\/\/\S+/g, " ");
-    const regex = /(?:^|[^A-Za-z0-9_#])#([^\s#`[\]()<>，。；、！？：:"']+)/g;
+      .replace(INLINE_CODE_RE, " ")
+      .replace(URL_RE, " ");
+    tagRe.lastIndex = 0;
     let m: RegExpExecArray | null;
-    while ((m = regex.exec(cleaned)) !== null) {
+    while ((m = tagRe.exec(cleaned)) !== null) {
       const tag = m[1].trim();
       if (tag) tags.add(tag);
     }
@@ -230,10 +263,10 @@ export function extractSuijiTags(content: string): string[] {
 
 /** Strips inline `#tag` tokens from a prose line so rendered text stays clean without raw `#`. */
 export function stripInlineSuijiTags(line: string): string {
-  if (/^\s*#{1,6}\s/.test(line)) return line;
+  if (!line.includes("#") || STD_HEADING_PREFIX_RE.test(line)) return line;
   return line
-    .replace(/(^|[^A-Za-z0-9_#])#([^\s#`[\]()<>，。；、！？：:"']+)/g, "$1")
-    .replace(/\s{2,}/g, " ")
+    .replace(STRIP_INLINE_TAG_RE, "$1")
+    .replace(MULTI_SPACE_RE, " ")
     .trim();
 }
 
@@ -374,11 +407,32 @@ export function buildSuijiTimeline(
 }
 
 export function hasSuijiTodo(content: string): boolean {
-  return /(?:^|\n)\s*[-*+]\s+\[[ xX]\]\s+/.test(content);
+  return TODO_MD_RE.test(content);
 }
 
 export function hasSuijiImage(content: string): boolean {
-  return /!\[[^\]]*\]\([^)]+\)/.test(content);
+  return IMAGE_MD_RE.test(content);
+}
+
+const REPLY_HEADING_RE =
+  /^###\s+↳\s+(?:\[(pin|置顶)\]\s+)?(\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2})\s*$/i;
+
+export function formatReplyTimestamp(now = new Date()): string {
+  return `${todayDateString(now)} ${currentTimeString(now)}`;
+}
+
+export function formatReplyDisplayTime(
+  timestamp: string,
+  todayKey = todayDateString(),
+): string {
+  const clean = timestamp.trim();
+  const [datePart, timePart] = clean.split(/\s+/);
+  if (!datePart || !timePart) return clean;
+  if (datePart === todayKey) return `今天 ${timePart}`;
+  if (datePart.slice(0, 4) === todayKey.slice(0, 4)) {
+    return `${datePart.slice(5)} ${timePart}`;
+  }
+  return clean;
 }
 
 export function parseSuijiMarkdown(
@@ -393,14 +447,59 @@ export function parseSuijiMarkdown(
   let entryIdx = 0;
 
   const flush = () => {
-    const body = buffer.join("\n").trim();
+    // Split buffer into main body and flat `### ↳ YYYY-MM-DD HH:mm` replies
+    const mainLines: string[] = [];
+    const replies: SuijiReply[] = [];
+    let activeReplyTs: string | null = null;
+    let activeReplyPinned = false;
+    let replyBuf: string[] = [];
+    let inFence = false;
+    let replyIdx = 0;
+    const entryId = `${date}-${currentTime || "00:00"}-${entryIdx}`;
+
+    const flushReply = () => {
+      if (!activeReplyTs) return;
+      const text = replyBuf.join("\n").trim();
+      if (text) {
+        replies.push({
+          id: `${entryId}-r${replyIdx++}`,
+          timestamp: activeReplyTs,
+          content: text,
+          ...(activeReplyPinned ? { pinned: true } : {}),
+        });
+      }
+      replyBuf = [];
+      activeReplyPinned = false;
+    };
+
+    for (const line of buffer) {
+      if (/^(`{3,}|~{3,})/.test(line.trim())) {
+        inFence = !inFence;
+      }
+      const replyMatch = !inFence ? line.trim().match(REPLY_HEADING_RE) : null;
+      if (replyMatch) {
+        flushReply();
+        activeReplyTs = replyMatch[2];
+        activeReplyPinned = Boolean(replyMatch[1]);
+        continue;
+      }
+      if (activeReplyTs !== null) {
+        replyBuf.push(line);
+      } else {
+        mainLines.push(line);
+      }
+    }
+    flushReply();
+
+    const body = mainLines.join("\n").trim();
     if (!body) {
       buffer = [];
       return;
     }
     const time = currentTime || "00:00";
+    const id = `${date}-${time}-${entryIdx++}`;
     entries.push({
-      id: `${date}-${time}-${entryIdx++}`,
+      id,
       date,
       time,
       content: body,
@@ -408,6 +507,7 @@ export function parseSuijiMarkdown(
       hasTodo: hasSuijiTodo(body),
       hasImage: hasSuijiImage(body),
       filePath,
+      ...(replies.length > 0 ? { replies } : {}),
     });
     buffer = [];
   };
@@ -442,7 +542,12 @@ export function serializeSuijiDay(date: string, entries: SuijiEntry[]): string {
   for (const entry of sorted) {
     const body = entry.content.trim();
     if (!body) continue;
-    parts.push(`## ${entry.time}\n${body}`);
+    let block = `## ${entry.time}\n${body}`;
+    const replies = entry.replies?.filter((r) => r.content.trim()) || [];
+    for (const reply of replies) {
+      block += `\n\n### ↳ ${reply.pinned ? "[pin] " : ""}${reply.timestamp}\n${reply.content.trim()}`;
+    }
+    parts.push(block);
   }
   return parts.join("\n\n") + "\n";
 }
@@ -539,10 +644,15 @@ export async function loadAllSuijiDays(
   const allNotes = await listNotes(android, root);
   const suijiNotes = allNotes.filter((n) => {
     const isUnderSuiji =
-      n.folder === "随记" || n.folder.startsWith("随记/");
+      n.folder === "闪念" || n.folder.startsWith("闪念/");
     const isDateMd = /^\d{4}-\d{2}-\d{2}$/.test(n.name) && n.format === "md";
     return isUnderSuiji && isDateMd;
   });
+
+  // 如果用户误删了「闪念」文件夹，打开闪念时自动补建根目录，保证后续功能正常
+  if (suijiNotes.length === 0) {
+    await ensureSuijiRootFolder(android, root);
+  }
 
   const groups: SuijiDayGroup[] = [];
   await Promise.all(
@@ -576,6 +686,69 @@ async function ensureFolder(root: string, parent: string, name: string) {
   }
 }
 
+/** 确保笔记库根目录下的「闪念」文件夹存在；被用户误删后自动重建。 */
+export async function ensureSuijiRootFolder(
+  android: boolean,
+  root: string,
+): Promise<void> {
+  if ((!isTauri() && !isAndroidWebPreview()) || !root) return;
+  if (android) {
+    try {
+      await createAndroidDirectory(root, "", "闪念");
+    } catch {
+      // Directory already exists or storage is read-only
+    }
+    return;
+  }
+  await ensureFolder(root, "", "闪念");
+}
+
+async function ensureSuijiDateFoldersDesktop(
+  root: string,
+  date: string,
+): Promise<{ monthFolder: string; filePath: string }> {
+  const [y = "2026", m = "01"] = date.split("-");
+  const { rootFolder, yearFolder, monthFolder, filePath } =
+    getSuijiDayPath(date);
+  await ensureFolder(root, "", rootFolder);
+  await ensureFolder(root, rootFolder, y);
+  await ensureFolder(root, yearFolder, `${y}-${m}`);
+  return { monthFolder, filePath };
+}
+
+async function writeSuijiDayDesktopOnce(
+  root: string,
+  date: string,
+  markdown: string,
+): Promise<void> {
+  const { monthFolder, filePath } = await ensureSuijiDateFoldersDesktop(
+    root,
+    date,
+  );
+  let revision: string | null = null;
+  try {
+    const existing = await readNote(false, root, filePath);
+    revision = existing.revision;
+  } catch {
+    // File (or parent folder before ensure) did not exist yet — create it first
+    await invoke<string>("create_note", {
+      root,
+      folder: monthFolder,
+      name: date,
+      format: "md",
+    });
+    const created = await readNote(false, root, filePath);
+    revision = created.revision;
+  }
+
+  await invoke<string>("save_note", {
+    root,
+    path: filePath,
+    content: markdown,
+    expectedRevision: revision,
+  });
+}
+
 export async function saveSuijiDay(
   android: boolean,
   root: string,
@@ -597,40 +770,25 @@ export async function saveSuijiDay(
 
   if (android) {
     const { filePath } = getSuijiDayPath(date);
-    await writeAndroidNote(root, filePath, markdown);
+    try {
+      await writeAndroidNote(root, filePath, markdown);
+    } catch {
+      // 若「闪念」目录在外部被删除导致写入失败，自动重建后重试一次
+      await ensureSuijiRootFolder(true, root);
+      await writeAndroidNote(root, filePath, markdown);
+    }
+    enqueueNoteSync(true, root, filePath);
     return;
   }
 
-  const [y = "2026", m = "01"] = date.split("-");
-  const { rootFolder, yearFolder, monthFolder, filePath } =
-    getSuijiDayPath(date);
-
-  await ensureFolder(root, "", rootFolder);
-  await ensureFolder(root, rootFolder, y);
-  await ensureFolder(root, yearFolder, `${y}-${m}`);
-
-  let revision: string | null = null;
+  const { filePath } = getSuijiDayPath(date);
   try {
-    const existing = await readNote(false, root, filePath);
-    revision = existing.revision;
+    await writeSuijiDayDesktopOnce(root, date, markdown);
   } catch {
-    // File does not exist yet — create it first
-    await invoke<string>("create_note", {
-      root,
-      folder: monthFolder,
-      name: date,
-      format: "markdown",
-    });
-    const created = await readNote(false, root, filePath);
-    revision = created.revision;
+    // 若「闪念」目录或当日文件在保存中途被外部删除，重建目录并重试一次
+    await writeSuijiDayDesktopOnce(root, date, markdown);
   }
-
-  await invoke<string>("save_note", {
-    root,
-    path: filePath,
-    content: markdown,
-    expectedRevision: revision,
-  });
+  enqueueNoteSync(false, root, filePath);
 }
 
 const LOCAL_SUIJI_TAGS_PREFIX = "qingji.suiji.tags.v1:";
@@ -638,7 +796,7 @@ const LOCAL_SUIJI_TAGS_PREFIX = "qingji.suiji.tags.v1:";
 export function normalizeSuijiTag(raw: string): string {
   return raw
     .replace(/^#+/, "")
-    .replace(/[\s，。；、！？：:"'<>()[\]`]/g, "")
+    .replace(TAG_STRIP_CHARS_RE, "")
     .trim();
 }
 
@@ -797,4 +955,44 @@ export function computeSuijiTagSummary(
     spanLabel,
     latestLabel: `最近一次 ${latestDayPart} ${latest.time}`,
   };
+}
+
+/* ---------------- 置顶 ---------------- */
+
+const LOCAL_SUIJI_PINS_PREFIX = "qingji.suiji.pins.v1:";
+
+/** 置顶上限：最多同时置顶 10 条闪念。 */
+export const MAX_SUIJI_PINS = 10;
+
+/** 置顶按「日期 + 时间」定位：编辑正文不会失效，新增更晚的闪念也不会打乱。 */
+export function suijiPinKey(entry: Pick<SuijiEntry, "date" | "time">): string {
+  return `${entry.date}#${entry.time}`;
+}
+
+export function loadSuijiPins(root: string): string[] {
+  try {
+    const raw = localStorage.getItem(
+      `${LOCAL_SUIJI_PINS_PREFIX}${root || "default"}`,
+    );
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed
+          .filter((item): item is string => typeof item === "string")
+          .slice(0, MAX_SUIJI_PINS)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveSuijiPins(root: string, keys: string[]): void {
+  try {
+    localStorage.setItem(
+      `${LOCAL_SUIJI_PINS_PREFIX}${root || "default"}`,
+      JSON.stringify(keys.slice(0, MAX_SUIJI_PINS)),
+    );
+  } catch {
+    // Ignore storage errors
+  }
 }

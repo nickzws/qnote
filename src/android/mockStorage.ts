@@ -1,4 +1,4 @@
-import { encodeDocument } from "../model";
+import { encodeDocument, noteFormatFromFilename, noteNameFromFilename } from "../model";
 import type { Data, Note } from "../types";
 
 export const MOCK_ANDROID_ROOT = "mock://android-preview";
@@ -60,12 +60,10 @@ function createSeedStore(): MockStore {
           },
           {
             type: "taskItem",
-            attrs: { checked: false },
             content: [{ type: "paragraph", content: [{ type: "text", text: "带上相机记录散步时遇见的光" }] }],
           },
           {
             type: "taskItem",
-            attrs: { checked: false },
             content: [{ type: "paragraph", content: [{ type: "text", text: "留一个没有计划的下午读书或发呆" }] }],
           },
         ],
@@ -114,26 +112,95 @@ function createSeedStore(): MockStore {
     ],
   });
 
+  const simpleDoc = (
+    title: string,
+    paragraph: string,
+    tasks?: { text: string; checked: boolean }[],
+    subpages?: { title: string; filename: string }[],
+  ) =>
+    encodeDocument({
+      type: "doc",
+      content: [
+        {
+          type: "heading",
+          attrs: { level: 1 },
+          content: [{ type: "text", text: title }],
+        },
+        { type: "paragraph", content: [{ type: "text", text: paragraph }] },
+        ...(tasks && tasks.length
+          ? [
+              {
+                type: "taskList",
+                content: tasks.map((task) => ({
+                  type: "taskItem",
+                  ...(task.checked ? { attrs: { checked: true } } : {}),
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [{ type: "text", text: task.text }],
+                    },
+                  ],
+                })),
+              },
+            ]
+          : []),
+        ...(subpages && subpages.length
+          ? [
+              {
+                type: "pageGrid",
+                attrs: { columns: 1 },
+                content: subpages.map((sp) => ({
+                  type: "pageCard",
+                  attrs: {
+                    title: sp.title,
+                    filename: sp.filename,
+                    preview: "",
+                  },
+                })),
+              },
+            ]
+          : []),
+      ],
+    });
+
   return {
     folders: [
       "生活",
       "工作",
-      "随记",
-      "随记/2026",
-      "随记/2026/2026-11",
-      "对话",
+      "闪念",
+      "闪念/2026",
+      "闪念/2026/2026-11",
+      "问答",
     ],
     files: {
-      "生活/给生活留一点空白.qnote": lifeNote,
-      "生活/周末散步路线.md":
-        "# 周末散步路线\n\n把喜欢的街道和小店慢慢走一遍。\n\n- [ ] 梧桐街咖啡馆\n- [x] 河边旧书店\n",
-      "工作/项目计划.md":
-        "# 项目计划\n\n## 本周重点\n\n- [ ] 完善安卓移动端交互细节\n- [x] 完成随记按天 Markdown 存储\n",
-      "随记/2026/2026-11/2026-11-25.md":
+      "开始使用.qn": simpleDoc(
+        "开始使用轻记",
+        "这是手机端预览库。文件里的每一篇笔记都是一个 .qn 文件，点开即可阅读，也可以在「文档」面板里查看目录、任务、附件与子页面。",
+        undefined,
+        [{ title: "周末散步路线", filename: "生活/周末散步路线.qn" }],
+      ),
+      "生活/给生活留一点空白.qn": lifeNote,
+      "生活/周末散步路线.qn": simpleDoc(
+        "周末散步路线",
+        "把喜欢的街道和小店慢慢走一遍。",
+        [
+          { text: "梧桐街咖啡馆", checked: false },
+          { text: "河边旧书店", checked: true },
+        ],
+      ),
+      "工作/项目计划.qn": simpleDoc(
+        "项目计划",
+        "本周只保留三件真正重要的事。",
+        [
+          { text: "完善安卓移动端交互细节", checked: false },
+          { text: "统一笔记格式为 .qn", checked: true },
+        ],
+      ),
+      "闪念/2026/2026-11/2026-11-25.md":
         "# 2026-11-25\n\n## 16:20\n手机端直接在浏览器 `?android=1` 里热调试，改一行 0.2 秒就能看到效果，太爽了。\n- [ ] 把手机端每个页面都点一遍排查 Bug\n#产品想法\n\n## 11:15\n> 克制不是少做功能，而是让每次打开都没有多余的压迫感。\n#阅读\n",
-      "随记/2026/2026-11/2026-11-24.md":
-        "# 2026-11-24\n\n## 20:10\n随记和对话独立成专属文件夹后，整个目录树清爽了很多。\n#日常\n",
-      "对话/计算机网络面试题.qnote": qaNote,
+      "闪念/2026/2026-11/2026-11-24.md":
+        "# 2026-11-24\n\n## 20:10\n闪念和问答独立成专属文件夹后，整个目录树清爽了很多。\n#日常\n",
+      "问答/计算机网络面试题.qn": qaNote,
     },
   };
 }
@@ -171,8 +238,8 @@ function toNote(path: string): Note {
   const parts = path.split("/");
   const fileName = parts.pop() || path;
   const folder = parts.join("/");
-  const format = fileName.endsWith(".qnote") ? "qingji" : "md";
-  const name = fileName.replace(/\.(md|qnote)$/, "");
+  const format = noteFormatFromFilename(fileName) ?? "md";
+  const name = noteNameFromFilename(fileName);
   return { path, name, folder, format };
 }
 

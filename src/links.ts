@@ -1,3 +1,4 @@
+import { noteFormatFromFilename, noteNameFromFilename } from "./model";
 import type { Note } from "./types";
 
 /** Resolve a Markdown link relative to its note and keep it inside the library. */
@@ -32,16 +33,12 @@ export function resolveNoteLink(folder: string, href: string): Note | null {
   }
   const filename = parts.pop();
   if (!filename) return null;
-  const format = filename.endsWith(".qnote")
-    ? "qingji"
-    : filename.endsWith(".md")
-      ? "md"
-      : null;
+  const format = noteFormatFromFilename(filename);
   if (!format) return null;
   const parent = parts.join("/");
   return {
     path: [...parts, filename].join("/"),
-    name: filename.replace(/\.(qnote|md)$/, ""),
+    name: noteNameFromFilename(filename),
     folder: parent,
     format,
   };

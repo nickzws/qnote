@@ -1,5 +1,8 @@
 import { Fragment, type Node as PMNode, type Schema } from "@tiptap/pm/model";
-import type { FitWidth } from "./tableOperations";
+import {
+  distributeSmartColumnWidths,
+  type FitWidth,
+} from "./tableOperations";
 
 /**
  * 一键整理文档的纯规则实现：只处理结构与空白，不调用 AI。
@@ -230,15 +233,8 @@ export function clearPolishBackup() {
 }
 
 // 与表格单元格菜单的自适应保持同一套参数
-const MIN_COL_WIDTH = 76;
-const MAX_COL_WIDTH = 800;
-const CELL_PADDING = 28;
-const WIDTH_SAFETY = 10;
-const FIT_PADDING: Record<FitWidth, number> = {
-  narrow: 0,
-  standard: 24,
-  wide: 64,
-};
+const MIN_COL_WIDTH = 60;
+const CELL_PADDING = 24;
 const CJK = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/;
 const HAN = /[\u2e80-\u9fff\uf900-\ufaff]/;
 const LATIN = /[A-Za-z0-9]/;
@@ -466,36 +462,11 @@ function computeTableWidths(
     });
   });
 
-  const extra = FIT_PADDING[fit];
-  for (let col = 0; col < widths.length; col++) {
-    widths[col] = Math.min(
-      MAX_COL_WIDTH,
-      Math.max(MIN_COL_WIDTH, Math.ceil(widths[col]) + WIDTH_SAFETY + extra),
-    );
-  }
-
-  const total = widths.reduce((sum, width) => sum + width, 0);
-  if (total > available) {
-    const shrinkable = widths.reduce(
-      (sum, width) => sum + Math.max(0, width - MIN_COL_WIDTH),
-      0,
-    );
-    if (shrinkable > 0) {
-      const factor = Math.max(0, 1 - (total - available) / shrinkable);
-      for (let col = 0; col < widths.length; col++) {
-        widths[col] = Math.max(
-          MIN_COL_WIDTH,
-          MIN_COL_WIDTH + (widths[col] - MIN_COL_WIDTH) * factor,
-        );
-      }
-    }
-  }
-  return widths.map((width) => Math.max(MIN_COL_WIDTH, Math.round(width)));
+  return distributeSmartColumnWidths(widths, available, fit);
 }
 
 function applyTableFit(
   table: PMNode,
-  ctx: Context,
   widths: number[],
 ): { node: PMNode; changed: boolean } {
   let changed = false;
@@ -548,7 +519,15 @@ function cellIsEmpty(cell: PMNode): boolean {
   return !hasAtom;
 }
 
+function isDateLikeText(text: string): boolean {
+  return /^(?:19|20)\d{2}[./-](?:0?[1-9]|1[0-2])(?:[./-](?:0?[1-9]|[12]\d|3[01]))?$/.test(
+    text,
+  );
+}
+
 function isNumericText(text: string): boolean {
+  // 排除 2021.02 这类年月/日期，避免把时间列误当成金额数字做右对齐
+  if (isDateLikeText(text)) return false;
   return /^[+\-−]?\s*[¥$€£]?\s*\d[\d,，._]*\s*%?$/.test(text);
 }
 
@@ -567,6 +546,12 @@ function cleanupTable(
     return !empty;
   });
   const removedRows = rows.length - keptRows.length;
+
+  // 整表都空时若继续删行，会生成 content: [] 的 table 节点，
+  // 违反 tableRow+ 内容模型，写盘后下次打开无法解析。保留空表不动。
+  if (keptRows.length === 0) {
+    return { node: table, changed: false };
+  }
 
   // 遇到跨行 / 跨列时不做删除列，避免行列错位
   let hasSpan = false;
@@ -830,7 +815,7 @@ function transformNode(
 
   if (result.type.name === "table" && ctx.enabled.has("tableFit")) {
     const widths = computeTableWidths(result, ctx.tableFit, ctx.availableWidth);
-    const fitted = applyTableFit(result, ctx, widths);
+    const fitted = applyTableFit(result, widths);
     if (fitted.changed) {
       result = fitted.node;
       bump(ctx, "tableFit");

@@ -22,14 +22,14 @@ export type AppThemePreset = {
 export const APP_THEMES: ReadonlyArray<AppThemePreset> = [
   {
     id: "craft-pure",
-    name: "纯净白",
-    desc: "全白画布 · 现代靛蓝",
+    name: "沉静石墨",
+    desc: "纯白画布 · 石墨墨色 · 柔和靛蓝",
     preview: {
-      sidebar: "#F7F8FA",
+      sidebar: "#FBFBFB",
       canvas: "#FFFFFF",
-      accent: "#3B6CF5",
-      tint: "#EEF3FF",
-      ink: "#161922",
+      accent: "#4F6BED",
+      tint: "#EEF1FD",
+      ink: "#181A20",
     },
   },
   {

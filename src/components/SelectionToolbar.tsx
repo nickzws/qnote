@@ -5,15 +5,27 @@ import {
   Baseline,
   Bold,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Code,
+  CornerDownRight,
   Eraser,
+  FileText,
   Italic,
   Link2,
+  PanelRight,
   Plus,
   RemoveFormatting,
+  Sigma,
   Strikethrough,
   Underline as UnderlineIcon,
 } from "lucide-react";
+import {
+  TAPE_COLOR_META,
+  TAPE_MODE_META,
+  type TapeColor,
+  type TapeMode,
+} from "../extensions/MemoryTape";
 import { renderLatexPreview } from "../extensions/MathFormula";
 import { HIGHLIGHT_TIERS } from "../highlights";
 import {
@@ -30,6 +42,78 @@ export type RecentFormatPreset = {
 
 const RECENT_STORAGE_KEY = "qingji.recent-text-styles.v2";
 const MAX_RECENT_PRESETS = 3;
+const RECITE_MORE_EXPANDED_KEY = "qingji.recite-toolbar-expanded.v1";
+const LAST_TAPE_MODE_KEY = "qingji.last-tape-mode.v1";
+
+function readReciteMoreExpanded(): boolean {
+  try {
+    return localStorage.getItem(RECITE_MORE_EXPANDED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function readLastTapeMode(): TapeMode {
+  try {
+    const raw = localStorage.getItem(LAST_TAPE_MODE_KEY);
+    if (raw === "cover" || raw === "transparent" || raw === "cloze") return raw;
+  } catch {
+    /* ignore */
+  }
+  return "cover";
+}
+
+function resolveContiguousMarkRange(
+  editor: Editor,
+  pos: number,
+  markName: string,
+): { from: number; to: number; attrs: Record<string, any> } | null {
+  const { doc, schema } = editor.state;
+  const markType = schema.marks[markName];
+  if (!markType) return null;
+  const clamped = Math.max(0, Math.min(pos, doc.content.size));
+  const $pos = doc.resolve(clamped);
+  const parentStart = $pos.start();
+  let targetOffset = -1;
+  let targetEnd = -1;
+  let targetAttrs: Record<string, any> | null = null;
+
+  $pos.parent.forEach((child, offset) => {
+    const from = parentStart + offset;
+    const to = from + child.nodeSize;
+    const mark = child.isText ? markType.isInSet(child.marks) : null;
+    if (mark && clamped >= from && clamped <= to) {
+      targetOffset = from;
+      targetEnd = to;
+      targetAttrs = mark.attrs;
+    }
+  });
+  if (targetOffset < 0 || !targetAttrs) return null;
+
+  // Expand left/right across contiguous text nodes carrying the same mark
+  let from = targetOffset;
+  let to = targetEnd;
+  const spans: Array<{ from: number; to: number; has: boolean }> = [];
+  $pos.parent.forEach((child, offset) => {
+    const f = parentStart + offset;
+    const t = f + child.nodeSize;
+    spans.push({
+      from: f,
+      to: t,
+      has: child.isText && Boolean(markType.isInSet(child.marks)),
+    });
+  });
+  const idx = spans.findIndex((s) => s.from === targetOffset && s.to === targetEnd);
+  if (idx >= 0) {
+    for (let i = idx - 1; i >= 0 && spans[i].has && spans[i].to === from; i--) {
+      from = spans[i].from;
+    }
+    for (let i = idx + 1; i < spans.length && spans[i].has && spans[i].from === to; i++) {
+      to = spans[i].to;
+    }
+  }
+  return { from, to, attrs: targetAttrs };
+}
 
 const DEFAULT_RECENT_PRESETS: RecentFormatPreset[] = HIGHLIGHT_TIERS.map(
   (tier) => ({
@@ -117,7 +201,11 @@ export function SelectionToolbar({
   isQingji,
   editable,
   highlightOnly = false,
+  reciteMode = false,
   onOpenLink,
+  onSinkToSubpage,
+  onConvertLinkToCard,
+  onOpenLinkInRight,
   formulaOpen,
   formulaLatex,
   onFormulaLatexChange,
@@ -130,7 +218,12 @@ export function SelectionToolbar({
   editable: boolean;
   /** 锁定时只保留高亮标记能力，不打开完整格式工具栏 */
   highlightOnly?: boolean;
+  /** 背诵模块模式：默认折叠次要工具，展开/收起状态持久化记忆 */
+  reciteMode?: boolean;
   onOpenLink: () => void;
+  onSinkToSubpage?: () => void;
+  onConvertLinkToCard?: (href: string, title: string) => void;
+  onOpenLinkInRight?: (href: string) => void;
   formulaOpen: boolean;
   formulaLatex: string;
   onFormulaLatexChange: (value: string) => void;
@@ -144,12 +237,28 @@ export function SelectionToolbar({
     boundLeft: number;
     boundRight: number;
   } | null>(null);
+  const [reciteMoreExpanded, setReciteMoreExpanded] = useState<boolean>(
+    readReciteMoreExpanded,
+  );
+  const [markPill, setMarkPill] = useState<{
+    from: number;
+    to: number;
+    kind: "highlight" | "underline";
+    highlightColor?: string;
+    top: number;
+    centerX: number;
+  } | null>(null);
+  const markPillRef = useRef<HTMLDivElement | null>(null);
   const [toolbarWidth, setToolbarWidth] = useState(0);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const rangeRef = useRef<{ from: number; to: number } | null>(null);
+  // Cmd/Ctrl+A 全选时抑制悬浮格式工具栏弹出，避免遮挡阅读或打断复制/删除操作
+  const selectAllSuppressedRef = useRef(false);
   const [lockedHighlight, setLockedHighlight] = useState("");
   const [colorExpanded, setColorExpanded] = useState(false);
   const [underlineExpanded, setUnderlineExpanded] = useState(false);
+  const [tapeExpanded, setTapeExpanded] = useState(false);
+  const [tapeColor, setTapeColor] = useState<TapeColor>("cream");
   const [recentPresets, setRecentPresets] =
     useState<RecentFormatPreset[]>(loadRecentPresets);
   const [hoveredPresetLabel, setHoveredPresetLabel] = useState<string | null>(
@@ -490,9 +599,20 @@ export function SelectionToolbar({
     };
 
     const update = () => {
-      const range = resolveRange();
-      // 锁定模式没有输入焦点，只要求存在高亮选区
-      if (!range || (!highlightOnly && !editor.isFocused)) {
+      if (selectAllSuppressedRef.current) {
+        clear();
+        return;
+      }
+      let range: { from: number; to: number } | null = null;
+      try {
+        // 编辑器尚未挂载时 editor.state / view 会抛错，静默收起即可
+        range = resolveRange();
+        // 锁定模式没有输入焦点，只要求存在高亮选区
+        if (!range || (!highlightOnly && !editor.isFocused)) {
+          clear();
+          return;
+        }
+      } catch {
         clear();
         return;
       }
@@ -583,24 +703,49 @@ export function SelectionToolbar({
       });
     };
 
-    editor.on("selectionUpdate", update);
+    const onKeyDownSelectAll = (e: KeyboardEvent) => {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "a"
+      ) {
+        selectAllSuppressedRef.current = true;
+        clear();
+      } else if (selectAllSuppressedRef.current) {
+        selectAllSuppressedRef.current = false;
+      }
+    };
+    const onPointerResetSelectAll = () => {
+      if (selectAllSuppressedRef.current) {
+        selectAllSuppressedRef.current = false;
+      }
+    };
+
+    // 光标每移动一次都会触发 selectionUpdate，其中含多次强制布局读取；
+    // 合并到下一帧执行，避免连续打字 / 方向键时反复回流。
+    editor.on("selectionUpdate", scheduleUpdate);
     editor.on("blur", handleBlur);
+    window.addEventListener("keydown", onKeyDownSelectAll, true);
+    window.addEventListener("mousedown", onPointerResetSelectAll, true);
     window.addEventListener("scroll", scheduleUpdate, true);
     window.addEventListener("resize", scheduleUpdate);
     if (highlightOnly) {
-      document.addEventListener("selectionchange", update);
-      document.addEventListener("mouseup", update);
-      document.addEventListener("keyup", update);
+      document.addEventListener("selectionchange", scheduleUpdate);
+      document.addEventListener("mouseup", scheduleUpdate);
+      document.addEventListener("keyup", scheduleUpdate);
     }
     return () => {
       if (raf) cancelAnimationFrame(raf);
-      editor.off("selectionUpdate", update);
+      editor.off("selectionUpdate", scheduleUpdate);
       editor.off("blur", handleBlur);
+      window.removeEventListener("keydown", onKeyDownSelectAll, true);
+      window.removeEventListener("mousedown", onPointerResetSelectAll, true);
       window.removeEventListener("scroll", scheduleUpdate, true);
       window.removeEventListener("resize", scheduleUpdate);
-      document.removeEventListener("selectionchange", update);
-      document.removeEventListener("mouseup", update);
-      document.removeEventListener("keyup", update);
+      document.removeEventListener("selectionchange", scheduleUpdate);
+      document.removeEventListener("mouseup", scheduleUpdate);
+      document.removeEventListener("keyup", scheduleUpdate);
     };
   }, [
     editor,
@@ -613,14 +758,197 @@ export function SelectionToolbar({
     underlineAtRange,
   ]);
 
+  const toggleReciteMore = useCallback(() => {
+    setReciteMoreExpanded((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(RECITE_MORE_EXPANDED_KEY, next ? "1" : "0");
+        window.dispatchEvent(
+          new CustomEvent("qingji-recite-toolbar-sync", { detail: next }),
+        );
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!reciteMode) return;
+    const onSync = (e: Event) => {
+      const next = Boolean((e as CustomEvent<boolean>).detail);
+      setReciteMoreExpanded(next);
+    };
+    window.addEventListener("qingji-recite-toolbar-sync", onSync);
+    return () => window.removeEventListener("qingji-recite-toolbar-sync", onSync);
+  }, [reciteMode]);
+
+  const hasTapeSupport = Boolean(editor.schema.marks.memoryTape);
+  const applyMemoryTape = useCallback(
+    (mode: TapeMode | null) => {
+      const markType = editor.schema.marks.memoryTape;
+      if (!markType) return;
+      if (mode) {
+        try {
+          localStorage.setItem(LAST_TAPE_MODE_KEY, mode);
+        } catch {
+          /* ignore */
+        }
+      }
+      if (highlightOnly) {
+        const range = rangeRef.current;
+        if (!range || range.to <= range.from) return;
+        const { tr } = editor.state;
+        tr.removeMark(range.from, range.to, markType);
+        if (mode) {
+          const seed = Math.floor(Math.random() * 89) + 11;
+          tr.addMark(
+            range.from,
+            range.to,
+            markType.create({ mode, color: tapeColor, seed }),
+          );
+        }
+        editor.view.dispatch(tr);
+        setTapeExpanded(false);
+        return;
+      }
+      if (mode) {
+        editor.chain().focus().setMemoryTape(mode, tapeColor).run();
+      } else {
+        editor.chain().focus().unsetMemoryTape().run();
+      }
+      setTapeExpanded(false);
+    },
+    [editor, highlightOnly, tapeColor],
+  );
+
+  // ⌘/Ctrl + Shift + M：一键贴/撕记忆胶带（自动记住上次选用的样式）
+  useEffect(() => {
+    if (!editable || !hasTapeSupport) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "m"
+      ) {
+        const range = resolveRange();
+        if (!range || range.to <= range.from) return;
+        e.preventDefault();
+        rangeRef.current = range;
+        const markType = editor.schema.marks.memoryTape;
+        let hasExisting = false;
+        if (markType) {
+          editor.state.doc.nodesBetween(range.from, range.to, (node) => {
+            if (node.isText && markType.isInSet(node.marks)) {
+              hasExisting = true;
+              return false;
+            }
+            return true;
+          });
+        }
+        applyMemoryTape(hasExisting ? null : readLastTapeMode());
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [editable, hasTapeSupport, editor, resolveRange, applyMemoryTape]);
+
+  // 点击已高亮 / 已下划线片段：免划选直接弹出微浮层（改色、一键清除）。
+  // 胶带不在这里弹层：左键只负责秒切偷看状态，换色 / 换态 / 撕掉统一走
+  // 右键（桌面）或长按（手机）呼出的胶带快捷气泡，避免背诵时按钮挡住上下文。
+  useEffect(() => {
+    if (!editable || !isQingji) {
+      setMarkPill(null);
+      return;
+    }
+    const dom = editor.view.dom;
+    const onClick = (e: MouseEvent) => {
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+        setMarkPill(null);
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (!target || !dom.contains(target)) return;
+      const tapeEl = target.closest("[data-memory-tape]") as HTMLElement | null;
+      if (tapeEl) {
+        setMarkPill(null);
+        return;
+      }
+      const markEl = target.closest("mark") as HTMLElement | null;
+      const ulEl = target.closest("u") as HTMLElement | null;
+      const hitEl = markEl || ulEl;
+      if (!hitEl || !dom.contains(hitEl)) {
+        setMarkPill(null);
+        return;
+      }
+      try {
+        const hitPos = editor.view.posAtCoords({ left: e.clientX, top: e.clientY });
+        const pos = hitPos?.pos ?? editor.view.posAtDOM(hitEl, 0);
+        const kind: "highlight" | "underline" = markEl
+          ? "highlight"
+          : "underline";
+        const markName = kind === "highlight" ? "highlight" : "underline";
+        const resolved = resolveContiguousMarkRange(editor, pos, markName);
+        if (!resolved || resolved.to <= resolved.from) return;
+        const rect = hitEl.getBoundingClientRect();
+        const above = rect.top - 42;
+        const below = rect.bottom + 8;
+        const top = above >= 56 ? above : below;
+        const centerX = Math.max(
+          140,
+          Math.min(window.innerWidth - 140, rect.left + rect.width / 2),
+        );
+        setMarkPill({
+          from: resolved.from,
+          to: resolved.to,
+          kind,
+          highlightColor:
+            kind === "highlight"
+              ? String(resolved.attrs.color || "").toLowerCase()
+              : undefined,
+          top,
+          centerX,
+        });
+      } catch {
+        setMarkPill(null);
+      }
+    };
+    const onDismiss = (e: Event) => {
+      if (
+        e.type === "mousedown" &&
+        markPillRef.current?.contains(e.target as Node)
+      ) {
+        return;
+      }
+      setMarkPill(null);
+    };
+    const onSelectionChange = () => {
+      if (!editor.state.selection.empty) setMarkPill(null);
+    };
+    dom.addEventListener("click", onClick);
+    editor.on("selectionUpdate", onSelectionChange);
+    window.addEventListener("mousedown", onDismiss, true);
+    window.addEventListener("scroll", onDismiss, true);
+    window.addEventListener("keydown", onDismiss, true);
+    return () => {
+      dom.removeEventListener("click", onClick);
+      editor.off("selectionUpdate", onSelectionChange);
+      window.removeEventListener("mousedown", onDismiss, true);
+      window.removeEventListener("scroll", onDismiss, true);
+      window.removeEventListener("keydown", onDismiss, true);
+    };
+  }, [editable, isQingji, editor]);
+
   // 工具栏实际宽度随按钮数量变化，测量后用于贴边夹紧
   useLayoutEffect(() => {
     if (!coords) return;
     const width = toolbarRef.current?.offsetWidth ?? 0;
     if (width > 0 && width !== toolbarWidth) setToolbarWidth(width);
-  }, [coords, toolbarWidth]);
+  }, [coords, toolbarWidth, reciteMoreExpanded]);
 
-  if (!editable || (!coords && !formulaOpen)) return null;
+  if (!editable || (!coords && !formulaOpen && !markPill)) return null;
 
   const anchorTop = coords?.top ?? 180;
   // 左边界优先：宽度超出编辑区时仍保证不越过左侧分隔线
@@ -717,7 +1045,7 @@ export function SelectionToolbar({
                     "qj-bubble-color-trigger " +
                     (colorExpanded ? "active" : "")
                   }
-                  title="更多文字颜色与高亮"
+                  title="更多文字颜色与高亮（⌘⇧H 应用最近一次）"
                   aria-label="展开颜色与高亮面板"
                   aria-expanded={colorExpanded}
                   onClick={() => {
@@ -757,15 +1085,33 @@ export function SelectionToolbar({
                         }
                         className="qj-bubble-ul-tier"
                         onClick={() => {
-                          editor
-                            .chain()
-                            .focus()
-                            .setMark("underline", {
-                              color: tier.color,
-                              style: "solid",
-                              thickness: "normal",
-                            })
-                            .run();
+                          if (highlightOnly) {
+                            const range = rangeRef.current;
+                            const markType = editor.schema.marks.underline;
+                            if (!range || !markType) return;
+                            const { tr } = editor.state;
+                            tr.removeMark(range.from, range.to, markType);
+                            tr.addMark(
+                              range.from,
+                              range.to,
+                              markType.create({
+                                color: tier.color,
+                                style: "solid",
+                                thickness: "normal",
+                              }),
+                            );
+                            editor.view.dispatch(tr);
+                          } else {
+                            editor
+                              .chain()
+                              .focus()
+                              .setMark("underline", {
+                                color: tier.color,
+                                style: "solid",
+                                thickness: "normal",
+                              })
+                              .run();
+                          }
                           recordUnderlineRecent({
                             color: tier.color,
                             style: "solid",
@@ -806,11 +1152,58 @@ export function SelectionToolbar({
                       aria-expanded={underlineExpanded}
                       onClick={() => {
                         setColorExpanded(false);
+                        setTapeExpanded(false);
                         setUnderlineExpanded((v) => !v);
                       }}
                     >
                       <ChevronDown size={11} />
                     </button>
+                  </>
+                )}
+                {hasTapeSupport && (
+                  <>
+                    <span className="qj-bubble-sep" aria-hidden="true" />
+                    <div
+                      className="qj-bubble-tape-group"
+                      role="group"
+                      aria-label="记忆胶带（⌘⇧M）"
+                    >
+                      {TAPE_MODE_META.map((item) => {
+                        const isActiveTape =
+                          editor.isActive("memoryTape", { mode: item.mode });
+                        return (
+                          <button
+                            key={item.mode}
+                            type="button"
+                            className={
+                              `qj-bubble-tape-chip is-${item.mode}` +
+                              (isActiveTape ? " active" : "")
+                            }
+                            title={`${item.label}：${item.desc}（⌘⇧M 快速切换）`}
+                            aria-label={item.label}
+                            aria-pressed={isActiveTape}
+                            onClick={() =>
+                              applyMemoryTape(isActiveTape ? null : item.mode)
+                            }
+                          >
+                            <span
+                              className={`qj-tape-dot is-${item.mode}`}
+                              aria-hidden="true"
+                            />
+                            <span>{item.shortLabel}</span>
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        className="qj-bubble-tape-clear"
+                        title="撕掉胶带（清除选区内的记忆胶带）"
+                        aria-label="撕掉胶带"
+                        onClick={() => applyMemoryTape(null)}
+                      >
+                        <Eraser size={14} />
+                      </button>
+                    </div>
                   </>
                 )}
                 <span className="qj-bubble-sep" aria-hidden="true" />
@@ -821,79 +1214,105 @@ export function SelectionToolbar({
               <>
                 <button
                   type="button"
-                  title="加粗"
+                  title="加粗（⌘B）"
                   aria-label="加粗"
                   className={editor.isActive("bold") ? "active" : ""}
                   onClick={() => editor.chain().focus().toggleBold().run()}
                 >
                   <Bold size={17} />
                 </button>
-                <button
-                  type="button"
-                  title="斜体"
-                  aria-label="斜体"
-                  className={editor.isActive("italic") ? "active" : ""}
-                  onClick={() => editor.chain().focus().toggleItalic().run()}
-                >
-                  <Italic size={17} />
-                </button>
-                <button
-                  type="button"
-                  title="删除线"
-                  aria-label="删除线"
-                  className={editor.isActive("strike") ? "active" : ""}
-                  onClick={() => editor.chain().focus().toggleStrike().run()}
-                >
-                  <Strikethrough size={17} />
-                </button>
-                {isQingji && !highlightOnly && (
+                {(!reciteMode || reciteMoreExpanded) && (
                   <>
                     <button
                       type="button"
-                      title="下划线"
-                      aria-label="下划线"
-                      aria-pressed={ulActive}
-                      className={ulActive ? "active" : ""}
-                      onClick={toggleUnderline}
+                      title="斜体（⌘I）"
+                      aria-label="斜体"
+                      className={editor.isActive("italic") ? "active" : ""}
+                      onClick={() => editor.chain().focus().toggleItalic().run()}
                     >
-                      <UnderlineIcon size={17} />
+                      <Italic size={17} />
                     </button>
                     <button
                       type="button"
-                      className={
-                        "qj-bubble-color-trigger " +
-                        (underlineExpanded ? "active" : "")
-                      }
-                      title="更多下划线设置"
-                      aria-label="展开下划线设置面板"
-                      aria-expanded={underlineExpanded}
-                      onClick={() => {
-                        setColorExpanded(false);
-                        setUnderlineExpanded((v) => !v);
-                      }}
+                      title="删除线（⌘⇧X）"
+                      aria-label="删除线"
+                      className={editor.isActive("strike") ? "active" : ""}
+                      onClick={() => editor.chain().focus().toggleStrike().run()}
                     >
-                      <ChevronDown size={11} />
+                      <Strikethrough size={17} />
                     </button>
-                  </>
-                )}
+                    <button
+                      type="button"
+                      title="行内代码（⌘E）"
+                      aria-label="行内代码"
+                      className={editor.isActive("code") ? "active" : ""}
+                      onClick={() => editor.chain().focus().toggleCode().run()}
+                    >
+                      <Code size={17} />
+                    </button>
                 <button
                   type="button"
-                  title="行内代码"
-                  aria-label="行内代码"
-                  className={editor.isActive("code") ? "active" : ""}
-                  onClick={() => editor.chain().focus().toggleCode().run()}
-                >
-                  <Code size={17} />
-                </button>
-                <button
-                  type="button"
-                  title="链接"
+                  title="添加链接（⌘K）"
                   aria-label="添加链接"
                   className={editor.isActive("link") ? "active" : ""}
                   onClick={onOpenLink}
                 >
                   <Link2 size={17} />
                 </button>
+                {isQingji && (() => {
+                  const activeHref = editor.isActive("link")
+                    ? String(editor.getAttributes("link")?.href || "")
+                    : "";
+                  const isSubpageHref =
+                    Boolean(activeHref) &&
+                    !/^[a-z][a-z\d+.-]*:/i.test(activeHref) &&
+                    (activeHref.includes("subpages/") || activeHref.endsWith(".qn"));
+                  if (isSubpageHref && (onOpenLinkInRight || onConvertLinkToCard)) {
+                    const { from, to } = editor.state.selection;
+                    const selectedLabel = editor.state.doc
+                      .textBetween(from, to, " ")
+                      .trim();
+                    return (
+                      <>
+                        {onOpenLinkInRight && (
+                          <button
+                            type="button"
+                            title="在右边栏打开子页"
+                            aria-label="在右边栏打开子页"
+                            onClick={() => onOpenLinkInRight(activeHref)}
+                          >
+                            <PanelRight size={16} />
+                          </button>
+                        )}
+                        {onConvertLinkToCard && (
+                          <button
+                            type="button"
+                            title="切换为页面卡片"
+                            aria-label="切换为页面卡片"
+                            onClick={() =>
+                              onConvertLinkToCard(activeHref, selectedLabel)
+                            }
+                          >
+                            <FileText size={16} />
+                          </button>
+                        )}
+                      </>
+                    );
+                  }
+                  if (onSinkToSubpage) {
+                    return (
+                      <button
+                        type="button"
+                        title="下沉为子页"
+                        aria-label="下沉为子页"
+                        onClick={onSinkToSubpage}
+                      >
+                        <CornerDownRight size={16} />
+                      </button>
+                    );
+                  }
+                  return null;
+                })()}
                 {isQingji && (
                   <button
                     type="button"
@@ -902,9 +1321,10 @@ export function SelectionToolbar({
                     className="qj-bubble-formula-btn"
                     onClick={onOpenFormula}
                   >
-                    √x
+                    <Sigma size={16} />
                   </button>
                 )}
+                <span className="qj-bubble-sep" aria-hidden="true" />
                 <button
                   type="button"
                   title="清除文字格式"
@@ -922,6 +1342,33 @@ export function SelectionToolbar({
                 >
                   <RemoveFormatting size={16} />
                 </button>
+                  </>
+                )}
+                {reciteMode && (
+                  <button
+                    type="button"
+                    className={
+                      "qj-bubble-more-toggle" +
+                      (reciteMoreExpanded ? " is-expanded" : "")
+                    }
+                    title={
+                      reciteMoreExpanded
+                        ? "收起次要格式工具（记住此状态）"
+                        : "展开更多格式工具（斜体、代码、链接、公式等）"
+                    }
+                    aria-label={
+                      reciteMoreExpanded ? "收起更多格式" : "展开更多格式"
+                    }
+                    aria-expanded={reciteMoreExpanded}
+                    onClick={toggleReciteMore}
+                  >
+                    {reciteMoreExpanded ? (
+                      <ChevronLeft size={14} />
+                    ) : (
+                      <ChevronRight size={14} />
+                    )}
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -942,7 +1389,7 @@ export function SelectionToolbar({
               <div className="qj-cp-section">
                 <div className="qj-cp-head">
                   <span>推荐层级高亮</span>
-                  <kbd>⌘+Shift+H</kbd>
+                  <kbd>⌘⇧H</kbd>
                 </div>
                 <div className="qj-cp-tier-list">
                   {HIGHLIGHT_TIERS.map((tier) => {
@@ -1386,6 +1833,54 @@ export function SelectionToolbar({
               </div>
             </div>
           )}
+
+          {tapeExpanded && hasTapeSupport && (
+            <div
+              className="qj-bubble-tape-panel"
+              role="menu"
+              aria-label="记忆胶带样式"
+            >
+              <div className="qj-tape-color-row" role="group" aria-label="胶带颜色">
+                {TAPE_COLOR_META.map((c) => (
+                  <button
+                    key={c.color}
+                    type="button"
+                    title={c.label}
+                    aria-label={`选择胶带颜色 ${c.label}`}
+                    className={
+                      "qj-tape-qb-dot" + (tapeColor === c.color ? " active" : "")
+                    }
+                    style={{ background: c.swatch }}
+                    onClick={() => setTapeColor(c.color)}
+                  />
+                ))}
+              </div>
+              {TAPE_MODE_META.map((item) => (
+                <button
+                  key={item.mode}
+                  type="button"
+                  role="menuitem"
+                  className={`qj-tape-pick-btn is-${item.mode}`}
+                  onClick={() => applyMemoryTape(item.mode)}
+                >
+                  <span className={`qj-tape-pick-swatch is-${item.mode}`} />
+                  <span className="qj-tape-pick-copy">
+                    <strong>{item.label}</strong>
+                    <small>{item.desc}</small>
+                  </span>
+                </button>
+              ))}
+              <button
+                type="button"
+                role="menuitem"
+                className="qj-tape-pick-btn is-clear"
+                onClick={() => applyMemoryTape(null)}
+              >
+                <Eraser size={14} />
+                <span>撕掉胶带</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -1401,11 +1896,11 @@ export function SelectionToolbar({
         >
           <div className="qj-formula-head">
             <span>输入公式</span>
-            <small>LaTeX</small>
+            <small>公式语法</small>
           </div>
           <input
             className="qj-formula-input"
-            aria-label="LaTeX 公式"
+            aria-label="公式表达式"
             autoFocus
             value={formulaLatex}
             placeholder="例如：E = mc^2"
@@ -1440,6 +1935,70 @@ export function SelectionToolbar({
               插入
             </button>
           </div>
+        </div>
+      )}
+      {!coords && !formulaOpen && markPill && (
+        <div
+          ref={markPillRef}
+          className="qj-mark-quick-pill"
+          style={{ top: markPill.top, left: markPill.centerX }}
+          role="toolbar"
+          aria-label="快速修改标记"
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          <div className="qj-bubble-recent-group">
+            {HIGHLIGHT_TIERS.map((tier) => {
+              const active =
+                markPill.kind === "highlight" &&
+                markPill.highlightColor === tier.bg.toLowerCase();
+              return (
+                <button
+                  key={tier.id}
+                  type="button"
+                  className={
+                    "qj-bubble-recent-swatch is-bg " + (active ? "active" : "")
+                  }
+                  style={{ backgroundColor: tier.bg }}
+                  title={active ? "取消高亮" : `高亮：${tier.label}`}
+                  onClick={() => {
+                    const markType = editor.schema.marks.highlight;
+                    if (!markType) return;
+                    const { tr } = editor.state;
+                    if (active) {
+                      tr.removeMark(markPill.from, markPill.to, markType);
+                    } else {
+                      tr.addMark(
+                        markPill.from,
+                        markPill.to,
+                        markType.create({ color: tier.bg }),
+                      );
+                    }
+                    editor.view.dispatch(tr);
+                    setMarkPill(null);
+                  }}
+                >
+                  <span>A</span>
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            className="qj-bubble-tape-clear"
+            title={markPill.kind === "highlight" ? "清除高亮" : "清除下划线"}
+            onClick={() => {
+              const markName =
+                markPill.kind === "highlight" ? "highlight" : "underline";
+              const markType = editor.schema.marks[markName];
+              if (!markType) return;
+              const { tr } = editor.state;
+              tr.removeMark(markPill.from, markPill.to, markType);
+              editor.view.dispatch(tr);
+              setMarkPill(null);
+            }}
+          >
+            <Eraser size={14} />
+          </button>
         </div>
       )}
     </>

@@ -8,7 +8,7 @@ vi.mock("../storage", () => ({
   listDirectory: vi.fn(async (_android: boolean, _root: string, folder: string) => {
     if (folder === "") {
       return {
-        folders: ["生活", "随记", "对话"],
+        folders: ["生活", "闪念", "问答"],
         notes: [],
       };
     }
@@ -17,7 +17,7 @@ vi.mock("../storage", () => ({
         folders: [],
         notes: [
           {
-            path: "生活/给生活留一点空白.qnote",
+            path: "生活/给生活留一点空白.qn",
             name: "给生活留一点空白",
             folder: "生活",
             format: "qingji" as const,
@@ -64,21 +64,32 @@ describe("安卓独立端 (AndroidApp)", () => {
       await act(async () => {
         await vi.waitFor(() => {
           expect(host.textContent).toContain("生活");
-          expect(host.textContent).toContain("对话");
-          // 随记文件夹不应出现在文件列表中
+          expect(host.textContent).toContain("问答");
+          // 闪念文件夹不应出现在文件列表中
           const folderLabels = Array.from(
             host.querySelectorAll(".and-tree-folder-btn .tree-label"),
           ).map((el) => el.textContent?.trim());
-          expect(folderLabels).not.toContain("随记");
+          expect(folderLabels).not.toContain("闪念");
         });
       });
 
-      // 4-tab nav: 文件 · 闪念 · 任务 · 日历
+      // 4-tab nav: 文件 · 闪念 · 任务 · 日历 + 设置按钮，顶部不再重复品牌栏与「我的笔记」
       const tabs = Array.from(host.querySelectorAll('[role="tab"]')).map((el) =>
         el.textContent?.trim(),
       );
       expect(tabs).toEqual(["文件", "闪念", "任务", "日历"]);
+      expect(host.querySelector(".and-nav-settings-btn")).not.toBeNull();
+      expect(host.textContent).not.toContain("我的笔记");
       expect(host.textContent).not.toContain("返回上一级");
+
+      // 空文件夹（问答）不显示「目录」，非空文件夹（生活）显示「目录」
+      const folderRows = Array.from(
+        host.querySelectorAll<HTMLElement>(".and-tree-folder-row"),
+      );
+      const lifeRow = folderRows.find((r) => r.textContent?.includes("生活"))!;
+      const dialogRow = folderRows.find((r) => r.textContent?.includes("问答"))!;
+      expect(lifeRow.querySelector(".and-tree-dir-chip")).not.toBeNull();
+      expect(dialogRow.querySelector(".and-tree-dir-chip")).toBeNull();
 
       // Expand 生活 folder inline
       const lifeBtn = Array.from(
@@ -99,13 +110,13 @@ describe("安卓独立端 (AndroidApp)", () => {
       });
       expect(host.textContent).toContain("新建普通笔记");
       expect(host.textContent).toContain("记一条闪念");
-      expect(host.textContent).toContain("新建对话笔记");
+      expect(host.textContent).toContain("新建问答笔记");
       expect(host.textContent).toContain("新建文件夹");
 
-      // Pick 新建对话笔记 and create
+      // Pick 新建问答笔记 and create
       const qaOpt = Array.from(
         host.querySelectorAll<HTMLButtonElement>(".and-sheet-option"),
-      ).find((b) => b.textContent?.includes("新建对话笔记"))!;
+      ).find((b) => b.textContent?.includes("新建问答笔记"))!;
       await act(async () => {
         qaOpt.click();
       });
@@ -124,7 +135,7 @@ describe("安卓独立端 (AndroidApp)", () => {
 
       expect(writeAndroidNote).toHaveBeenCalledWith(
         "content://tree",
-        "对话/计算机网络问答.qnote",
+        "问答/计算机网络问答.qn",
         expect.stringContaining("qaBlock"),
       );
     } finally {

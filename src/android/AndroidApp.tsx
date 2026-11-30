@@ -12,17 +12,28 @@ import {
   CalendarDays,
   Check,
   ChevronLeft,
+  ChevronRight,
   CircleCheck,
+  Cloud,
+  Code2,
+  Eye,
+  EyeOff,
   FileText,
   Folder,
   FolderOpen,
+  Highlighter,
+  Layers,
   ListTree,
   Lock,
   MessageSquare,
   Plus,
   Search,
+  Shuffle,
   Sparkles,
+  Tag,
+  Underline as UnderlineIcon,
   Unlock,
+  User,
   X,
 } from "lucide-react";
 import type { EditorDocBridge } from "../EditorPane";
@@ -32,6 +43,25 @@ import {
   type SuijiFilterState,
 } from "../components/SuijiPane";
 import { TasksAggregatePane } from "../components/TasksAggregatePane";
+import { DocumentPanel } from "../components/DocumentPanel";
+import { TagViewPane } from "../components/TagViewPane";
+import { CloudSyncPanel } from "../components/CloudSyncPanel";
+import { SyncFloatingToast } from "../components/SyncFloatingToast";
+import {
+  formatSyncClock,
+  isSyncConfigReady,
+  loadWebDavConfig,
+  markSyncDirty,
+} from "../webdavSync";
+import {
+  clearSyncUnreadBadge,
+  getSyncSnapshot,
+  scheduleForegroundSyncCheck,
+  startBackgroundWebDavSync,
+  useSyncStatus,
+} from "../syncStatus";
+import { createFileTag, removeTagFromAllNotes, useTagStore } from "../tags";
+import { resolveNoteLink } from "../links";
 import { FolderDirectoryPane } from "../FolderDirectoryPane";
 import { RecitationPane } from "../RecitationPane";
 import {
@@ -39,7 +69,14 @@ import {
   isDialogPath,
   type QAItem,
 } from "../folderDirectory";
-import { formatDailyNoteTarget } from "../libraryViews";
+import {
+  buildDailyNoteTemplateDoc,
+  formatDailyNoteTarget,
+} from "../libraryViews";
+import {
+  canAutoConvertMdNote,
+  convertMarkdownNoteToQingji,
+} from "../noteConversion";
 import {
   decodeDocument,
   encodeDocument,
@@ -48,6 +85,7 @@ import {
 import {
   chooseLibrary,
   createAndroidDirectory,
+  deleteAndroidNote,
   listDirectory,
   listNotes,
   readNote,
@@ -62,9 +100,25 @@ import {
   type SuijiTagLevel,
 } from "../suiji";
 import { applyAppTheme, loadAppTheme } from "../theme";
+import {
+  TAPE_CLICK_OPTIONS,
+  saveTapeSettings,
+  useTapeSettings,
+  type ReviewMaskMode,
+} from "../tapeSettings";
+import {
+  DEFAULT_FONT_SIZE_OPTIONS,
+  DEFAULT_TEXT_COLOR_PRESETS,
+  EDITOR_FONT_PRESETS,
+  applyEditorTypography,
+  loadEditorTypography,
+  saveEditorTypography,
+  type EditorTypographySettings,
+} from "../typography";
 import type { Data, Note } from "../types";
 import { AndroidCreateSheet, type AndroidCreateKind } from "./AndroidCreateSheet";
 import { AndroidFilesView } from "./AndroidFilesView";
+import { useAndroidScrollSync } from "./scrollSync";
 import { isAndroidWebPreview, MOCK_ANDROID_ROOT } from "./mockStorage";
 import "./android.css";
 
@@ -72,6 +126,8 @@ const EditorPane = lazy(() => import("../EditorPane"));
 
 const ROOT_KEY = "qingji.root";
 const EDITOR_STYLE_KEY = "qingji.editor-style";
+/** 手机端上下滑动触发云同步的最小间隔，避免惯性滚动与阅读时频繁请求 */
+const SCROLL_SYNC_COOLDOWN_MS = 30_000;
 
 export type AndroidTab = "files" | "suiji" | "tasks" | "calendar";
 
@@ -80,7 +136,10 @@ type AndroidOverlayView =
   | { kind: "note"; note: Note; data: Data; heading?: string }
   | { kind: "directory"; folder: string }
   | { kind: "recite"; folder: string; items: QAItem[]; startIndex: number }
-  | { kind: "search" };
+  | { kind: "search" }
+  | { kind: "tags" }
+  | { kind: "settings" }
+  | { kind: "cloudSync" };
 
 const errorText = (e: unknown) =>
   typeof e === "string"
@@ -90,11 +149,27 @@ const errorText = (e: unknown) =>
       : "操作未能完成，请重试。";
 
 export function AndroidApp() {
+  const syncStatus = useSyncStatus();
   const [root, setRoot] = useState(() => {
     if (isAndroidWebPreview()) return MOCK_ANDROID_ROOT;
     return localStorage.getItem(ROOT_KEY) || "";
   });
   const [libraryVersion, setLibraryVersion] = useState(0);
+  const [qaDefaultCollapsed, setQaDefaultCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("qingji.qa-default-collapsed") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const handleQaDefaultCollapsedChange = (next: boolean) => {
+    setQaDefaultCollapsed(next);
+    try {
+      localStorage.setItem("qingji.qa-default-collapsed", next ? "true" : "false");
+    } catch {
+      /* ignore */
+    }
+  };
   const [contentWidth, setContentWidth] = useState<"narrow" | "standard" | "wide">(() => {
     try {
       const saved = localStorage.getItem("qingji.content-width");
@@ -112,10 +187,54 @@ export function AndroidApp() {
       /* ignore */
     }
   };
+  const tagStore = useTagStore(root);
   const [tab, setTab] = useState<AndroidTab>("files");
+  // 记录已访问过的一级标签页并常驻挂载，切换标签或打开笔记后再回来无需重新加载
+  const [visitedTabs, setVisitedTabs] = useState<Set<AndroidTab>>(
+    () => new Set<AndroidTab>(["files"]),
+  );
+  useEffect(() => {
+    setVisitedTabs((prev) => {
+      if (prev.has(tab)) return prev;
+      const next = new Set(prev);
+      next.add(tab);
+      return next;
+    });
+  }, [tab]);
+  // 笔记正文内存缓存：再次打开同一篇笔记时零等待瞬开，并在后台静默校对最新版本
+  const noteCacheRef = useRef<Map<string, Data>>(new Map());
   const [overlay, setOverlay] = useState<AndroidOverlayView>({ kind: "none" });
+  const overlayRef = useRef(overlay);
+  overlayRef.current = overlay;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  // 安卓软键盘弹出时同步 visualViewport 高度，避免顶部操作栏被系统滚动顶出视野
+  const [vvStyle, setVvStyle] = useState<{ height?: string; top?: string }>({});
+  useEffect(() => {
+    if (overlay.kind !== "note") {
+      setVvStyle({});
+      return;
+    }
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const syncViewport = () => {
+      setVvStyle({
+        height: `${Math.round(vv.height)}px`,
+        top: `${Math.round(vv.offsetTop)}px`,
+      });
+      if (window.scrollY !== 0) {
+        window.scrollTo(0, 0);
+      }
+    };
+    syncViewport();
+    vv.addEventListener("resize", syncViewport);
+    vv.addEventListener("scroll", syncViewport);
+    return () => {
+      vv.removeEventListener("resize", syncViewport);
+      vv.removeEventListener("scroll", syncViewport);
+    };
+  }, [overlay.kind]);
 
   // Nested folder tree state (always rooted at "")
   const [folders, setFolders] = useState<string[]>([]);
@@ -156,13 +275,15 @@ export function AndroidApp() {
     null,
   );
   const [outlineOpen, setOutlineOpen] = useState(false);
+  const [maskSheetOpen, setMaskSheetOpen] = useState(false);
   const [noteScrolled, setNoteScrolled] = useState(false);
   const [mobileLocked, setMobileLocked] = useState(false);
   const [noteSaveStatus, setNoteSaveStatus] = useState("已保存");
+  const noteSaveStatusRef = useRef(noteSaveStatus);
+  noteSaveStatusRef.current = noteSaveStatus;
   const [saveSignal, setSaveSignal] = useState(0);
   const [saveFlash, setSaveFlash] = useState(false);
   const saveFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const touchStartRef = useRef<{ x: number; y: number; t: number } | null>(null);
 
   // Note reader back stack
   const [noteStack, setNoteStack] = useState<{ note: Note; data: Data }[]>([]);
@@ -175,6 +296,13 @@ export function AndroidApp() {
   }, []);
 
   const handleGoBackOverlay = useCallback(() => {
+    // 闪念内部的详情页 / 操作面板 / 分享图优先关闭
+    const suijiOverlay = (
+      window as unknown as {
+        __qingjiSuijiCloseOverlay?: () => boolean;
+      }
+    ).__qingjiSuijiCloseOverlay;
+    if (suijiOverlay?.()) return true;
     if (outlineOpen) {
       setOutlineOpen(false);
       return true;
@@ -198,8 +326,18 @@ export function AndroidApp() {
       setOverlay({ kind: "directory", folder: overlay.folder });
       return true;
     }
-    if (overlay.kind === "directory" || overlay.kind === "search") {
-      setOverlay({ kind: "none" });
+    if (
+      overlay.kind === "directory" ||
+      overlay.kind === "search" ||
+      overlay.kind === "tags" ||
+      overlay.kind === "settings" ||
+      overlay.kind === "cloudSync"
+    ) {
+      setOverlay(
+        overlay.kind === "cloudSync"
+          ? { kind: "settings" }
+          : { kind: "none" },
+      );
       return true;
     }
     if (tab !== "files") {
@@ -222,65 +360,19 @@ export function AndroidApp() {
     };
   }, [handleGoBackOverlay]);
 
-  const TAB_ORDER: AndroidTab[] = ["files", "suiji", "tasks", "calendar"];
-
-  const handleSubViewTouchStart = (e: React.TouchEvent) => {
-    if (e.touches.length !== 1) return;
-    const t = e.touches[0];
-    touchStartRef.current = { x: t.clientX, y: t.clientY, t: Date.now() };
-  };
-
-  const handleSubViewTouchEnd = (e: React.TouchEvent) => {
-    const start = touchStartRef.current;
-    touchStartRef.current = null;
-    if (!start || e.changedTouches.length !== 1) return;
-    // Do not hijack swipe when user is selecting text
-    const sel = window.getSelection();
-    if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
-    const end = e.changedTouches[0];
-    const dx = end.clientX - start.x;
-    const dy = end.clientY - start.y;
-    const dt = Date.now() - start.t;
-    if (dt < 500 && Math.abs(dx) >= 72 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-      handleGoBackOverlay();
-    }
-  };
-
-  const handleMainBodyTouchStart = (e: React.TouchEvent) => {
-    if (e.touches.length !== 1) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest("input, textarea, [contenteditable='true'], .and-suiji-path-strip")) {
-      touchStartRef.current = null;
-      return;
-    }
-    const t = e.touches[0];
-    touchStartRef.current = { x: t.clientX, y: t.clientY, t: Date.now() };
-  };
-
-  const handleMainBodyTouchEnd = (e: React.TouchEvent) => {
-    const start = touchStartRef.current;
-    touchStartRef.current = null;
-    if (!start || e.changedTouches.length !== 1) return;
-    const end = e.changedTouches[0];
-    const dx = end.clientX - start.x;
-    const dy = end.clientY - start.y;
-    const dt = Date.now() - start.t;
-    if (dt < 500 && Math.abs(dx) >= 64 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-      const idx = TAB_ORDER.indexOf(tab);
-      if (idx < 0) return;
-      // Left-to-right swipe (dx > 0) cycles forward (e.g. 日历 -> 文件 -> 闪念 -> 任务)
-      const nextIdx =
-        dx > 0
-          ? (idx + 1) % TAB_ORDER.length
-          : (idx - 1 + TAB_ORDER.length) % TAB_ORDER.length;
-      setTab(TAB_ORDER[nextIdx]);
-    }
-  };
-
-  // Apply persisted Craft theme on mount
+  // Apply persisted Craft theme & editor typography on mount
+  const [editorTypography, setEditorTypography] =
+    useState<EditorTypographySettings>(() => loadEditorTypography());
+  const tapeSettings = useTapeSettings();
   useEffect(() => {
     applyAppTheme(loadAppTheme());
+    applyEditorTypography(loadEditorTypography());
   }, []);
+  const updateEditorTypography = (patch: Partial<EditorTypographySettings>) => {
+    const next = { ...editorTypography, ...patch };
+    setEditorTypography(next);
+    saveEditorTypography(next);
+  };
 
   const handleChangeSuijiTagLevel = useCallback(
     (tag: string, level: SuijiTagLevel) => {
@@ -328,6 +420,10 @@ export function AndroidApp() {
           .filter(([, open]) => open)
           .map(([k]) => k),
       );
+      // 预取一级文件夹子项，空文件夹无需展开即可隐藏箭头与「目录」按钮
+      for (const f of listing.folders) {
+        if (!isSuijiPath(f)) dirs.add(f);
+      }
       if (extraDir) dirs.add(extraDir);
       if (dirs.size > 0) {
         const loaded = await Promise.all(
@@ -348,21 +444,156 @@ export function AndroidApp() {
           return next;
         });
       }
-    } catch (e) {
-      setError(errorText(e));
-    }
+      } catch (e) {
+        const msg = errorText(e);
+        // Android SAF 刚冷启动时偶发瞬时挂载延迟，静默重试一次
+        if (!extraDir && !msg.includes("权限") && !msg.includes("SecurityException")) {
+          await new Promise((r) => window.setTimeout(r, 350));
+          try {
+            const retryListing = await listDirectory(true, libRoot, "");
+            setFolders(retryListing.folders);
+            setNotes(retryListing.notes);
+            setError("");
+            return;
+          } catch {
+            /* fallthrough */
+          }
+        }
+        // 若系统回收了 SAF 目录持久化权限，温和清空并引导重新授权，避免红条报错
+        if (
+          msg.includes("文件夹权限已失效") ||
+          msg.includes("SecurityException") ||
+          msg.includes("Permission Denial")
+        ) {
+          try {
+            localStorage.removeItem(ROOT_KEY);
+          } catch {
+            /* ignore */
+          }
+          setRoot("");
+          setError("");
+          return;
+        }
+        setError(msg);
+      }
   }, []);
 
   useEffect(() => {
     expandedRef.current = {};
+    noteCacheRef.current.clear();
     setExpandedFolders({});
     setFolderChildren({});
     setSuijiSavedTags(loadSuijiTagCollection(root));
     setSuijiTagLevels(loadSuijiTagLevels(root));
+    let syncTimer: number | null = null;
     if (root) {
       void refreshTree(root);
+      // 延迟 2.2 秒启动后台增量云同步，避免冷启动瞬间与 SAF 目录扫描争抢 IO
+      const cfg = loadWebDavConfig(root);
+      if (cfg.autoSync && cfg.connected && isSyncConfigReady(cfg)) {
+        syncTimer = window.setTimeout(() => {
+          void startBackgroundWebDavSync({
+            android: true,
+            root,
+            config: cfg,
+            mode: "sync",
+            silent: true,
+            onSynced: () => {
+              noteCacheRef.current.clear();
+              void refreshTree(root);
+              setLibraryVersion((v) => v + 1);
+            },
+          }).catch(() => {
+            /* 后台静默同步失败由全局顶部胶囊与通知提示 */
+          });
+        }, 2200);
+      }
     }
+    const onForeground = () => {
+      if (document.visibilityState === "visible" && root) {
+        scheduleForegroundSyncCheck(true, root, () => {
+          noteCacheRef.current.clear();
+          void refreshTree(root);
+          setLibraryVersion((v) => v + 1);
+        });
+      }
+    };
+    document.addEventListener("visibilitychange", onForeground);
+    return () => {
+      if (syncTimer !== null) window.clearTimeout(syncTimer);
+      document.removeEventListener("visibilitychange", onForeground);
+    };
   }, [root, refreshTree]);
+
+  /* ---------------- 手机端上下滑动 → 保存 / 云同步 ---------------- */
+
+  const scrollSyncCooldownRef = useRef(0);
+  const pendingEditorScrollSyncRef = useRef(false);
+
+  const triggerScrollWebDavSync = useCallback(() => {
+    if (!root) return;
+    const now = Date.now();
+    const syncSnapshot = getSyncSnapshot();
+    if (syncSnapshot.activeTask) return;
+    // 手动/冷启动同步刚结束也不重复请求，统一走冷却窗口
+    const lastActivity = Math.max(
+      scrollSyncCooldownRef.current,
+      syncSnapshot.lastCompletedAt,
+    );
+    if (now - lastActivity < SCROLL_SYNC_COOLDOWN_MS) return;
+    const cfg = loadWebDavConfig(root);
+    if (!cfg.connected || !cfg.username || !cfg.password) return;
+    scrollSyncCooldownRef.current = now;
+    void startBackgroundWebDavSync({
+      android: true,
+      root,
+      config: cfg,
+      mode: "sync",
+      silent: true,
+      onSynced: () => {
+        // 滑动同步只刷新文件树与缓存，不 remount 当前页，避免把阅读位置顶回顶部
+        noteCacheRef.current.clear();
+        void refreshTree(root);
+      },
+    }).catch(() => {
+      /* 失败由全局同步胶囊与通知提示 */
+    });
+  }, [root, refreshTree]);
+
+  const handlePageScrollEnd = useCallback(() => {
+    if (!root) return;
+    if (overlayRef.current.kind === "note") {
+      // 已经干净时直接查云端；有未保存内容时先落盘，等 onSaveSettled 再同步
+      if (noteSaveStatusRef.current === "已保存") {
+        triggerScrollWebDavSync();
+        return;
+      }
+      pendingEditorScrollSyncRef.current = true;
+      setSaveSignal((s) => s + 1);
+      return;
+    }
+    triggerScrollWebDavSync();
+  }, [root, triggerScrollWebDavSync]);
+
+  useAndroidScrollSync({
+    enabled: Boolean(root),
+    onScrollEnd: handlePageScrollEnd,
+  });
+
+  const handleSaveSettled = useCallback(
+    (saved: boolean, wrote: boolean) => {
+      if (!pendingEditorScrollSyncRef.current) return;
+      pendingEditorScrollSyncRef.current = false;
+      if (!saved) return;
+      const current = overlayRef.current;
+      if (wrote && current.kind === "note") {
+        // 明确标脏，避免文件系统 mtime 粒度导致刚保存的内容漏同步
+        markSyncDirty(root, current.note.path);
+      }
+      triggerScrollWebDavSync();
+    },
+    [root, triggerScrollWebDavSync],
+  );
 
   const handlePickLibrary = async () => {
     try {
@@ -401,11 +632,9 @@ export function AndroidApp() {
   const handleOpenNote = useCallback(
     async (note: Note, heading?: string) => {
       if (!root) return;
-      setBusy(true);
       setError("");
-      try {
-        const d = await readNote(true, root, note.path);
-        if (note.format === "qingji") decodeDocument(d.content);
+      const cached = noteCacheRef.current.get(note.path);
+      if (cached) {
         if (overlay.kind === "note") {
           setNoteStack((prev) => [
             ...prev,
@@ -415,7 +644,49 @@ export function AndroidApp() {
         setNoteDocBridge(null);
         setOutlineOpen(false);
         setNoteScrolled(false);
-        setOverlay({ kind: "note", note, data: d, heading });
+        setOverlay({ kind: "note", note, data: cached, heading });
+        // 后台静默校对磁盘最新版本，有变化再刷新缓存
+        void readNote(true, root, note.path)
+          .then((fresh) => {
+            noteCacheRef.current.set(note.path, fresh);
+          })
+          .catch(() => {
+            /* 保留缓存内容 */
+          });
+        return;
+      }
+      setBusy(true);
+      try {
+        let targetNote = note;
+        let d = await readNote(true, root, targetNote.path);
+        if (canAutoConvertMdNote(targetNote)) {
+          try {
+            const converted = await convertMarkdownNoteToQingji({
+              android: true,
+              root,
+              note: targetNote,
+              mdContent: d.content,
+              mdRevision: d.revision,
+            });
+            targetNote = converted.note;
+            d = converted.data;
+            void refreshTree(root, targetNote.folder);
+          } catch {
+            /* 无法清理原文件时按原样展示 */
+          }
+        }
+        if (targetNote.format === "qingji") decodeDocument(d.content);
+        noteCacheRef.current.set(targetNote.path, d);
+        if (overlay.kind === "note") {
+          setNoteStack((prev) => [
+            ...prev,
+            { note: overlay.note, data: overlay.data },
+          ]);
+        }
+        setNoteDocBridge(null);
+        setOutlineOpen(false);
+        setNoteScrolled(false);
+        setOverlay({ kind: "note", note: targetNote, data: d, heading });
       } catch (e) {
         setError(errorText(e));
       } finally {
@@ -423,6 +694,21 @@ export function AndroidApp() {
       }
     },
     [root, overlay],
+  );
+
+  /** 打开笔记内的子页面卡片 / 链接；handleOpenNote 会自动把当前笔记压栈。 */
+  const handleOpenPage = useCallback(
+    async (filename: string) => {
+      if (overlay.kind !== "note") return;
+      const target = resolveNoteLink(overlay.note.folder, filename);
+      if (!target) {
+        setError("无法打开这个子页面，请检查链接路径。");
+        return;
+      }
+      if (target.path === overlay.note.path) return;
+      await handleOpenNote(target);
+    },
+    [overlay, handleOpenNote],
   );
 
   const handleOpenSearch = async () => {
@@ -441,7 +727,9 @@ export function AndroidApp() {
   };
 
   const filteredSearchNotes = useMemo(() => {
-    const visible = allNotes.filter((n) => !isSuijiPath(n.path));
+    const visible = allNotes.filter(
+      (n) => !isSuijiPath(n.path) && n.format === "qingji",
+    );
     const q = searchQuery.trim().toLocaleLowerCase();
     if (!q) return visible.slice(0, 30);
     return visible.filter(
@@ -458,30 +746,42 @@ export function AndroidApp() {
         await handleOpenNote(existing);
         return;
       }
-      const { dateKey } = formatDailyNoteTarget(date);
-      const filePath = `${dateKey}.md`;
+      const { folder, dateKey } = formatDailyNoteTarget(date);
+      const qnPath = `${folder}/${dateKey}.qn`;
+      const legacyMdPath = `${folder}/${dateKey}.md`;
       try {
-        const d = await readNote(true, root, filePath);
+        await readNote(true, root, qnPath);
         await handleOpenNote({
-          path: filePath,
+          path: qnPath,
           name: dateKey,
-          folder: "",
-          format: "md",
+          folder,
+          format: "qingji",
         });
-        void d;
       } catch {
-        const content = `# ${dateKey}\n\n`;
-        const res = await writeAndroidNote(root, filePath, content);
+        try {
+          await readNote(true, root, legacyMdPath);
+          await handleOpenNote({
+            path: legacyMdPath,
+            name: dateKey,
+            folder,
+            format: "md",
+          });
+          return;
+        } catch {
+          /* 全新每日笔记直接以唯一 `.qn` 格式创建 */
+        }
+        const content = encodeDocument(buildDailyNoteTemplateDoc());
+        const res = await writeAndroidNote(root, qnPath, content);
         await refreshTree(root);
         setNoteDocBridge(null);
         setOutlineOpen(false);
         setOverlay({
           kind: "note",
           note: {
-            path: filePath,
+            path: qnPath,
             name: dateKey,
-            folder: "",
-            format: "md",
+            folder,
+            format: "qingji",
           },
           data: { content, revision: res.revision },
         });
@@ -490,49 +790,65 @@ export function AndroidApp() {
     [root, handleOpenNote, refreshTree],
   );
 
-  const handleCreateFromSheet = async (kind: AndroidCreateKind, rawName: string) => {
-    if (!root || busy) return;
-    const cleanName = rawName.trim();
-    if (!cleanName) return;
+  const handleCreateFromSheet = async (
+    kind: AndroidCreateKind,
+    rawName: string,
+    folderOverride?: string,
+  ): Promise<boolean> => {
+    if (!root || busy) return false;
+    const cleanName = rawName.trim().replace(/[\\/:*?"<>|]/g, " ").trim();
+    if (!cleanName) {
+      setCreateError("请输入有效的名称");
+      return false;
+    }
+    const baseFolder =
+      folderOverride !== undefined ? folderOverride : activeFolder;
     setBusy(true);
     setCreateError("");
     try {
       if (kind === "folder") {
-        const res = await createAndroidDirectory(root, activeFolder, cleanName);
+        const res = await createAndroidDirectory(root, baseFolder, cleanName);
         const createdPath =
-          res?.path || (activeFolder ? `${activeFolder}/${cleanName}` : cleanName);
-        if (!activeFolder) {
+          res?.path || (baseFolder ? `${baseFolder}/${cleanName}` : cleanName);
+        if (!baseFolder) {
           setFolders((prev) =>
             prev.includes(createdPath) ? prev : [...prev, createdPath],
           );
         } else {
-          const nextMap = { ...expandedRef.current, [activeFolder]: true };
+          const nextMap = { ...expandedRef.current, [baseFolder]: true };
           expandedRef.current = nextMap;
           setExpandedFolders(nextMap);
           setFolderChildren((prev) => {
-            const cur = prev[activeFolder] || { folders: [], notes: [] };
+            const cur = prev[baseFolder] || { folders: [], notes: [] };
             if (cur.folders.includes(createdPath)) return prev;
             return {
               ...prev,
-              [activeFolder]: {
+              [baseFolder]: {
                 ...cur,
                 folders: [...cur.folders, createdPath],
               },
             };
           });
         }
-        await refreshTree(root, activeFolder);
+        await refreshTree(root, baseFolder);
         setCreateOpen(false);
-        return;
+        return true;
       }
 
-      const targetFolder = kind === "qa" ? DIALOG_FOLDER_NAME : activeFolder;
-      const ext = kind === "qa" ? "qnote" : "md";
+      // 与 Mac 端完全对齐：问答文件夹下只允许新建问答笔记，普通与问答统一使用 .qn 轻记格式
+      const effectiveKind =
+        kind === "normal" && isDialogPath(baseFolder) ? "qa" : kind;
+      const targetFolder =
+        effectiveKind === "qa"
+          ? isDialogPath(baseFolder)
+            ? baseFolder
+            : DIALOG_FOLDER_NAME
+          : baseFolder;
       const filePath = targetFolder
-        ? `${targetFolder}/${cleanName}.${ext}`
-        : `${cleanName}.${ext}`;
+        ? `${targetFolder}/${cleanName}.qn`
+        : `${cleanName}.qn`;
       const content =
-        kind === "qa"
+        effectiveKind === "qa"
           ? encodeDocument({
               type: "doc",
               content: [
@@ -543,443 +859,1044 @@ export function AndroidApp() {
                 },
               ],
             })
-          : `# ${cleanName}\n\n`;
+          : encodeDocument({
+              type: "doc",
+              content: [{ type: "paragraph" }],
+            });
 
       const res = await writeAndroidNote(root, filePath, content);
+      if (targetFolder) {
+        const nextMap = { ...expandedRef.current, [targetFolder]: true };
+        expandedRef.current = nextMap;
+        setExpandedFolders(nextMap);
+      }
       await refreshTree(root, targetFolder);
       setCreateOpen(false);
       const createdNote: Note = {
         path: filePath,
         name: cleanName,
         folder: targetFolder,
-        format: kind === "qa" ? "qingji" : "md",
+        format: "qingji",
       };
       setOverlay({
         kind: "note",
         note: createdNote,
         data: { content, revision: res.revision },
       });
+      return true;
     } catch (e) {
       setCreateError(errorText(e));
+      return false;
     } finally {
       setBusy(false);
     }
   };
 
-  // Sub-view: Recitation Mode
-  if (overlay.kind === "recite") {
-    return (
-      <div className="and-shell">
-        <div className="and-pane-host">
-          <RecitationPane
-            root={root}
-            folder={overlay.folder}
-            folderTitle={overlay.folder.split("/").pop() || "背诵模式"}
-            items={overlay.items}
-            initialIndex={overlay.startIndex}
-            onExit={() =>
-              setOverlay({ kind: "directory", folder: overlay.folder })
-            }
-          />
-        </div>
-      </div>
-    );
-  }
+  // 渲染独立浮层视图（叠在主界面之上，绝不卸载底部四个常驻缓存标签页）
+  const renderOverlayView = () => {
+    if (overlay.kind === "none") return null;
 
-  // Sub-view: Folder Auto-Directory
-  if (overlay.kind === "directory") {
-    return (
-      <div className="and-shell">
-        <div className="and-sub-bar">
-          <button
-            type="button"
-            className="and-back-btn"
-            onClick={() => setOverlay({ kind: "none" })}
-          >
-            <ChevronLeft size={18} />
-            <span>我的笔记</span>
-          </button>
-          <span className="and-sub-title">
-            {overlay.folder.split("/").pop() || "目录"}
-          </span>
-        </div>
-        <div className="and-pane-host">
-          <FolderDirectoryPane
-            root={root}
-            folder={overlay.folder}
-            folders={folders}
-            notes={notes}
-            android={true}
-            onOpenFolder={(sub) => setOverlay({ kind: "directory", folder: sub })}
-            onOpenNote={(note, heading) => void handleOpenNote(note, heading)}
-            onExportDirectory={async () => ""}
-            onStartRecitation={(items, startIndex) =>
-              setOverlay({
-                kind: "recite",
-                folder: overlay.folder,
-                items,
-                startIndex: startIndex ?? 0,
-              })
-            }
-          />
-        </div>
-      </div>
-    );
-  }
-
-  // Sub-view: Note Editor & Reader (Feishu-style mobile editing + on-demand outline)
-  if (overlay.kind === "note") {
-    const prevEntry = noteStack[noteStack.length - 1];
-    const outlineItems = noteDocBridge?.outline || [];
-    return (
-      <div className="and-shell and-note-shell">
-        <div className="and-sub-bar">
-          <button
-            type="button"
-            className="and-back-btn"
-            onClick={() => {
-              setOutlineOpen(false);
-              setMobileLocked(false);
-              if (prevEntry) {
-                setNoteStack((s) => s.slice(0, -1));
-                setOverlay({
-                  kind: "note",
-                  note: prevEntry.note,
-                  data: prevEntry.data,
-                });
-              } else {
-                setOverlay({ kind: "none" });
+    if (overlay.kind === "recite") {
+      return (
+        <div className="and-shell and-overlay-layer">
+          <div className="and-pane-host">
+            <RecitationPane
+              root={root}
+              folder={overlay.folder}
+              folderTitle={overlay.folder.split("/").pop() || "背诵模式"}
+              items={overlay.items}
+              initialIndex={overlay.startIndex}
+              android={true}
+              onExit={() =>
+                setOverlay({ kind: "directory", folder: overlay.folder })
               }
+            />
+          </div>
+        </div>
+      );
+    }
+
+    if (overlay.kind === "directory") {
+      return (
+        <div className="and-shell and-overlay-layer">
+          <div className="and-sub-bar">
+            <button
+              type="button"
+              className="and-back-btn"
+              onClick={() => setOverlay({ kind: "none" })}
+            >
+              <ChevronLeft size={18} />
+              <span>文件</span>
+            </button>
+            <span className="and-sub-title and-sub-title-scroll visible">
+              {overlay.folder.split("/").pop() || "目录"}
+            </span>
+            <button
+              type="button"
+              className="and-dir-new-btn"
+              aria-label="在此文件夹新建"
+              onClick={() => {
+                setActiveFolder(overlay.folder);
+                setCreateError("");
+                setCreateOpen(true);
+              }}
+            >
+              <Plus size={15} />
+              <span>新建</span>
+            </button>
+          </div>
+          <div className="and-pane-host">
+            <FolderDirectoryPane
+              root={root}
+              folder={overlay.folder}
+              folders={folders}
+              notes={notes}
+              android={true}
+              onOpenFolder={(sub) =>
+                setOverlay({ kind: "directory", folder: sub })
+              }
+              onOpenNote={(note, heading) => void handleOpenNote(note, heading)}
+              onExportDirectory={async () => ""}
+              onStartRecitation={(items, startIndex) =>
+                setOverlay({
+                  kind: "recite",
+                  folder: overlay.folder,
+                  items,
+                  startIndex: startIndex ?? 0,
+                })
+              }
+            />
+          </div>
+        </div>
+      );
+    }
+
+    if (overlay.kind === "note") {
+      const prevEntry = noteStack[noteStack.length - 1];
+      return (
+        <div
+          className="and-shell and-note-shell and-overlay-layer"
+          style={vvStyle}
+        >
+          <div className="and-sub-bar">
+            <button
+              type="button"
+              className="and-back-btn"
+              onClick={() => {
+                setOutlineOpen(false);
+                setMobileLocked(false);
+                if (prevEntry) {
+                  setNoteStack((s) => s.slice(0, -1));
+                  setOverlay({
+                    kind: "note",
+                    note: prevEntry.note,
+                    data: prevEntry.data,
+                  });
+                } else {
+                  setOverlay({ kind: "none" });
+                }
+              }}
+            >
+              <ChevronLeft size={18} />
+              <span>返回</span>
+            </button>
+            <span
+              className={
+                "and-sub-title and-sub-title-scroll " +
+                (noteScrolled ? "visible" : "")
+              }
+              aria-hidden={!noteScrolled}
+            >
+              {overlay.note.name}
+            </span>
+            <div className="and-note-top-actions">
+              <button
+                type="button"
+                className={"and-save-btn " + (saveFlash ? "flash" : "")}
+                title="立即保存（支持自动保存）"
+                aria-label="保存笔记"
+                onClick={handleManualSaveTap}
+              >
+                {saveFlash ? (
+                  <>
+                    <Check size={13} />
+                    <span>已自动保存</span>
+                  </>
+                ) : (
+                  <span>
+                    {noteSaveStatus === "正在保存" ? "保存中" : "保存"}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                className={"and-lock-btn " + (mobileLocked ? "locked" : "")}
+                title={
+                  mobileLocked
+                    ? "已锁定（不可编辑，可划词高亮）"
+                    : "锁定编辑（仅允许高亮）"
+                }
+                aria-label={mobileLocked ? "解锁编辑" : "锁定编辑"}
+                onClick={() => setMobileLocked((v) => !v)}
+              >
+                {mobileLocked ? <Lock size={15} /> : <Unlock size={15} />}
+              </button>
+              <div
+                className="and-width-pill"
+                role="group"
+                aria-label="阅读宽度"
+              >
+                {(
+                  [
+                    ["narrow", "窄"],
+                    ["standard", "标准"],
+                    ["wide", "宽"],
+                  ] as const
+                ).map(([w, label]) => (
+                  <button
+                    key={w}
+                    type="button"
+                    className={contentWidth === w ? "active" : ""}
+                    onClick={() => handleWidthChange(w)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className={
+                  "and-outline-trigger " +
+                  (maskSheetOpen ||
+                  tapeSettings.highlightMask !== "transparent" ||
+                  tapeSettings.underlineMask !== "transparent"
+                    ? "active"
+                    : "")
+                }
+                aria-label="复习遮盖设置"
+                title="复习遮盖"
+                onClick={() => {
+                  setOutlineOpen(false);
+                  setMaskSheetOpen((v) => !v);
+                }}
+              >
+                <Layers size={15} />
+                <span>遮盖</span>
+              </button>
+              <button
+                type="button"
+                className={
+                  "and-outline-trigger " + (outlineOpen ? "active" : "")
+                }
+                aria-label="打开文章目录"
+                title="文章目录"
+                onClick={() => {
+                  setMaskSheetOpen(false);
+                  setOutlineOpen((v) => !v);
+                }}
+              >
+                <ListTree size={16} />
+                <span>目录</span>
+              </button>
+            </div>
+          </div>
+          {noteDocBridge &&
+            (noteDocBridge.highlightCount > 0 ||
+              noteDocBridge.underlineCount > 0 ||
+              noteDocBridge.highlightOnly ||
+              noteDocBridge.underlineOnly ||
+              noteDocBridge.isMarkdown) && (
+              <div className="and-note-filter-bar" role="toolbar" aria-label="批注视图切换">
+                {noteDocBridge.isMarkdown && noteDocBridge.toggleSourceMode && (
+                  <button
+                    type="button"
+                    className={
+                      "and-note-filter-pill" +
+                      (noteDocBridge.sourceMode ? " is-active" : "")
+                    }
+                    onClick={() => noteDocBridge.toggleSourceMode?.()}
+                  >
+                    <Code2 size={12} />
+                    <span>{noteDocBridge.sourceMode ? "切回预览" : "MD 源码"}</span>
+                  </button>
+                )}
+                {(noteDocBridge.highlightCount > 0 ||
+                  noteDocBridge.highlightOnly) && (
+                  <button
+                    type="button"
+                    className={
+                      "and-note-filter-pill" +
+                      (noteDocBridge.highlightOnly ? " is-active" : "")
+                    }
+                    onClick={() => noteDocBridge.toggleHighlightOnly()}
+                  >
+                    <span>
+                      {noteDocBridge.highlightOnly
+                        ? "返回全文"
+                        : `仅看高亮 (${noteDocBridge.highlightCount})`}
+                    </span>
+                  </button>
+                )}
+                {(noteDocBridge.underlineCount > 0 ||
+                  noteDocBridge.underlineOnly) && (
+                  <button
+                    type="button"
+                    className={
+                      "and-note-filter-pill is-underline" +
+                      (noteDocBridge.underlineOnly ? " is-active" : "")
+                    }
+                    onClick={() => noteDocBridge.toggleUnderlineOnly()}
+                  >
+                    <span>
+                      {noteDocBridge.underlineOnly
+                        ? "返回全文"
+                        : `仅看划线 (${noteDocBridge.underlineCount})`}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+          <div
+            className="and-pane-host and-note-pane-host"
+            onScrollCapture={(e) => {
+              const target = e.target as HTMLElement | null;
+              if (!target || typeof target.scrollTop !== "number") return;
+              const scrolled = target.scrollTop > 56;
+              if (scrolled !== noteScrolled) setNoteScrolled(scrolled);
             }}
           >
-            <ChevronLeft size={18} />
-            <span>{prevEntry ? prevEntry.note.name : "返回"}</span>
-          </button>
-          <span
-            className={"and-sub-title and-sub-title-scroll " + (noteScrolled ? "visible" : "")}
-            aria-hidden={!noteScrolled}
-          >
-            {overlay.note.name}
-          </span>
-          <div className="and-note-top-actions">
-            <button
-              type="button"
-              className={"and-save-btn " + (saveFlash ? "flash" : "")}
-              title="立即保存（支持自动保存）"
-              aria-label="保存笔记"
-              onClick={handleManualSaveTap}
-            >
-              {saveFlash ? (
-                <>
-                  <Check size={13} />
-                  <span>已自动保存</span>
-                </>
-              ) : (
-                <span>{noteSaveStatus === "正在保存" ? "保存中" : "保存"}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              className={"and-lock-btn " + (mobileLocked ? "locked" : "")}
-              title={mobileLocked ? "已锁定（不可编辑，可划词高亮）" : "锁定编辑（仅允许高亮）"}
-              aria-label={mobileLocked ? "解锁编辑" : "锁定编辑"}
-              onClick={() => setMobileLocked((v) => !v)}
-            >
-              {mobileLocked ? <Lock size={15} /> : <Unlock size={15} />}
-            </button>
-            <div className="and-width-pill" role="group" aria-label="阅读宽度">
-              {(
-                [
-                  ["narrow", "窄"],
-                  ["standard", "标准"],
-                  ["wide", "宽"],
-                ] as const
-              ).map(([w, label]) => (
-                <button
-                  key={w}
-                  type="button"
-                  className={contentWidth === w ? "active" : ""}
-                  onClick={() => handleWidthChange(w)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              className={"and-outline-trigger " + (outlineOpen ? "active" : "")}
-              aria-label="打开文章目录"
-              title="文章目录"
-              onClick={() => setOutlineOpen((v) => !v)}
-            >
-              <ListTree size={16} />
-              <span>目录</span>
-            </button>
+            <Suspense fallback={<p className="hint">正在打开笔记…</p>}>
+              <EditorPane
+                key={overlay.note.path}
+                root={root}
+                note={overlay.note}
+                initial={overlay.data}
+                readOnly={false}
+                android={true}
+                mobileMode={true}
+                externalContentWidth={contentWidth}
+                externalEditLocked={mobileLocked}
+                saveSignal={saveSignal}
+                editorStyle={editorStyle}
+                qaDefaultCollapsed={qaDefaultCollapsed}
+                initialHeading={overlay.heading}
+                onStatus={(s) => {
+                  noteSaveStatusRef.current = s;
+                  setNoteSaveStatus(s);
+                  if (s === "已保存") {
+                    void readNote(true, root, overlay.note.path)
+                      .then((fresh) => {
+                        noteCacheRef.current.set(overlay.note.path, fresh);
+                      })
+                      .catch(() => {});
+                  }
+                }}
+                onImmediateSave={(content) => {
+                  const prev = noteCacheRef.current.get(overlay.note.path);
+                  noteCacheRef.current.set(overlay.note.path, {
+                    content,
+                    revision: prev?.revision || overlay.data.revision,
+                  });
+                }}
+                onSaveSettled={handleSaveSettled}
+                onDocBridge={setNoteDocBridge}
+                onLibraryChanged={() => refreshTree(root)}
+                onSavedCopy={() => {}}
+                onReload={async () => {
+                  const fresh = await readNote(true, root, overlay.note.path);
+                  noteCacheRef.current.set(overlay.note.path, fresh);
+                  setOverlay({
+                    kind: "note",
+                    note: overlay.note,
+                    data: fresh,
+                  });
+                  return true;
+                }}
+                onOpenPage={(filename) => void handleOpenPage(filename)}
+                onDeleted={() => {
+                  noteCacheRef.current.delete(overlay.note.path);
+                  setOverlay({ kind: "none" });
+                  void refreshTree(root);
+                }}
+                onRenamed={(renamed) => {
+                  const filename =
+                    renamed.path.split("/").pop() || renamed.path;
+                  const nextName = filename.replace(/\.(qn|md)$/i, "");
+                  const nextData: Data = {
+                    content: renamed.content,
+                    revision: renamed.revision,
+                  };
+                  noteCacheRef.current.delete(overlay.note.path);
+                  noteCacheRef.current.set(renamed.path, nextData);
+                  setOverlay({
+                    kind: "note",
+                    note: {
+                      ...overlay.note,
+                      path: renamed.path,
+                      name: nextName,
+                    },
+                    data: nextData,
+                  });
+                  void refreshTree(root, overlay.note.folder);
+                }}
+              />
+            </Suspense>
           </div>
-        </div>
-        <div
-          className="and-pane-host and-note-pane-host"
-          onTouchStart={handleSubViewTouchStart}
-          onTouchEnd={handleSubViewTouchEnd}
-          onScrollCapture={(e) => {
-            const target = e.target as HTMLElement | null;
-            if (!target || typeof target.scrollTop !== "number") return;
-            const scrolled = target.scrollTop > 56;
-            if (scrolled !== noteScrolled) setNoteScrolled(scrolled);
-          }}
-        >
-          <Suspense fallback={<p className="hint">正在打开笔记…</p>}>
-            <EditorPane
-              key={overlay.note.path}
-              root={root}
-              note={overlay.note}
-              initial={overlay.data}
-              readOnly={false}
-              android={true}
-              mobileMode={true}
-              externalContentWidth={contentWidth}
-              externalEditLocked={mobileLocked}
-              saveSignal={saveSignal}
-              defaultFormat="qingji"
-              editorStyle={editorStyle}
-              initialHeading={overlay.heading}
-              onStatus={(s) => setNoteSaveStatus(s)}
-              onDocBridge={setNoteDocBridge}
-              onLibraryChanged={() => refreshTree(root)}
-              onSavedCopy={() => {}}
-              onReload={async () => {
-                const fresh = await readNote(true, root, overlay.note.path);
-                setOverlay({
-                  kind: "note",
-                  note: overlay.note,
-                  data: fresh,
-                });
-                return true;
-              }}
-              onOpenPage={() => {}}
-              onDeleted={() => setOverlay({ kind: "none" })}
-              onRenamed={() => {}}
-            />
-          </Suspense>
-        </div>
 
-        {/* On-demand Mobile Outline Drawer (not loaded until user taps 目录) */}
-        {outlineOpen && (
-          <div
-            className="and-sheet-backdrop"
-            role="dialog"
-            aria-modal="true"
-            aria-label="文章目录"
-            onClick={() => setOutlineOpen(false)}
-          >
+          {maskSheetOpen && noteDocBridge && (
             <div
-              className="and-sheet and-outline-sheet"
-              onClick={(e) => e.stopPropagation()}
+              className="and-sheet-backdrop"
+              role="dialog"
+              aria-modal="true"
+              aria-label="复习遮盖设置"
+              onClick={() => setMaskSheetOpen(false)}
             >
-              <div className="and-sheet-handle">
-                <span />
-              </div>
-              <div className="and-sheet-head">
-                <strong>文章目录</strong>
-                <button
-                  type="button"
-                  className="and-sheet-cancel"
-                  onClick={() => setOutlineOpen(false)}
-                >
-                  关闭
-                </button>
-              </div>
-              <div className="and-outline-list">
-                {outlineItems.length === 0 ? (
-                  <p className="and-outline-empty">
-                    当前文章还没有标题，使用「标题」即可自动生成目录。
-                  </p>
-                ) : (
-                  outlineItems.map((item, idx) => (
+              <div
+                className="and-sheet and-mask-sheet"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="and-sheet-handle">
+                  <span />
+                </div>
+                <div className="and-sheet-head">
+                  <strong>复习遮盖</strong>
+                  <div className="and-mask-quick">
+                    {(
+                      [
+                        ["cover", "全遮", <EyeOff size={13} key="c" />],
+                        ["cloze", "部分", <Shuffle size={13} key="z" />],
+                        ["transparent", "全透", <Eye size={13} key="t" />],
+                      ] as const
+                    ).map(([mode, label, icon]) => (
+                      <button
+                        key={`all-${mode}`}
+                        type="button"
+                        onClick={() => {
+                          if (noteDocBridge.tapeCount > 0) {
+                            noteDocBridge.setAllTapesMode(mode);
+                          }
+                          saveTapeSettings({
+                            highlightMask: mode,
+                            underlineMask: mode,
+                          });
+                          noteDocBridge.resetAllPeeks();
+                        }}
+                      >
+                        {icon}
+                        <span>{label}</span>
+                      </button>
+                    ))}
                     <button
-                      key={`${item.pos}-${idx}`}
                       type="button"
-                      className={`and-outline-item level-${Math.min(4, item.level)}`}
-                      onClick={() => {
-                        setOutlineOpen(false);
-                        requestAnimationFrame(() => {
-                          noteDocBridge?.jumpToPos(item.pos);
-                        });
-                      }}
+                      className="and-sheet-close"
+                      aria-label="关闭复习遮盖面板"
+                      onClick={() => setMaskSheetOpen(false)}
                     >
-                      <span className="and-outline-dot" />
-                      <span className="and-outline-text">{item.title}</span>
+                      <X size={18} />
                     </button>
-                  ))
-                )}
+                  </div>
+                </div>
+                <div className="and-mask-sheet-body">
+                  <div className="qj-review-mask-row">
+                    <div className="qj-review-mask-label">
+                      <Layers size={14} />
+                      <span>记忆胶带</span>
+                      {noteDocBridge.tapeCount > 0 && (
+                        <em>{noteDocBridge.tapeCount}</em>
+                      )}
+                    </div>
+                    {noteDocBridge.tapeCount > 0 ? (
+                      <div className="qj-review-mask-seg">
+                        {(
+                          [
+                            ["transparent", "全透明"],
+                            ["cloze", "部分遮盖"],
+                            ["cover", "全遮"],
+                          ] as const
+                        ).map(([mode, label]) => (
+                          <button
+                            key={`m-tape-${mode}`}
+                            type="button"
+                            onClick={() => noteDocBridge.setAllTapesMode(mode)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="qj-review-mask-dig-btn"
+                        onClick={() => noteDocBridge.digHighlightsToTape()}
+                      >
+                        <Sparkles size={13} />
+                        <span>把高亮 / 加粗一键贴上胶带</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="qj-review-mask-row">
+                    <div className="qj-review-mask-label">
+                      <Highlighter size={14} />
+                      <span>高亮文字</span>
+                      {noteDocBridge.highlightCount > 0 && (
+                        <em>{noteDocBridge.highlightCount}</em>
+                      )}
+                    </div>
+                    <div className="qj-review-mask-seg">
+                      {(
+                        [
+                          ["transparent", "全透明"],
+                          ["cloze", "部分遮盖"],
+                          ["cover", "全遮"],
+                        ] as ReadonlyArray<readonly [ReviewMaskMode, string]>
+                      ).map(([mode, label]) => (
+                        <button
+                          key={`m-hl-${mode}`}
+                          type="button"
+                          className={
+                            tapeSettings.highlightMask === mode ? "active" : ""
+                          }
+                          onClick={() => {
+                            saveTapeSettings({ highlightMask: mode });
+                            noteDocBridge.resetAllPeeks();
+                          }}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="qj-review-mask-row">
+                    <div className="qj-review-mask-label">
+                      <UnderlineIcon size={14} />
+                      <span>划线文字</span>
+                      {noteDocBridge.underlineCount > 0 && (
+                        <em>{noteDocBridge.underlineCount}</em>
+                      )}
+                    </div>
+                    <div className="qj-review-mask-seg">
+                      {(
+                        [
+                          ["transparent", "全透明"],
+                          ["cloze", "部分遮盖"],
+                          ["cover", "全遮"],
+                        ] as ReadonlyArray<readonly [ReviewMaskMode, string]>
+                      ).map(([mode, label]) => (
+                        <button
+                          key={`m-ul-${mode}`}
+                          type="button"
+                          className={
+                            tapeSettings.underlineMask === mode ? "active" : ""
+                          }
+                          onClick={() => {
+                            saveTapeSettings({ underlineMask: mode });
+                            noteDocBridge.resetAllPeeks();
+                          }}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {noteDocBridge.tapeCount > 0 && (
+                    <button
+                      type="button"
+                      className="qj-review-mask-dig-btn"
+                      onClick={() => noteDocBridge.digHighlightsToTape()}
+                    >
+                      <Sparkles size={13} />
+                      <span>智能挖空（高亮 / 加粗贴胶带）</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
-        )}
-      </div>
-    );
-  }
+          )}
 
-  // Sub-view: Mobile Global Search
-  if (overlay.kind === "search") {
-    return (
-      <div className="and-shell">
-        <div className="and-search-bar">
-          <div className="and-search-input-wrap">
-            <Search size={16} color="var(--faint)" />
-            <input
-              autoFocus
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索笔记标题或文件夹…"
-              aria-label="搜索笔记"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                aria-label="清空搜索"
-                onClick={() => setSearchQuery("")}
+          {outlineOpen && (
+            <div
+              className="and-sheet-backdrop"
+              role="dialog"
+              aria-modal="true"
+              aria-label="文档面板"
+              onClick={() => setOutlineOpen(false)}
+            >
+              <div
+                className="and-sheet and-doc-sheet"
+                onClick={(e) => e.stopPropagation()}
               >
-                <X size={15} color="var(--faint)" />
-              </button>
-            )}
-          </div>
-          <button
-            type="button"
-            className="and-sheet-cancel"
-            onClick={() => setOverlay({ kind: "none" })}
-          >
-            取消
-          </button>
-        </div>
-        <div className="and-search-results">
-          {searchLoading ? (
-            <p className="hint">正在搜索笔记库…</p>
-          ) : filteredSearchNotes.length === 0 ? (
-            <p className="hint">没有找到相关笔记</p>
-          ) : (
-            filteredSearchNotes.map((n) => (
-              <button
-                key={n.path}
-                type="button"
-                className="and-search-item"
-                onClick={() => void handleOpenNote(n)}
-              >
-                {isSuijiPath(n.path) ? (
-                  <Sparkles size={16} className="tree-suiji-icon" />
-                ) : isDialogPath(n.path) ? (
-                  <MessageSquare size={16} className="tree-dialog-icon" />
-                ) : (
-                  <FileText size={16} color="var(--faint)" />
-                )}
-                <span className="and-search-item-info">
-                  <strong>{n.name}</strong>
-                  <small>
-                    {n.folder || "根目录"} ·{" "}
-                    {n.format === "md" ? "Markdown" : "轻记"}
-                  </small>
-                </span>
-              </button>
-            ))
+                <div className="and-sheet-handle">
+                  <span />
+                </div>
+                <div className="and-sheet-head">
+                  <strong>文档</strong>
+                  <button
+                    type="button"
+                    className="and-sheet-cancel"
+                    onClick={() => setOutlineOpen(false)}
+                  >
+                    关闭
+                  </button>
+                </div>
+                <DocumentPanel
+                  embedded
+                  noteName={overlay.note.name}
+                  outline={noteDocBridge?.outline ?? []}
+                  tasks={noteDocBridge?.tasks ?? []}
+                  attachments={noteDocBridge?.attachments ?? []}
+                  subpages={noteDocBridge?.subpages ?? []}
+                  editable={noteDocBridge?.editable ?? false}
+                  highlightOnly={noteDocBridge?.highlightOnly ?? false}
+                  highlightSections={noteDocBridge?.highlightSections ?? []}
+                  onJumpToPos={(pos) => {
+                    setOutlineOpen(false);
+                    requestAnimationFrame(() => noteDocBridge?.jumpToPos(pos));
+                  }}
+                  onJumpToHighlightSection={(sectionKey) => {
+                    setOutlineOpen(false);
+                    requestAnimationFrame(() =>
+                      noteDocBridge?.jumpToHighlightSection(sectionKey),
+                    );
+                  }}
+                  onToggleTask={(pos) => noteDocBridge?.toggleTask(pos)}
+                  onOpenSubpage={(filename) => {
+                    setOutlineOpen(false);
+                    void handleOpenPage(filename);
+                  }}
+                  onSwitchToFiles={() => setOutlineOpen(false)}
+                  onCollapse={() => setOutlineOpen(false)}
+                />
+              </div>
+            </div>
           )}
         </div>
-      </div>
-    );
-  }
+      );
+    }
+
+    if (overlay.kind === "tags") {
+      return (
+        <div className="and-shell and-overlay-layer">
+          <div className="and-sub-bar">
+            <button
+              type="button"
+              className="and-back-btn"
+              onClick={() => setOverlay({ kind: "none" })}
+            >
+              <ChevronLeft size={18} />
+              <span>返回</span>
+            </button>
+            <span className="and-sub-title and-sub-title-scroll visible">
+              标签
+            </span>
+            <div className="and-note-top-actions" />
+          </div>
+          <div className="and-pane-host">
+            <TagViewPane
+              root={root}
+              android={true}
+              poolTags={tagStore.poolTags}
+              fileTags={tagStore.fileTags}
+              onOpenNote={(note) => void handleOpenNote(note)}
+              onCreateTag={(tag) => createFileTag(root, tag)}
+              onRemoveTag={(tag) => removeTagFromAllNotes(root, tag)}
+            />
+          </div>
+        </div>
+      );
+    }
+
+    if (overlay.kind === "search") {
+      return (
+        <div className="and-shell and-overlay-layer">
+          <div className="and-search-bar">
+            <div className="and-search-input-wrap">
+              <Search size={16} color="var(--faint)" />
+              <input
+                autoFocus
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="搜索笔记标题或文件夹…"
+                aria-label="搜索笔记"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="清空搜索"
+                  onClick={() => setSearchQuery("")}
+                >
+                  <X size={15} color="var(--faint)" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              className="and-sheet-cancel"
+              onClick={() => setOverlay({ kind: "none" })}
+            >
+              取消
+            </button>
+          </div>
+          <div className="and-search-results">
+            {searchLoading ? (
+              <p className="hint">正在搜索笔记库…</p>
+            ) : filteredSearchNotes.length === 0 ? (
+              <p className="hint">没有找到相关笔记</p>
+            ) : (
+              filteredSearchNotes.map((n) => (
+                <button
+                  key={n.path}
+                  type="button"
+                  className="and-search-item"
+                  onClick={() => void handleOpenNote(n)}
+                >
+                  {isSuijiPath(n.path) ? (
+                    <Sparkles size={16} className="tree-suiji-icon" />
+                  ) : isDialogPath(n.path) ? (
+                    <MessageSquare size={16} className="tree-dialog-icon" />
+                  ) : (
+                    <FileText size={16} color="var(--faint)" />
+                  )}
+                  <span className="and-search-item-info">
+                    <strong>{n.name}</strong>
+                    <small>{n.folder || "根目录"}</small>
+                  </span>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (overlay.kind === "cloudSync") {
+      return (
+        <div className="and-shell and-overlay-layer">
+          <div className="and-sub-bar">
+            <button
+              type="button"
+              className="and-back-btn"
+              onClick={() => setOverlay({ kind: "settings" })}
+            >
+              <ChevronLeft size={18} />
+              <span>我</span>
+            </button>
+            <span className="and-sub-title and-sub-title-scroll visible">
+              云同步与备份
+            </span>
+            <div className="and-note-top-actions" />
+          </div>
+          <div className="and-settings-scroll">
+            <CloudSyncPanel
+              root={root}
+              android={true}
+              onSynced={() => {
+                noteCacheRef.current.clear();
+                void refreshTree(root);
+                setLibraryVersion((v) => v + 1);
+              }}
+            />
+          </div>
+        </div>
+      );
+    }
+
+    if (overlay.kind === "settings") {
+      const visibleFolderCount = folders.filter((f) => !isSuijiPath(f)).length;
+      const syncCfg = loadWebDavConfig(root);
+      const syncStatusText = syncCfg.connected
+        ? `${syncCfg.preset === "jianguoyun" ? "坚果云" : "WebDAV"} · ${syncCfg.lastSyncAt ? formatSyncClock(syncCfg.lastSyncAt) : "已连接"}`
+        : "接入坚果云或 WebDAV，与电脑端互通";
+      return (
+        <div className="and-shell and-overlay-layer">
+          <div className="and-sub-bar">
+            <button
+              type="button"
+              className="and-back-btn"
+              onClick={() => setOverlay({ kind: "none" })}
+            >
+              <ChevronLeft size={18} />
+              <span>返回</span>
+            </button>
+            <span className="and-sub-title and-sub-title-scroll visible">
+              我
+            </span>
+            <div className="and-note-top-actions" />
+          </div>
+          <div className="and-settings-scroll">
+            <section className="and-me-hero">
+              <div className="and-me-avatar">
+                <BookOpen size={22} />
+              </div>
+              <div className="and-me-info">
+                <strong>轻记 · 本地工作台</strong>
+                <small>
+                  {root
+                    ? `${visibleFolderCount} 个文件夹 · 数据完全保存在本地`
+                    : "尚未选择本地笔记文件夹"}
+                </small>
+              </div>
+            </section>
+
+            <section className="and-settings-group">
+              <div className="and-settings-group-title">笔记库与工具</div>
+              <div className="and-settings-card">
+                <button
+                  type="button"
+                  className="and-settings-row"
+                  onClick={() => setOverlay({ kind: "cloudSync" })}
+                >
+                  <span className="and-settings-row-left">
+                    <Cloud size={17} color="var(--accent)" />
+                    <span className="and-settings-row-copy">
+                      <strong>云同步与备份</strong>
+                      <small>{syncStatusText}</small>
+                    </span>
+                  </span>
+                  <ChevronRight size={16} color="var(--faint)" />
+                </button>
+                <button
+                  type="button"
+                  className="and-settings-row"
+                  onClick={() => void handlePickLibrary()}
+                >
+                  <span className="and-settings-row-left">
+                    <FolderOpen size={17} color="var(--accent)" />
+                    <span className="and-settings-row-copy">
+                      <strong>切换笔记文件夹</strong>
+                      <small>{root ? "已连接本地笔记库" : "尚未选择文件夹"}</small>
+                    </span>
+                  </span>
+                  <ChevronRight size={16} color="var(--faint)" />
+                </button>
+                <button
+                  type="button"
+                  className="and-settings-row"
+                  disabled={!root}
+                  onClick={() => void handleOpenSearch()}
+                >
+                  <span className="and-settings-row-left">
+                    <Search size={17} color="var(--accent)" />
+                    <span className="and-settings-row-copy">
+                      <strong>搜索笔记</strong>
+                      <small>按标题或文件夹快速查找</small>
+                    </span>
+                  </span>
+                  <ChevronRight size={16} color="var(--faint)" />
+                </button>
+                <button
+                  type="button"
+                  className="and-settings-row"
+                  disabled={!root}
+                  onClick={() => setOverlay({ kind: "tags" })}
+                >
+                  <span className="and-settings-row-left">
+                    <Tag size={17} color="var(--accent)" />
+                    <span className="and-settings-row-copy">
+                      <strong>文件标签</strong>
+                      <small>按标签筛选与管理笔记</small>
+                    </span>
+                  </span>
+                  <ChevronRight size={16} color="var(--faint)" />
+                </button>
+              </div>
+            </section>
+
+            <section className="and-settings-group">
+              <div className="and-settings-group-title">阅读显示</div>
+              <div className="and-settings-card">
+                <div className="and-settings-row static">
+                  <span className="and-settings-row-left">
+                    <BookOpen size={17} color="var(--accent)" />
+                    <span className="and-settings-row-copy">
+                      <strong>正文页宽</strong>
+                      <small>阅读与编辑笔记时的左右留白</small>
+                    </span>
+                  </span>
+                  <div
+                    className="and-width-pill"
+                    role="group"
+                    aria-label="正文页宽"
+                  >
+                    {(
+                      [
+                        ["narrow", "窄"],
+                        ["standard", "标准"],
+                        ["wide", "宽"],
+                      ] as const
+                    ).map(([w, label]) => (
+                      <button
+                        key={w}
+                        type="button"
+                        className={contentWidth === w ? "active" : ""}
+                        onClick={() => handleWidthChange(w)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="and-settings-row static and-settings-col">
+                  <span className="and-settings-row-copy">
+                    <strong>默认字体</strong>
+                    <small>内容页与问答正文共用，切换后立即生效</small>
+                  </span>
+                  <div
+                    className="and-font-pills"
+                    role="radiogroup"
+                    aria-label="默认字体"
+                  >
+                    {EDITOR_FONT_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={editorTypography.fontPreset === preset.id}
+                        className={
+                          "and-font-pill" +
+                          (editorTypography.fontPreset === preset.id
+                            ? " active"
+                            : "")
+                        }
+                        style={{ fontFamily: preset.fontFamily }}
+                        onClick={() =>
+                          updateEditorTypography({ fontPreset: preset.id })
+                        }
+                      >
+                        {preset.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="and-settings-row static">
+                  <span className="and-settings-row-copy">
+                    <strong>默认字号</strong>
+                    <small>调节阅读与问答文字大小</small>
+                  </span>
+                  <div
+                    className="and-width-pill"
+                    role="radiogroup"
+                    aria-label="默认字号"
+                  >
+                    {DEFAULT_FONT_SIZE_OPTIONS.map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        role="radio"
+                        aria-checked={editorTypography.fontSize === sz}
+                        className={
+                          editorTypography.fontSize === sz ? "active" : ""
+                        }
+                        onClick={() => updateEditorTypography({ fontSize: sz })}
+                      >
+                        {sz}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="and-settings-row static">
+                  <span className="and-settings-row-copy">
+                    <strong>默认字色</strong>
+                    <small>正文默认文字颜色</small>
+                  </span>
+                  <div className="and-color-dots">
+                    {DEFAULT_TEXT_COLOR_PRESETS.map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        aria-label={`默认字色 ${preset.label}`}
+                        className={
+                          "and-color-dot" +
+                          (editorTypography.textColor.toLowerCase() ===
+                          preset.value.toLowerCase()
+                            ? " active"
+                            : "")
+                        }
+                        style={{ background: preset.swatch }}
+                        onClick={() =>
+                          updateEditorTypography({ textColor: preset.value })
+                        }
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div className="and-settings-row static">
+                  <span className="and-settings-row-copy">
+                    <strong>单击胶带</strong>
+                    <small>点一下胶带时的显示切换方式</small>
+                  </span>
+                  <div
+                    className="and-width-pill"
+                    role="radiogroup"
+                    aria-label="单击胶带切换方式"
+                  >
+                    {TAPE_CLICK_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={tapeSettings.click === opt.value}
+                        className={
+                          tapeSettings.click === opt.value ? "active" : ""
+                        }
+                        onClick={() => saveTapeSettings({ click: opt.value })}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <label
+                  className="and-settings-row static"
+                  htmlFor="and-qa-collapse-toggle"
+                >
+                  <span className="and-settings-row-left">
+                    <MessageSquare size={17} color="var(--accent)" />
+                    <span className="and-settings-row-copy">
+                      <strong>问答默认折叠回答</strong>
+                      <small>打开问答笔记时先隐藏答案，点击展开背诵</small>
+                    </span>
+                  </span>
+                  <input
+                    id="and-qa-collapse-toggle"
+                    type="checkbox"
+                    className="and-settings-toggle"
+                    checked={qaDefaultCollapsed}
+                    onChange={(e) =>
+                      handleQaDefaultCollapsedChange(e.target.checked)
+                    }
+                  />
+                </label>
+              </div>
+            </section>
+
+            <section className="and-settings-group">
+              <div className="and-settings-group-title">手势与技巧</div>
+              <div className="and-settings-card and-settings-tips">
+                <p>· 从右往左滑动闪念或任务卡片，即可快速删除</p>
+                <p>· 长按任意闪念卡片，即可进入多选批量管理</p>
+              </div>
+            </section>
+          </div>
+        </div>
+      );
+    }
+
+    return null;
+  };
 
   return (
     <div className="and-shell" data-platform="android">
-      {/* Top Bar */}
-      <header className="and-top-bar">
-        <span className="and-brand">
-          <BookOpen size={17} color="var(--accent)" />
-          <span>轻记</span>
-        </span>
-        <div className="and-top-actions">
-          <button
-            type="button"
-            className="and-icon-btn"
-            aria-label="选择笔记文件夹"
-            title="选择笔记文件夹"
-            onClick={() => void handlePickLibrary()}
-          >
-            <FolderOpen size={18} />
-          </button>
-          <button
-            type="button"
-            className="and-icon-btn"
-            aria-label="搜索笔记"
-            title="搜索笔记"
-            disabled={!root}
-            onClick={() => void handleOpenSearch()}
-          >
-            <Search size={18} />
-          </button>
-        </div>
-      </header>
-
-      {/* 4-Tab Segmented Nav: 文件 · 闪念 · 任务 · 日历 */}
-      <div className="and-nav-wrap">
-        <nav
-          className="and-segmented-nav"
-          role="tablist"
-          aria-label="手机主导航"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "files"}
-            className={tab === "files" ? "active" : ""}
-            onClick={() => setTab("files")}
-          >
-            <Folder size={14} />
-            <span>文件</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "suiji"}
-            className={tab === "suiji" ? "active" : ""}
-            onClick={() => setTab("suiji")}
-          >
-            <Sparkles size={14} />
-            <span>闪念</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "tasks"}
-            className={tab === "tasks" ? "active" : ""}
-            onClick={() => setTab("tasks")}
-          >
-            <CircleCheck size={14} />
-            <span>任务</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "calendar"}
-            className={tab === "calendar" ? "active" : ""}
-            onClick={() => setTab("calendar")}
-          >
-            <CalendarDays size={14} />
-            <span>日历</span>
-          </button>
-        </nav>
-      </div>
-
       {error && (
         <div className="and-error-banner" role="alert">
           {error}
         </div>
       )}
 
-      {/* Main Tab Body (supports horizontal swipe to switch tabs) */}
-      <div
-        className="and-body"
-        onTouchStart={handleMainBodyTouchStart}
-        onTouchEnd={handleMainBodyTouchEnd}
-      >
+      {/* Main Tab Body (常驻缓存已访问的一级页面，切回零重载) */}
+      <div className="and-body">
         {!root && tab !== "suiji" ? (
           <div className="and-empty">
             <BookOpen size={32} color="var(--accent)" />
@@ -996,106 +1913,245 @@ export function AndroidApp() {
               <span>选择笔记文件夹</span>
             </button>
           </div>
-        ) : tab === "files" ? (
-          <>
-            <AndroidFilesView
-              folders={folders}
-              notes={notes}
-              expandedFolders={expandedFolders}
-              folderChildren={folderChildren}
-              onToggleFolder={handleToggleFolder}
-              onOpenFolderDirectory={(f) =>
-                setOverlay({ kind: "directory", folder: f })
-              }
-              onOpenNote={(n) => void handleOpenNote(n)}
-            />
-            <button
-              type="button"
-              className="and-fab"
-              aria-label="新建内容"
-              title="新建内容"
-              onClick={() => {
-                setCreateError("");
-                setCreateOpen(true);
-              }}
-            >
-              <Plus size={22} />
-            </button>
-          </>
-        ) : tab === "suiji" ? (
-          <div className="and-pane-host">
-            <SuijiPane
-              key={`suiji-${root}-${libraryVersion}`}
-              root={root}
-              android={true}
-              query=""
-              filter={suijiFilter}
-              savedTags={suijiSavedTags}
-              tagLevels={suijiTagLevels}
-              jumpDateSignal={suijiJumpDate}
-              quickComposerSignal={suijiQuickComposer}
-              onDaysLoaded={() => {}}
-              onChangeFilter={setSuijiFilter}
-              onChangeTagLevel={handleChangeSuijiTagLevel}
-              onAddSavedTag={(tag) => {
-                const next = Array.from(new Set([...suijiSavedTags, tag]));
-                setSuijiSavedTags(next);
-                saveSuijiTagCollection(root, next);
-              }}
-              onRemoveSavedTag={(tag) => {
-                const next = suijiSavedTags.filter((t) => t !== tag);
-                setSuijiSavedTags(next);
-                saveSuijiTagCollection(root, next);
-              }}
-            />
-          </div>
-        ) : tab === "tasks" ? (
-          <div className="and-pane-host">
-            <TasksAggregatePane
-              key={`tasks-${root}-${libraryVersion}`}
-              root={root}
-              android={true}
-              onOpenNote={(n) => void handleOpenNote(n)}
-            />
-          </div>
         ) : (
-          <div className="and-pane-host">
-            <CalendarPane
-              key={`cal-${root}-${libraryVersion}`}
-              root={root}
-              android={true}
-              onOpenNote={(n) => void handleOpenNote(n)}
-              onOpenSuijiDate={(dateKey) => {
-                setTab("suiji");
-                setSuijiJumpDate((prev) => ({
-                  date: dateKey,
-                  seq: (prev?.seq || 0) + 1,
-                }));
-                setSuijiQuickComposer((prev) => ({
-                  seq: (prev?.seq || 0) + 1,
-                }));
-              }}
-              onQuickCreateTask={() => {
-                setTab("suiji");
-                setSuijiQuickComposer((prev) => ({
-                  seq: (prev?.seq || 0) + 1,
-                  initialText: "- [ ] ",
-                }));
-              }}
-              onOpenOrCreateDaily={handleOpenOrCreateDaily}
-            />
-          </div>
+          <>
+            <div
+              className={
+                "and-tab-pane " + (tab === "files" ? "is-active" : "is-hidden")
+              }
+            >
+              <AndroidFilesView
+                folders={folders}
+                notes={notes}
+                expandedFolders={expandedFolders}
+                folderChildren={folderChildren}
+                onToggleFolder={handleToggleFolder}
+                onOpenFolderDirectory={(f) =>
+                  setOverlay({ kind: "directory", folder: f })
+                }
+                onOpenNote={(n) => void handleOpenNote(n)}
+                onDeleteNote={async (n) => {
+                  try {
+                    await deleteAndroidNote(root, n.path);
+                    noteCacheRef.current.delete(n.path);
+                    await refreshTree(root, n.folder);
+                    setLibraryVersion((v) => v + 1);
+                  } catch (e) {
+                    setError(errorText(e));
+                  }
+                }}
+                onOpenSearch={() => void handleOpenSearch()}
+                onOpenTags={() => setOverlay({ kind: "tags" })}
+              />
+              {tab === "files" && (
+                <button
+                  type="button"
+                  className="and-fab"
+                  aria-label="新建内容"
+                  title="新建内容"
+                  onClick={() => {
+                    setCreateError("");
+                    setCreateOpen(true);
+                  }}
+                >
+                  <Plus size={22} />
+                </button>
+              )}
+            </div>
+
+            {visitedTabs.has("suiji") && (
+              <div
+                className={
+                  "and-tab-pane " +
+                  (tab === "suiji" ? "is-active" : "is-hidden")
+                }
+              >
+                <div className="and-pane-host">
+                  <SuijiPane
+                    key={`suiji-${root}-${libraryVersion}`}
+                    root={root}
+                    android={true}
+                    query=""
+                    filter={suijiFilter}
+                    savedTags={suijiSavedTags}
+                    tagLevels={suijiTagLevels}
+                    jumpDateSignal={suijiJumpDate}
+                    quickComposerSignal={suijiQuickComposer}
+                    onDaysLoaded={() => {}}
+                    onChangeFilter={setSuijiFilter}
+                    onChangeTagLevel={handleChangeSuijiTagLevel}
+                    onAddSavedTag={(tag) => {
+                      const next = Array.from(new Set([...suijiSavedTags, tag]));
+                      setSuijiSavedTags(next);
+                      saveSuijiTagCollection(root, next);
+                    }}
+                    onRemoveSavedTag={(tag) => {
+                      const next = suijiSavedTags.filter((t) => t !== tag);
+                      setSuijiSavedTags(next);
+                      saveSuijiTagCollection(root, next);
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {visitedTabs.has("tasks") && (
+              <div
+                className={
+                  "and-tab-pane " +
+                  (tab === "tasks" ? "is-active" : "is-hidden")
+                }
+              >
+                <div className="and-pane-host">
+                  <TasksAggregatePane
+                    key={`tasks-${root}-${libraryVersion}`}
+                    root={root}
+                    android={true}
+                    onOpenNote={(n) => void handleOpenNote(n)}
+                  />
+                </div>
+              </div>
+            )}
+
+            {visitedTabs.has("calendar") && (
+              <div
+                className={
+                  "and-tab-pane " +
+                  (tab === "calendar" ? "is-active" : "is-hidden")
+                }
+              >
+                <div className="and-pane-host">
+                  <CalendarPane
+                    key={`cal-${root}-${libraryVersion}`}
+                    root={root}
+                    android={true}
+                    onOpenNote={(n) => void handleOpenNote(n)}
+                    onOpenSuijiDate={(dateKey) => {
+                      setSuijiQuickComposer(null);
+                      setTab("suiji");
+                      setSuijiJumpDate((prev) => ({
+                        date: dateKey,
+                        seq: (prev?.seq || 0) + 1,
+                      }));
+                    }}
+                    onQuickCreateTask={() => {
+                      setTab("suiji");
+                      setSuijiQuickComposer((prev) => ({
+                        seq: (prev?.seq || 0) + 1,
+                        initialText: "- [ ] ",
+                      }));
+                    }}
+                    onOpenOrCreateDaily={handleOpenOrCreateDaily}
+                  />
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
+
+      {/* Bottom Tab Bar: 文件 · 闪念 · 任务 · 日历 · 我 */}
+      <nav className="and-bottom-nav" aria-label="手机主导航">
+        <div
+          className="and-segmented-nav"
+          role="tablist"
+          aria-label="手机主导航"
+        >
+          <button
+            type="button"
+            role="tab"
+            data-tab="files"
+            aria-selected={tab === "files"}
+            className={tab === "files" ? "active" : ""}
+            onClick={() => setTab("files")}
+          >
+            <Folder size={19} />
+            <span>文件</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-tab="suiji"
+            aria-selected={tab === "suiji"}
+            className={tab === "suiji" ? "active" : ""}
+            onClick={() => {
+              setSuijiQuickComposer(null);
+              setTab("suiji");
+            }}
+          >
+            <Sparkles size={19} />
+            <span>闪念</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-tab="tasks"
+            aria-selected={tab === "tasks"}
+            className={tab === "tasks" ? "active" : ""}
+            onClick={() => setTab("tasks")}
+          >
+            <CircleCheck size={19} />
+            <span>任务</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-tab="calendar"
+            aria-selected={tab === "calendar"}
+            className={tab === "calendar" ? "active" : ""}
+            onClick={() => setTab("calendar")}
+          >
+            <CalendarDays size={19} />
+            <span>日历</span>
+          </button>
+        </div>
+        <button
+          type="button"
+          className={
+            "and-nav-settings-btn" +
+            (overlay.kind === "settings" ? " active" : "")
+          }
+          aria-label="我"
+          title="我"
+          onClick={() => {
+            clearSyncUnreadBadge();
+            setOverlay({ kind: "settings" });
+          }}
+        >
+          <User size={19} />
+          <span>我</span>
+          {(syncStatus.activeTask || syncStatus.unreadBadge) && (
+            <span
+              className={
+                "and-nav-sync-dot" +
+                (syncStatus.activeTask ? " is-syncing" : "")
+              }
+              aria-hidden="true"
+            />
+          )}
+        </button>
+      </nav>
+
+      <SyncFloatingToast
+        android={true}
+        onOpenSync={() => {
+          clearSyncUnreadBadge();
+          setOverlay({ kind: "cloudSync" });
+        }}
+      />
+
+      {renderOverlayView()}
 
       <AndroidCreateSheet
         open={createOpen}
         targetFolder={activeFolder}
+        availableFolders={folders.filter((f) => !isSuijiPath(f))}
         busy={busy}
         error={createError}
         onClose={() => setCreateOpen(false)}
         onStartSuiji={() => {
           setCreateOpen(false);
+          setOverlay({ kind: "none" });
           setTab("suiji");
         }}
         onCreate={handleCreateFromSheet}

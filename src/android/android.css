@@ -3,6 +3,7 @@
 .and-shell {
   --and-fab-size: 52px;
   --and-fab-offset: 22px;
+  --and-nav-height: 58px;
   --and-fab-safe-bottom: calc(
     var(--and-fab-size) + var(--and-fab-offset) + 24px +
       env(safe-area-inset-bottom, 0px)
@@ -68,39 +69,63 @@
   color: var(--ink);
 }
 
-/* 4-Tab Segmented Nav: 文件 · 闪念 · 任务 · 日历 */
-.and-nav-wrap {
+/* Bottom Tab Bar: 文件 · 闪念 · 任务 · 日历 + 设置 */
+.and-bottom-nav {
   flex-shrink: 0;
-  padding: 12px 16px 8px;
+  height: var(--and-nav-height);
+  padding: 5px 10px;
   background: var(--card);
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  z-index: 50;
 }
 
 .and-segmented-nav {
+  flex: 1;
+  min-width: 0;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 3px;
-  height: 42px;
-  padding: 3px;
-  background: var(--green-tint);
-  border-radius: 10px;
+  gap: 2px;
 }
 
 .and-segmented-nav button {
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  border-radius: 8px;
-  font-size: 12px;
+  gap: 3px;
+  border-radius: 10px;
+  font-size: 11px;
+  line-height: 1;
   color: var(--faint);
   transition: background 0.14s ease, color 0.14s ease;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .and-segmented-nav button.active {
-  background: var(--card);
+  background: var(--green-tint);
   color: var(--accent);
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(43, 51, 44, 0.08);
+}
+
+.and-nav-settings-btn {
+  flex-shrink: 0;
+  width: 42px;
+  border-radius: 10px;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.14s ease, color 0.14s ease, transform 0.12s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.and-nav-settings-btn:active {
+  background: var(--border);
+  color: var(--ink);
+  transform: scale(0.95);
 }
 
 .and-body {
@@ -269,11 +294,14 @@
   border-bottom: 1px solid var(--border);
 }
 
-/* Floating Action Button (bottom-right) */
+/* Floating Action Button (bottom-right, above the bottom tab bar) */
 .and-fab {
   position: fixed;
   right: 20px;
-  bottom: calc(var(--and-fab-offset) + env(safe-area-inset-bottom, 0px));
+  bottom: calc(
+    var(--and-nav-height) + var(--and-fab-offset) +
+      env(safe-area-inset-bottom, 0px)
+  );
   width: var(--and-fab-size);
   height: var(--and-fab-size);
   border-radius: 26px;
@@ -289,7 +317,10 @@
 
 /* Unified FAB bottom positioning & scroll container safe bottom across all 4 mobile tabs */
 .and-shell .qj-suiji-fab {
-  bottom: calc(var(--and-fab-offset) + env(safe-area-inset-bottom, 0px));
+  bottom: calc(
+    var(--and-nav-height) + var(--and-fab-offset) +
+      env(safe-area-inset-bottom, 0px)
+  );
 }
 .and-shell .qj-suiji-scroll {
   padding-bottom: var(--and-fab-safe-bottom);
@@ -478,6 +509,8 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex: none;
+  white-space: nowrap;
   font-size: 14px;
   font-weight: 500;
   color: var(--ink-soft);
@@ -655,6 +688,10 @@
 }
 .and-shell .qj-note-doc .qj-editor-split-wrap > .paper-workspace {
   padding: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
 }
 .and-shell .qj-note-doc .paper-sheet {
   background: var(--doc-bg, #ffffff);
@@ -882,6 +919,31 @@
   overflow-y: auto;
   overflow-x: hidden;
   padding: 12px 12px var(--and-fab-safe-bottom);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+/* 上滑收起后的紧凑间距，避免顶部留出多余空白 */
+.and-cal-scroll.is-cal-collapsed {
+  padding-top: 4px;
+  gap: 6px;
+}
+
+/* 月份标题 + 月历网格的折叠容器（上滑收起 / 顶部下拉展开） */
+.and-cal-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  min-height: 0;
+  transition: grid-template-rows 0.26s ease, opacity 0.18s ease;
+}
+.and-cal-fold.is-collapsed {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+.and-cal-fold-inner {
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -1476,4 +1538,2535 @@
   width: calc(100% + 20px);
   padding-left: 0;
   padding-right: 0;
+}
+
+/* 触控命中区：顶栏与底部 dock 的图标按钮原来只有 30~34px */
+.and-icon-btn,
+.qj-mobile-dock-btn,
+.qj-mobile-dock-hl {
+  min-width: 40px;
+  min-height: 40px;
+}
+
+/* 外接键盘 / 读屏场景下的可见焦点 */
+.and-shell :where(button, input, [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid var(--accent, #3b6cf5);
+  outline-offset: 2px;
+}
+
+/* 文件页右上角「话题」入口 */
+.and-page-action {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  margin-bottom: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--green-border);
+  background: var(--green-tint);
+  color: var(--accent-deep);
+  font-size: 12px;
+}
+.and-page-action:active {
+  transform: scale(0.97);
+}
+
+/* 笔记页文档面板：目录 / 待办 / 附件 / 子页面 */
+.and-doc-sheet {
+  max-height: 74vh;
+  overflow: hidden;
+}
+.and-doc-sheet .qj-doc-embedded {
+  flex: 1;
+  min-height: 0;
+  padding: 0 12px 8px;
+}
+.and-doc-sheet .qj-doc-subtabs {
+  flex: none;
+  grid-template-columns: repeat(4, 1fr);
+  margin: 0 4px 6px;
+}
+.and-doc-sheet .qj-doc-panel-body {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+.and-doc-sheet .qj-doc-task-path {
+  padding: 0 4px;
+}
+
+
+/* ===== Android UI Polish, Settings Page, Suiji Left-Time Layout & Perf ===== */
+.and-shell * {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.and-files-scroll,
+.and-settings-scroll,
+.and-shell .qj-suiji-scroll,
+.and-shell .pen-page-body {
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.and-files-scroll {
+  padding: 12px 14px var(--and-fab-safe-bottom);
+  gap: 12px;
+}
+
+.and-shell .pen-page-body {
+  padding-top: 12px;
+  padding-left: 14px;
+  padding-right: 14px;
+}
+
+/* Mobile Settings View */
+.and-settings-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--screen-bg, #f5f6f7);
+  padding: 14px 14px calc(28px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.and-settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.and-settings-group-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--faint);
+  padding: 0 6px;
+}
+
+.and-settings-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.and-settings-row {
+  width: 100%;
+  min-height: 54px;
+  padding: 11px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  transition: background 0.12s ease;
+}
+
+.and-settings-row:last-child {
+  border-bottom: none;
+}
+
+.and-settings-row:not(.static):not(:disabled):active {
+  background: var(--green-tint);
+}
+
+.and-settings-row:disabled {
+  opacity: 0.45;
+}
+
+.and-settings-row-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 1;
+}
+
+.and-settings-row-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.and-settings-row-copy strong {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.and-settings-row-copy small {
+  font-size: 12px;
+  color: var(--faint);
+  line-height: 1.3;
+}
+
+.and-settings-tips {
+  padding: 12px 14px;
+  gap: 6px;
+}
+
+.and-settings-tips p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+/* Mobile Suiji: compact header, horizontal time-left + content-right layout */
+.and-shell .qj-suiji-scroll {
+  padding-left: 14px;
+  padding-right: 14px;
+}
+
+.and-shell .qj-suiji-page-wrap {
+  padding-top: 8px;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+/* 月/日标题：去掉年份与星期，整体贴左 */
+.and-shell .qj-suiji-month-divider {
+  gap: 10px;
+  padding: 4px 0 2px;
+}
+.and-shell .qj-suiji-month-pill {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.and-shell .qj-suiji-day-head {
+  padding: 0 0 2px;
+}
+.and-shell .qj-suiji-day-title {
+  gap: 6px;
+}
+.and-shell .qj-suiji-day-title strong {
+  font-size: 14px;
+}
+.and-shell .qj-suiji-day-entry-count {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--faint);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+/* 恢复「每天一个大块 + 左侧时间线」的布局 */
+.and-shell .qj-suiji-tl-day-card {
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 8px;
+}
+.and-shell .qj-suiji-tl-axis-col {
+  display: flex;
+  padding-top: 3px;
+}
+.and-shell .qj-suiji-tl-axis-dot {
+  width: 8px;
+  height: 8px;
+}
+.and-shell .qj-suiji-card-list {
+  gap: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  overflow: hidden;
+}
+/* 单条不再各自成卡片，只作为当天大块里的一段 */
+.and-shell .qj-suiji-standalone-card {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.and-shell .qj-suiji-standalone-card.qj-suiji-entry {
+  padding: 0;
+  border-radius: 0;
+}
+.and-shell .qj-suiji-standalone-card + .qj-suiji-standalone-card {
+  border-top: 1px solid var(--border-subtle, var(--border));
+}
+.and-shell .qj-suiji-card-main {
+  padding: 10px 14px;
+  background: transparent;
+}
+.and-shell .qj-suiji-standalone-card.is-pinned-card .qj-suiji-card-main {
+  background: transparent;
+}
+
+.and-shell .qj-suiji-header {
+  margin-bottom: 10px;
+}
+
+.and-shell .qj-suiji-day-card,
+.and-shell .pen-task-group {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+}
+
+.and-shell .qj-suiji-entry {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 0;
+  border-radius: 8px;
+  contain: layout style;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.and-shell .qj-suiji-entry:hover {
+  background: transparent;
+}
+.and-shell .qj-suiji-entry:active {
+  background: color-mix(in srgb, var(--panel) 60%, transparent);
+}
+
+.and-shell .qj-suiji-entry-checkbox {
+  flex-shrink: 0;
+  align-self: center;
+  margin: 0;
+}
+
+.and-shell .qj-suiji-time {
+  flex-shrink: 0;
+  width: 40px;
+  min-width: 0;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  margin: 0;
+  padding: 2px 0 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+  line-height: 1.2;
+}
+
+.and-shell .qj-suiji-inline-edit-actions {
+  align-items: center;
+  justify-content: space-between;
+}
+.and-shell .qj-suiji-inline-edit-hint {
+  font-size: 11px;
+  color: var(--faint);
+}
+.and-shell .qj-suiji-inline-edit-actions button.danger {
+  padding: 2px 4px;
+  background: transparent;
+  color: var(--red-pen);
+}
+.and-shell .qj-suiji-inline-edit-actions button.danger-confirm {
+  padding: 4px 10px;
+  background: var(--red-pen);
+  color: #ffffff;
+  font-weight: 500;
+}
+.and-shell .qj-suiji-day-right {
+  display: none;
+}
+
+.and-shell .qj-suiji-time-dot {
+  display: none;
+}
+
+.and-shell .qj-suiji-entry-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+
+.and-shell .qj-suiji-entry-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.and-shell .qj-suiji-entry-content-col {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.and-shell .qj-suiji-entry-content-col p {
+  margin: 0;
+  line-height: 1.5;
+  font-size: 14.5px;
+}
+
+.and-shell .qj-suiji-entry-content-col p + p {
+  margin-top: 2px;
+}
+/* 列表也收紧一档，避免 1 / 2 / 3 被撑得很开 */
+.and-shell .qj-suiji-entry-content-col ul,
+.and-shell .qj-suiji-entry-content-col ol {
+  margin: 2px 0 0;
+  padding-left: 1.15em;
+}
+.and-shell .qj-suiji-entry-content-col li {
+  line-height: 1.5;
+  font-size: 14.5px;
+  margin: 0;
+}
+.and-shell .qj-suiji-entry-content-col li + li {
+  margin-top: 1px;
+}
+
+/* Mobile Suiji Bottom-Docked Floating Batch Action Bar */
+.and-shell .qj-suiji-batch-bar {
+  position: fixed;
+  left: 14px;
+  right: 14px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 60;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--card);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 8px 24px rgba(25, 34, 28, 0.16);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.and-shell .qj-suiji-batch-info {
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.and-shell .qj-suiji-batch-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.and-shell .qj-suiji-batch-done {
+  background: var(--accent);
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+/* =========================================================
+   手机端闪念：6 行折叠 / 双击进详情 / 详情页 / 分享图 / 置顶
+   ========================================================= */
+
+.and-shell .qj-suiji-entry {
+  position: relative;
+  padding-right: 0;
+  /* 双击用于打开详情，避免被 WebView 的双击缩放手势抢走 */
+  touch-action: manipulation;
+}
+
+/* 标签行：安卓端只保留话题标签，不再放任何操作图标 */
+.qj-suiji-entry-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 5px;
+  min-height: 24px;
+}
+.and-shell .qj-suiji-entry-foot .qj-suiji-entry-tags {
+  flex: 1;
+  min-width: 0;
+}
+.qj-suiji-entry-foot-actions {
+  margin-left: auto;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+/* ---- 6 行折叠：行高按 Flomo 收紧，展开走高度动画 ---- */
+.qj-suiji-clamp-box {
+  position: relative;
+  min-width: 0;
+}
+.qj-suiji-clamp {
+  position: relative;
+  font-size: 14.5px;
+  line-height: 1.5;
+  overflow: hidden;
+  transition: max-height 0.26s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+/* 行与行之间实际是 flex gap 2px + p+p margin-top 2px = 4px，
+   只按 2px 计算会让第 6 行被裁掉大半；按 4px 计算才能完整展示 6 行。 */
+.qj-suiji-clamp.is-collapsed {
+  max-height: calc(6 * 1.5em + 5 * 4px);
+}
+.qj-suiji-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px 2px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+}
+.qj-suiji-expand-btn:active {
+  opacity: 0.6;
+}
+
+/* ---- 置顶区 ---- */
+.and-shell .qj-suiji-tl-day-card.is-pinned-group {
+  margin-bottom: 14px;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.and-shell .qj-suiji-tl-day-card.is-pinned-group .qj-suiji-card-list {
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--border));
+  background: color-mix(in srgb, var(--accent) 3%, var(--card));
+}
+.and-shell .qj-suiji-pin-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.and-shell .qj-suiji-pin-head svg {
+  transform: translateY(0.5px);
+}
+.qj-suiji-pin-date {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-bottom: 2px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--faint);
+}
+
+/* ---- 详情页 ---- */
+.qj-suiji-detail {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  display: flex;
+  flex-direction: column;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  background: var(--screen-bg);
+  animation: qj-suiji-detail-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.qj-suiji-detail-bar {
+  flex: none;
+  height: 52px;
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) 96px;
+  align-items: center;
+  padding: 0 6px;
+  background: var(--card);
+  border-bottom: 1px solid var(--border-subtle, var(--border));
+}
+.qj-suiji-detail-back {
+  justify-self: start;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--ink-soft);
+}
+.qj-suiji-detail-back:active {
+  background: var(--bg-control);
+}
+.qj-suiji-detail-title {
+  min-width: 0;
+  text-align: center;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qj-suiji-detail-actions {
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  white-space: nowrap;
+}
+.qj-suiji-detail-icon-btn {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--ink-soft);
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+.qj-suiji-detail-icon-btn:active {
+  background: var(--bg-control);
+}
+.qj-suiji-detail-icon-btn.is-active {
+  color: var(--accent);
+  background: var(--green-tint);
+}
+.qj-suiji-detail-text-btn {
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.qj-suiji-detail-text-btn.primary {
+  color: var(--accent);
+  font-weight: 600;
+}
+.qj-suiji-detail-text-btn:active {
+  background: var(--bg-control);
+}
+
+.qj-suiji-detail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 14px 14px 36px;
+}
+.qj-suiji-detail-card {
+  padding: 18px 18px 20px;
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+.qj-suiji-detail-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.qj-suiji-detail-stamp {
+  font-size: 12px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.qj-suiji-detail-pin-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--green-tint);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+.qj-suiji-detail-body .qj-suiji-md-content {
+  gap: 8px;
+}
+.qj-suiji-detail-body .qj-suiji-text {
+  font-size: 15.5px;
+  line-height: 1.85;
+}
+.qj-suiji-detail-body .qj-suiji-todo {
+  font-size: 15px;
+  line-height: 1.8;
+}
+.qj-suiji-detail-body .qj-suiji-list {
+  font-size: 15px;
+  line-height: 1.85;
+}
+.qj-suiji-detail-body .qj-suiji-quote {
+  background: var(--screen-bg);
+  border-left-color: var(--accent);
+  font-size: 15px;
+  line-height: 1.75;
+}
+.qj-suiji-detail-body .qj-suiji-h1 {
+  font-size: 21px;
+}
+.qj-suiji-detail-body .qj-suiji-h2 {
+  font-size: 18px;
+}
+.qj-suiji-detail-body .qj-suiji-h3 {
+  font-size: 16.5px;
+}
+.qj-suiji-detail-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 18px;
+}
+.qj-suiji-detail-edit {
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--card);
+}
+.qj-suiji-detail-edit-label {
+  margin-bottom: 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--faint);
+}
+.qj-suiji-detail-edit .qj-suiji-tag-picker-chips {
+  margin-top: 14px;
+}
+
+.qj-suiji-detail-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 6;
+}
+.qj-suiji-detail-menu {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 52px);
+  right: 8px;
+  width: 150px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+  animation: qj-suiji-menu-in 0.14s ease-out;
+}
+.qj-suiji-detail-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  color: var(--ink-soft);
+  text-align: left;
+}
+.qj-suiji-detail-menu button:active {
+  background: var(--bg-control);
+}
+
+/* ---- 分享图 ---- */
+.qj-suiji-share-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(12, 18, 30, 0.55);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  animation: qj-suiji-fade-in 0.16s ease-out;
+}
+.qj-suiji-share {
+  width: 100%;
+  max-width: 380px;
+  max-height: 90dvh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 18px;
+  background: var(--card);
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+}
+.qj-suiji-share-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+}
+.qj-suiji-share-head strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.qj-suiji-share-head button {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--muted);
+}
+.qj-suiji-share-head button:active {
+  background: var(--bg-control);
+}
+.qj-suiji-share-canvas {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  border-radius: 12px;
+  background: var(--screen-bg);
+}
+.qj-suiji-share-canvas img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 12px;
+}
+.qj-suiji-share-hint {
+  margin: 0;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.qj-suiji-share-actions {
+  display: flex;
+  gap: 8px;
+}
+.qj-suiji-share-actions button {
+  flex: 1;
+  height: 42px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 500;
+}
+.qj-suiji-share-actions button.ghost {
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--ink-soft);
+}
+.qj-suiji-share-actions button.primary {
+  background: var(--accent);
+  color: #ffffff;
+}
+.qj-suiji-share-actions button:active {
+  opacity: 0.85;
+}
+
+/* ---- 轻提示 ---- */
+.qj-suiji-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(28px + env(safe-area-inset-bottom, 0px));
+  z-index: 200;
+  max-width: 82vw;
+  padding: 9px 16px;
+  border-radius: 999px;
+  background: rgba(20, 24, 33, 0.88);
+  color: #f8f9fb;
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: center;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.22);
+  transform: translateX(-50%);
+  pointer-events: none;
+  animation: qj-suiji-toast-in 0.18s ease-out;
+}
+
+@keyframes qj-suiji-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes qj-suiji-detail-in {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@keyframes qj-suiji-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes qj-suiji-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.and-shell .qj-suiji-tl-day-card.is-pinned-group .qj-suiji-time {
+  display: none;
+}
+.and-shell .qj-suiji-tl-day-card.is-pinned-group .qj-suiji-pin-date {
+  font-size: 11px;
+  color: var(--faint);
+  margin-bottom: 4px;
+}
+
+
+/* ===== Redesigned Mobile Create Sheet, Directory Bar & Daily Hub Polish ===== */
+.and-sheet {
+  max-height: 86dvh;
+  overflow-y: auto;
+  border-radius: 20px 20px 0 0;
+}
+
+.and-sheet-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.and-sheet-back-btn {
+  width: 28px;
+  height: 28px;
+  margin-left: -6px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-soft);
+}
+
+.and-sheet-back-btn:active {
+  background: var(--green-tint);
+}
+
+.and-sheet-form {
+  padding: 2px 18px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.and-sheet-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.and-sheet-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  padding-left: 2px;
+}
+
+.and-sheet-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 46px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border);
+  background: var(--screen-bg, #f5f6f7);
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.and-sheet-input-wrap:focus-within {
+  background: var(--card, #ffffff);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(59, 110, 82, 0.12);
+}
+
+.and-sheet-input-wrap .and-sheet-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: 15px;
+  color: var(--ink);
+  box-shadow: none;
+}
+
+.and-sheet-input-wrap .and-sheet-input:focus {
+  outline: none;
+  border: none;
+}
+
+.and-sheet-input-clear {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.08);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.and-sheet-location-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--green-tint);
+  color: var(--accent-deep);
+  font-size: 12.5px;
+}
+
+.and-sheet-folder-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 6px;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+
+.and-sheet-folder-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.and-sheet-folder-chip {
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.and-sheet-folder-chip.active {
+  background: var(--green-tint);
+  border-color: var(--accent);
+  color: var(--accent-deep);
+  font-weight: 600;
+}
+
+.and-sheet-error {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(194, 94, 76, 0.1);
+  color: var(--red-pen, #c25e4c);
+  font-size: 12.5px;
+}
+
+.and-sheet-submit {
+  height: 46px;
+  border-radius: 12px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 600;
+  margin-top: 2px;
+  transition: opacity 0.14s ease, transform 0.12s ease;
+}
+
+.and-sheet-submit:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Directory sub-bar "+ 新建" button */
+.and-dir-new-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--green-tint);
+  color: var(--accent-deep);
+  font-size: 12.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.and-dir-new-btn:active {
+  opacity: 0.8;
+}
+
+/* Settings native-like switch */
+.and-settings-toggle {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 44px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  position: relative;
+  flex-shrink: 0;
+  transition: background 0.18s ease;
+}
+
+.and-settings-toggle::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  transition: transform 0.18s ease;
+}
+
+.and-settings-toggle:checked {
+  background: var(--accent);
+}
+
+.and-settings-toggle:checked::after {
+  transform: translateX(18px);
+}
+
+/* ===== Android Daily Hub (Calendar Tab) Full Mobile Polish ===== */
+.and-shell .qj-daily-hub {
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  background: var(--screen-bg, #f5f6f7);
+}
+
+.and-shell .qj-daily-hub-mobile-bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 14px;
+  background: rgba(255, 255, 255, 0.94);
+  border-bottom: 1px solid var(--border);
+}
+
+.and-shell .qj-daily-hub-date-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.and-shell .qj-daily-hub-inner {
+  padding: 14px 14px var(--and-fab-safe-bottom);
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.and-shell .qj-daily-hub-header {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  margin: 0;
+}
+
+.and-shell .qj-daily-hub-date {
+  font-size: 20px;
+  line-height: 1.3;
+  margin: 4px 0 0;
+}
+
+.and-shell .qj-daily-hub-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.and-shell .qj-hub-btn-secondary,
+.and-shell .qj-hub-btn-primary {
+  height: 38px;
+  justify-content: center;
+  border-radius: 10px;
+  font-size: 13px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+
+.and-shell .qj-hub-card {
+  border-radius: 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  padding: 12px 14px;
+  margin: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 84px;
+}
+
+/* Mobile Suiji Tag Bar Horizontal Smooth Scroll */
+.and-shell .qj-suiji-header-tags {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 2px;
+}
+
+.and-shell .qj-suiji-header-tags::-webkit-scrollbar {
+  display: none;
+}
+
+.and-shell .qj-suiji-filter-pill,
+.and-shell .qj-suiji-pill-add {
+  flex-shrink: 0;
+}
+
+
+/* ===== Commercial-Grade Android Polish (Keep-Alive Cache, Files, Me, Calendar, Editor Keyboard & List Spacing) ===== */
+.and-shell {
+  position: fixed;
+  inset: 0;
+}
+
+.and-overlay-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: var(--card);
+}
+
+.and-tab-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+.and-tab-pane.is-hidden {
+  display: none;
+}
+
+/* Bottom nav: 5th button 「我」 matches segmented tab look */
+.and-nav-settings-btn {
+  width: 58px;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--faint);
+}
+
+.and-nav-settings-btn.active {
+  background: var(--green-tint);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Android Files View: Commercial Search Pill & Refined Tree */
+.and-files-search-trigger {
+  width: 100%;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 12px;
+  background: var(--screen-bg);
+  border: 1px solid var(--border);
+  color: var(--faint);
+  font-size: 13.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.and-files-search-trigger:active {
+  background: #eceff2;
+  border-color: var(--border-strong);
+}
+
+.and-files-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 48px 20px;
+  color: var(--faint);
+  text-align: center;
+}
+
+.and-files-empty p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.and-tree-chevron {
+  width: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.and-tree-badge.open {
+  background: var(--green-tint);
+  color: var(--accent);
+}
+
+.and-tree-count {
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--screen-bg);
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.and-tree-dir-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 12px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.and-tree-note-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--screen-bg);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.and-tree-note-icon.is-dialog {
+  background: #edf2f4;
+  color: var(--tide, #5e7888);
+}
+
+.and-tree-note-arrow {
+  color: var(--border-strong);
+  flex-shrink: 0;
+}
+
+/* 「我」页顶部工作台卡片 */
+.and-me-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, var(--green-tint), #ffffff);
+  border: 1px solid var(--green-border);
+}
+
+.and-me-avatar {
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  background: var(--accent);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(59, 108, 245, 0.22);
+}
+
+.and-me-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.and-me-info strong {
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.and-me-info small {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Android Calendar: Collapsible Month Grid + Mobile Daily Hub */
+.qj-daily-hub.is-android {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  background: var(--screen-bg);
+  padding: 10px 14px calc(24px + env(safe-area-inset-bottom, 0px));
+  gap: 12px;
+}
+
+.and-cal-top-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 10px 12px 12px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+  flex-shrink: 0;
+}
+
+.and-cal-month-title-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  color: var(--ink);
+  font-size: 15.5px;
+  font-weight: 600;
+}
+
+.and-cal-month-title-btn:active {
+  background: var(--screen-bg);
+}
+
+.and-cal-grid-wrap {
+  margin-top: 8px;
+}
+
+.qj-daily-hub.is-android .qj-daily-hub-inner {
+  padding: 0;
+  max-width: none;
+  gap: 12px;
+}
+
+.qj-daily-hub.is-android .qj-daily-hub-header {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 2px 2px 4px;
+}
+
+.qj-daily-hub.is-android .qj-daily-hub-date {
+  font-size: 20px;
+}
+
+.qj-daily-hub.is-android .qj-daily-hub-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.qj-daily-hub.is-android .qj-hub-btn-secondary,
+.qj-daily-hub.is-android .qj-hub-btn-primary {
+  justify-content: center;
+  height: 36px;
+  font-size: 13px;
+  padding: 0 10px;
+}
+
+.qj-daily-hub.is-android .qj-hub-card,
+.qj-daily-hub.is-android .qj-hub-daily-card {
+  border-radius: 14px;
+  padding: 14px;
+}
+
+/* Tighter, Balanced Ordered & Unordered List Spacing in Android Editor */
+.and-shell .prose ol,
+.and-shell .prose ul:not([data-type="taskList"]) {
+  padding-left: 1.45em;
+  margin: 0.35em 0 0.75em;
+}
+
+.and-shell .prose ol > li,
+.and-shell .prose ul:not([data-type="taskList"]) > li {
+  margin: 0.16em 0;
+  line-height: 1.62;
+}
+
+.and-shell .prose ol > li > p,
+.and-shell .prose ul:not([data-type="taskList"]) > li > p {
+  margin: 0;
+  line-height: 1.62;
+}
+
+.and-shell .prose ol > li > p + p,
+.and-shell .prose ul:not([data-type="taskList"]) > li > p + p {
+  margin-top: 0.32em;
+}
+
+/* Keep Android note top bar strictly pinned when soft keyboard resizes viewport */
+.and-note-shell {
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.and-note-shell > .and-sub-bar {
+  position: relative;
+  z-index: 20;
+  flex-shrink: 0;
+}
+
+.and-note-shell > .and-note-pane-host {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+
+/* ===== Mobile QA Block: Full-Width Stacked Layout (No Badge Column Squeezing) ===== */
+.and-shell .qa-block {
+  margin: 12px 0;
+  border-radius: 12px;
+}
+
+.and-shell .qa-block-head {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 13px;
+}
+
+.and-shell .qa-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-top: 0;
+}
+
+.and-shell .qa-block-actions {
+  margin-left: auto;
+  margin-top: 0;
+}
+
+.and-shell .qa-block-head .qa-question-preview,
+.and-shell .qa-block-head .qa-question-editor-wrap {
+  flex: 1 0 100%;
+  order: 3;
+  width: 100%;
+  min-width: 0;
+}
+
+.and-shell .qa-block-body {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 10px 13px 11px;
+}
+
+.and-shell .qa-answer-toggle {
+  align-self: center;
+  margin-top: 1px;
+}
+
+.and-shell .qa-block-body .qa-block-content {
+  width: 100%;
+  min-width: 0;
+}
+
+
+/* ===== Comprehensive Android Commercial Polish Pass (Swipe-to-Delete, Timeline Axis, Files, Calendar, Tasks, Note Filter Bar) ===== */
+
+/* 1. Reusable Swipe-to-Delete Row + Confirmation Dialog */
+.and-swipe-row {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+}
+
+.and-swipe-actions {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 76px;
+  display: flex;
+  align-items: stretch;
+  justify-content: flex-end;
+  z-index: 1;
+}
+
+.and-swipe-del-btn {
+  width: 76px;
+  background: #e5484d;
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: none;
+}
+
+.and-swipe-del-btn:active {
+  background: #cc3b40;
+}
+
+.and-swipe-content {
+  position: relative;
+  z-index: 2;
+  background: var(--card);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.and-swipe-content.is-dragging {
+  transition: none;
+}
+
+.and-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 260;
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.and-confirm-dialog {
+  width: 100%;
+  max-width: 300px;
+  background: var(--card);
+  border-radius: 16px;
+  padding: 20px 18px 16px;
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.22);
+  text-align: center;
+}
+
+.and-confirm-dialog h3 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.and-confirm-dialog p {
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.and-confirm-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.and-confirm-btn {
+  height: 40px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  background: var(--screen-bg);
+  color: var(--ink-soft);
+}
+
+.and-confirm-btn.is-danger {
+  background: #e5484d;
+  color: #ffffff;
+}
+
+/* 2. Upgraded Android Files View */
+.and-files-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 2px 0;
+}
+
+.and-files-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.and-files-title-group h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.02em;
+}
+
+.and-files-subtitle {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.and-files-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--green-tint);
+  border: 1px solid var(--green-border);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.and-files-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.and-files-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.and-files-section-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--faint);
+  padding: 0 4px;
+}
+
+.and-tree-swipe-item {
+  border-bottom: 1px solid var(--border);
+}
+
+.and-tree-swipe-item:last-child {
+  border-bottom: none;
+}
+
+.and-tree-swipe-item .and-tree-note-btn {
+  border-bottom: none;
+}
+
+.and-tree-note-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.and-tree-note-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #edf2f4;
+  color: var(--tide, #5e7888);
+  flex-shrink: 0;
+}
+
+/* 3. Android Note Reading Filter Bar (仅看高亮 / 仅看划线) */
+.and-note-filter-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  background: var(--screen-bg);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.and-note-filter-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.and-note-filter-pill {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--card);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-soft);
+}
+
+.and-note-filter-pill.is-active {
+  background: #fef3c7;
+  border-color: #f59e0b;
+  color: #92400e;
+}
+
+.and-note-filter-pill.is-underline.is-active {
+  background: #eff6ff;
+  border-color: #3b82f6;
+  color: #1d4ed8;
+}
+
+/* 4. Android Suiji Timeline Axis (Matches Mac: Timestamp Hung on Left Axis) + Swipe Delete */
+.and-shell .qj-suiji-axis-entry-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  position: relative;
+}
+
+.and-shell .qj-suiji-axis-time {
+  width: 44px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  padding-top: 12px;
+  padding-right: 10px;
+  position: relative;
+}
+
+.and-shell .qj-suiji-axis-time::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 3px;
+  bottom: -14px;
+  width: 1.5px;
+  background: var(--border);
+}
+
+.and-shell .qj-suiji-axis-entry-row:last-child .qj-suiji-axis-time::after {
+  bottom: 16px;
+}
+
+.and-shell .qj-suiji-axis-time-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.and-shell .qj-suiji-axis-time-dot {
+  position: absolute;
+  top: 15px;
+  right: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2.5px var(--card);
+  z-index: 2;
+}
+
+.and-shell .qj-suiji-swipe-wrap {
+  flex: 1;
+  min-width: 0;
+  border-radius: 14px;
+}
+
+.and-shell .qj-suiji-swipe-wrap .and-swipe-content {
+  background: transparent;
+}
+
+.and-shell .qj-suiji-entry .qj-suiji-time {
+  display: none;
+}
+
+/* Suiji Mobile Composer Drawer Flush Above Keyboard */
+.and-shell .qj-suiji-drawer-backdrop {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 100dvh;
+  align-items: flex-end;
+  z-index: 120;
+}
+
+.and-shell .qj-suiji-drawer {
+  max-height: 82%;
+  overflow-y: auto;
+  border-radius: 18px 18px 0 0;
+  padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
+}
+
+/* 5. Android Calendar Module: Sticky Collapsible Month/Week Card + Separate Scroll Area */
+.qj-daily-hub.is-android {
+  overflow: hidden;
+  padding: 0;
+  gap: 0;
+  background: var(--screen-bg);
+}
+
+.qj-daily-hub.is-android .and-cal-top-card {
+  margin: 0;
+  border-radius: 0 0 18px 18px;
+  border-top: none;
+  border-left: none;
+  border-right: none;
+  padding: 8px 14px 4px;
+  background: var(--card);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+  z-index: 12;
+  transition: padding 0.18s ease;
+}
+
+.qj-daily-hub.is-android .and-cal-handle-bar {
+  width: 100%;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 2px;
+}
+
+.qj-daily-hub.is-android .and-cal-handle-bar span {
+  width: 34px;
+  height: 3.5px;
+  border-radius: 999px;
+  background: var(--border-strong);
+}
+
+.qj-daily-hub.is-android .qj-daily-hub-inner {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 14px var(--and-fab-safe-bottom);
+  gap: 12px;
+}
+
+.qj-hub-event-row.is-editable {
+  cursor: pointer;
+}
+
+.qj-hub-event-edit-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--faint);
+  flex-shrink: 0;
+}
+
+.qj-hub-event-edit-btn:active {
+  background: var(--screen-bg);
+  color: var(--accent);
+}
+
+.qj-schedule-delete-btn {
+  margin-right: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #e5484d;
+  border-color: rgba(229, 72, 77, 0.3);
+}
+
+.qj-schedule-delete-btn.is-confirm {
+  background: #e5484d;
+  color: #ffffff;
+  border-color: #e5484d;
+}
+
+/* 6. Android Tasks Module Header + Bottom Sheet Composer */
+.and-tasks-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 2px 10px;
+}
+
+.and-tasks-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.and-tasks-title-group h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.02em;
+}
+
+.and-tasks-subtitle {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.and-task-sheet-body {
+  padding: 0 18px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.and-task-sheet-input {
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--ink);
+  font-size: 15px;
+}
+
+.and-task-sheet-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.and-task-sheet-dates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.and-task-date-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.and-task-date-pill.active {
+  background: var(--green-tint);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.and-task-date-pill.is-clear {
+  color: #e5484d;
+  border-color: rgba(229, 72, 77, 0.3);
+}
+
+.and-nav-settings-btn {
+  position: relative;
+}
+.and-nav-sync-dot {
+  position: absolute;
+  top: 7px;
+  right: 11px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #16a34a;
+  box-shadow: 0 0 0 2px var(--card, #ffffff);
+}
+.and-nav-sync-dot.is-syncing {
+  background: var(--accent, #4f6bed);
+  animation: qj-sync-dot-pulse 1.2s ease-in-out infinite;
+}
+@keyframes qj-sync-dot-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
+
+/* ===== Android Typography Controls (我 -> 阅读显示) ===== */
+.and-settings-row.and-settings-col {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.and-font-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.and-font-pill {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--screen-bg);
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.and-font-pill.active {
+  background: var(--green-tint);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.and-color-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.and-color-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+}
+
+.and-color-dot.active {
+  border-color: var(--accent);
+  transform: scale(1.1);
+}
+
+/* ===== 手机端「复习遮盖」底部面板 ===== */
+.and-mask-sheet {
+  padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+}
+.and-mask-quick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.and-mask-quick button:not(.and-sheet-close) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+.and-mask-sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 6px 18px 8px;
+}
+.and-mask-sheet .qj-review-mask-seg button {
+  height: 32px;
+  font-size: 13px;
+}
+.and-mask-sheet .qj-review-mask-dig-btn {
+  height: 36px;
+  font-size: 13px;
+}
+
+
+/* ===== Android Suiji Timeline Overhaul (Axis + Top Time Row + Full-Width Indented Card + Full-Width Detail) ===== */
+
+/* 1. Suiji Timeline List: Thin Left Vertical Axis, Time on Top Row, Full-Width Indented Card on Next Row */
+.and-shell .qj-suiji-axis-entry-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  position: relative;
+  padding-left: 20px;
+  margin-bottom: 12px;
+}
+
+/* Continuous thin vertical timeline rail on the far left */
+.and-shell .qj-suiji-axis-entry-row::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 0;
+  bottom: -14px;
+  width: 1.5px;
+  background: var(--border);
+}
+
+.and-shell .qj-suiji-axis-entry-row:last-child::before {
+  bottom: 14px;
+}
+
+/* Top row: dot on the axis + crisp time label */
+.and-shell .qj-suiji-axis-time {
+  width: auto;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0;
+  margin: 0;
+  position: relative;
+  gap: 6px;
+}
+
+.and-shell .qj-suiji-axis-time::after {
+  display: none;
+}
+
+.and-shell .qj-suiji-axis-time-dot {
+  position: absolute;
+  left: -17.5px;
+  top: 50%;
+  right: auto;
+  transform: translateY(-50%);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--screen-bg, #f5f6f7);
+  z-index: 2;
+}
+
+.and-shell .qj-suiji-axis-time-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+/* Second row: full-width sticky-note card indented cleanly after the timeline rail */
+.and-shell .qj-suiji-swipe-wrap {
+  width: 100%;
+  border-radius: 13px;
+  overflow: hidden;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+}
+
+.and-shell .qj-suiji-swipe-wrap .and-swipe-content {
+  background: var(--card);
+  border-radius: 13px;
+}
+
+.and-shell .qj-suiji-standalone-card {
+  width: 100%;
+  margin: 0;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+/* 2. 闪念详情页（手机端）：全宽阅读 + 单列时间戳，不再用左侧时间轴挤压正文 */
+.and-shell .qj-suiji-detail-scroll {
+  padding: 10px 14px calc(20px + env(safe-area-inset-bottom, 0px));
+}
+
+.and-shell .qj-suiji-detail-stage {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+.and-shell .qj-suiji-detail-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.and-shell .qj-suiji-detail-tl-row.is-root {
+  display: block;
+}
+
+/* 手机端隐藏桌面左栏时间轴，日期时间改到主卡顶部的 mobile-meta */
+.and-shell .qj-suiji-detail-tl-row.is-root > .qj-suiji-detail-tl-axis {
+  display: none;
+}
+
+.and-shell .qj-suiji-detail-card {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 14px 16px 12px;
+  border-radius: 16px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+/* 主卡顶部：今天 · 13:44 + 置顶标记 */
+.and-shell .qj-suiji-detail-mobile-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: -1px 0 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle, var(--border));
+}
+
+.and-shell .qj-suiji-detail-mobile-date {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.and-shell .qj-suiji-detail-mobile-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--green-tint);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+/* 关键：覆盖桌面端 24/36/64 的正文内边距，否则手机上正文只剩窄窄一列 */
+.and-shell .qj-suiji-detail-body {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  font-size: 16px;
+  line-height: 1.72;
+}
+
+.and-shell .qj-suiji-detail-body .qj-suiji-md-content {
+  gap: 4px;
+}
+
+.and-shell .qj-suiji-detail-body .qj-suiji-text {
+  font-size: 16px;
+  line-height: 1.75;
+}
+
+.and-shell .qj-suiji-detail-body .qj-suiji-todo,
+.and-shell .qj-suiji-detail-body .qj-suiji-list {
+  font-size: 15.5px;
+  line-height: 1.72;
+}
+
+.and-shell .qj-suiji-detail-body .qj-suiji-quote {
+  font-size: 15px;
+  line-height: 1.7;
+  padding: 8px 12px;
+}
+
+.and-shell .qj-suiji-detail-tags {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-subtle, var(--border));
+}
+
+/* 碎碎念：与主卡同宽，用分隔线 + 小节标题代替左侧引导线 */
+.and-shell .qj-suiji-detail-replies {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 18px 0 0;
+  padding: 16px 0 0;
+  border-top: 1px solid var(--border);
+  border-left: 0;
+}
+
+.and-shell .qj-suiji-detail-replies-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px 2px;
+  margin-bottom: -2px;
+}
+
+.and-shell .qj-suiji-detail-replies-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  letter-spacing: 0.02em;
+}
+
+.and-shell .qj-suiji-detail-replies-count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.and-shell .qj-suiji-detail-tl-row.is-reply,
+.and-shell .qj-suiji-detail-tl-row.is-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+}
+
+.and-shell .qj-suiji-detail-tl-row.is-reply > .qj-suiji-detail-tl-axis,
+.and-shell .qj-suiji-detail-tl-row.is-empty > .qj-suiji-detail-tl-axis {
+  width: auto;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px;
+  padding: 0 2px;
+}
+
+/* 同一天只显示时间；跨天时日期和时间并排，不再上下两行 */
+.and-shell .qj-suiji-detail-tl-row.is-reply .qj-suiji-detail-tl-stamp {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.and-shell .qj-suiji-detail-tl-row.is-reply .qj-suiji-detail-tl-line,
+.and-shell .qj-suiji-detail-tl-row.is-empty .qj-suiji-detail-tl-line {
+  display: none;
+}
+
+.and-shell .qj-suiji-detail-tl-row.is-reply .qj-suiji-detail-tl-dot,
+.and-shell .qj-suiji-detail-tl-row.is-empty .qj-suiji-detail-tl-dot {
+  display: block;
+  order: -1;
+  width: 5px;
+  height: 5px;
+  margin: 0;
+  border: 0;
+  background: color-mix(in srgb, var(--accent) 50%, var(--border));
+  box-shadow: none;
+}
+
+.and-shell .qj-suiji-detail-tl-row.is-reply .qj-suiji-detail-tl-date,
+.and-shell .qj-suiji-detail-tl-row.is-reply .qj-suiji-detail-tl-time {
+  font-size: 11.5px;
+  line-height: 1.2;
+  color: var(--faint);
+  text-align: left;
+}
+
+.and-shell .qj-suiji-detail-tl-row.is-reply .qj-suiji-detail-tl-stamp.is-time-only {
+  padding-top: 0;
+}
+
+.and-shell .qj-suiji-detail-reply-item {
+  position: relative;
+  width: 100%;
+  padding: 12px 14px 8px;
+  border-radius: 4px 14px 14px 14px;
+  background: color-mix(in srgb, var(--accent) 4.5%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--accent) 11%, var(--border));
+}
+
+.and-shell .qj-suiji-detail-reply-item.is-pinned {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+}
+
+.and-shell .qj-suiji-detail-reply-item .qj-suiji-reply-text {
+  font-size: 14.5px;
+  line-height: 1.65;
+}
+
+.and-shell .qj-suiji-detail-reply-item .qj-suiji-md-content.is-reply .qj-suiji-text {
+  font-size: 14.5px;
+  line-height: 1.65;
+}
+
+.and-shell .qj-suiji-reply-actions {
+  justify-content: flex-end;
+  gap: 0;
+  margin-top: 2px;
+  opacity: 0.72;
+}
+
+.and-shell .qj-suiji-reply-actions button {
+  color: var(--muted);
+}
+
+.and-shell .qj-suiji-detail-reply-item:focus-within .qj-suiji-reply-actions,
+.and-shell .qj-suiji-detail-reply-item:active .qj-suiji-reply-actions {
+  opacity: 1;
+}
+
+.and-shell .qj-suiji-reply-actions button {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+
+.and-shell .qj-suiji-detail-replies-empty {
+  margin: 2px 2px 0;
+  padding: 4px 2px 2px;
+  font-size: 12.5px;
+  color: var(--faint);
+}
+
+/* 底部输入：紧凑胶囊 + 安全区 */
+.and-shell .qj-suiji-detail-composer {
+  gap: 8px;
+  padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+  background: var(--card);
+  border-top: 1px solid var(--border);
+}
+
+.and-shell .qj-suiji-detail-composer .qj-suiji-reply-editor {
+  padding: 7px 14px;
+  border-radius: 20px;
+  border-color: var(--border-subtle, var(--border));
+  background: var(--screen-bg);
+}
+
+.and-shell .qj-suiji-detail-composer .qj-suiji-reply-editor:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: var(--card);
+}
+
+.and-shell .qj-suiji-detail-composer .qj-suiji-wysiwyg .tiptap {
+  font-size: 14px;
+  line-height: 1.55;
+  max-height: 132px;
+}
+
+.and-shell .qj-suiji-detail-composer button {
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 19px;
+  font-size: 13px;
 }
