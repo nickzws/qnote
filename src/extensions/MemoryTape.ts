@@ -441,6 +441,7 @@ export type TapeSummaryItem = {
   color: TapeColor;
   seed: number;
   pos: number;
+  blockKind?: string;
 };
 
 export type TapeSectionGroup = {
@@ -524,6 +525,7 @@ export function extractMemoryTapesFromDoc(
             color: runColor,
             seed: runSeed,
             pos: runPos,
+            blockKind: node.type.name,
           });
         }
         runText = "";

@@ -4940,8 +4940,8 @@ export function App() {
                     }
                     onJumpToDate={(date) => {
                       setSuijiFilter((prev) =>
-                        prev.tag || prev.onlyTodo || prev.onlyImage
-                          ? { tag: null, onlyTodo: false, onlyImage: false }
+                        prev.tag || prev.quick !== "all" || prev.date
+                          ? { quick: "all", tag: null, date: null }
                           : prev,
                       );
                       if (viewMode !== "suiji") openModuleTab("suiji");

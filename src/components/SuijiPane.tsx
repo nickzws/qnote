@@ -1225,10 +1225,10 @@ export function SuijiPane({
 
   // 左侧切换话题或筛选条件时，若正在查看闪念/话题详情页，自动退出详情页并回到对应列表顶部
   const prevFilterKeyRef = useRef(
-    `${filter.tag ?? ""}|${filter.onlyTodo ? 1 : 0}|${filter.onlyImage ? 1 : 0}`,
+    `${filter.tag ?? ""}|${filter.quick}|${filter.date ?? ""}`,
   );
   useEffect(() => {
-    const nextKey = `${filter.tag ?? ""}|${filter.onlyTodo ? 1 : 0}|${filter.onlyImage ? 1 : 0}`;
+    const nextKey = `${filter.tag ?? ""}|${filter.quick}|${filter.date ?? ""}`;
     if (nextKey === prevFilterKeyRef.current) return;
     prevFilterKeyRef.current = nextKey;
     setDetailEditing(false);
@@ -1237,7 +1237,7 @@ export function SuijiPane({
     requestAnimationFrame(() => {
       scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
     });
-  }, [filter.tag, filter.onlyTodo, filter.onlyImage]);
+  }, [filter.tag, filter.quick, filter.date]);
 
   // Open composer directly when triggered from Calendar quick-entry (记闪念 / 建任务) or ⌘N
   const lastQuickComposerSeq = useRef(quickComposerSignal?.seq ?? 0);

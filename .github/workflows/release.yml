@@ -71,7 +71,7 @@ jobs:
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
           releaseName: "轻记 ${{ github.ref_name }}"
           releaseBody: "跨平台构建产物（Windows / macOS / Linux）。"
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
 
       - name: Upload build artifacts
