@@ -1135,6 +1135,19 @@ export function SuijiPane({
     void reload();
   }, [reload]);
 
+  // 云端同步（启动、切回前台、手动同步或防抖后台同步）有新下载/冲突合并时，自动静默刷新闪念列表
+  useEffect(() => {
+    const onSyncCompleted = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ root?: string }>).detail;
+      if (detail?.root && detail.root !== root) return;
+      void reload();
+    };
+    window.addEventListener("qingji-sync-completed", onSyncCompleted);
+    return () => {
+      window.removeEventListener("qingji-sync-completed", onSyncCompleted);
+    };
+  }, [root, reload]);
+
   // Close tag color popover on outside click
   useEffect(() => {
     if (!colorPopoverTag) return;

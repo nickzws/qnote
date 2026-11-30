@@ -182,18 +182,20 @@ fn collect_notes(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Result<(), S
                 continue;
             };
             let rel = path.strip_prefix(root).map_err(|e| e.to_string())?;
+            let rel_slash = rel.to_string_lossy().replace('\\', "/");
+            let folder_slash = rel
+                .parent()
+                .unwrap_or(Path::new(""))
+                .to_string_lossy()
+                .replace('\\', "/");
             notes.push(Note {
-                path: rel.to_string_lossy().into_owned(),
+                path: rel_slash,
                 name: path
                     .file_stem()
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned(),
-                folder: rel
-                    .parent()
-                    .unwrap_or(Path::new(""))
-                    .to_string_lossy()
-                    .into_owned(),
+                folder: folder_slash,
                 format: format.into(),
                 modified_ms: file_modified_ms(&path),
             });
@@ -235,7 +237,7 @@ fn list_directory_blocking(root: String, folder: String) -> Result<DirectoryList
             .strip_prefix(&root)
             .map_err(|e| e.to_string())?
             .to_string_lossy()
-            .into_owned();
+            .replace('\\', "/");
         if kind.is_dir() && name != "assets" && name != "subpages" && !name.starts_with('.') {
             result.folders.push(relative.clone());
         }
@@ -249,7 +251,7 @@ fn list_directory_blocking(root: String, folder: String) -> Result<DirectoryList
                         .unwrap_or_default()
                         .to_string_lossy()
                         .into_owned(),
-                    folder: folder.clone(),
+                    folder: folder.replace('\\', "/"),
                     format: format.into(),
                     modified_ms: file_modified_ms(&path),
                 });

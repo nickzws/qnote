@@ -280,6 +280,22 @@ export function startBackgroundWebDavSync(params: {
 
       if (res.downloaded > 0 || res.conflicts > 0) {
         onSynced?.(res);
+        if (typeof window !== "undefined") {
+          try {
+            window.dispatchEvent(
+              new CustomEvent("qingji-sync-completed", {
+                detail: {
+                  root,
+                  downloaded: res.downloaded,
+                  uploaded: res.uploaded,
+                  conflicts: res.conflicts,
+                },
+              }),
+            );
+          } catch {
+            /* ignore */
+          }
+        }
       }
       return res;
     })

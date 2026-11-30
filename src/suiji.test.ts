@@ -18,6 +18,8 @@ vi.mock("./storage", () => ({
   writeAndroidNote: (...args: unknown[]) => writeAndroidNoteMock(...args),
   createAndroidDirectory: (...args: unknown[]) =>
     createAndroidDirectoryMock(...args),
+  invalidateNoteCache: vi.fn(),
+  invalidateLibraryCache: vi.fn(),
 }));
 
 import {

@@ -2,6 +2,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { isAndroidWebPreview } from "./android/mockStorage";
 import {
   createAndroidDirectory,
+  invalidateLibraryCache,
+  invalidateNoteCache,
   listNotes,
   readNote,
   writeAndroidNote,
@@ -777,6 +779,8 @@ export async function saveSuijiDay(
       await ensureSuijiRootFolder(true, root);
       await writeAndroidNote(root, filePath, markdown);
     }
+    invalidateNoteCache(root, filePath);
+    invalidateLibraryCache(root);
     enqueueNoteSync(true, root, filePath);
     return;
   }
@@ -788,6 +792,8 @@ export async function saveSuijiDay(
     // 若「闪念」目录或当日文件在保存中途被外部删除，重建目录并重试一次
     await writeSuijiDayDesktopOnce(root, date, markdown);
   }
+  invalidateNoteCache(root, filePath);
+  invalidateLibraryCache(root);
   enqueueNoteSync(false, root, filePath);
 }
 
