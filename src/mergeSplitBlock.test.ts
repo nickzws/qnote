@@ -16,7 +16,7 @@ function createEditor(content: unknown) {
   });
 }
 
-describe("mergeSplitBlock (Craft 风格合并块 / 拆开块)", () => {
+describe("mergeSplitBlock (现代风格合并块 / 拆开块)", () => {
   it("merges multi-paragraph selection into one block with hardBreak and preserves bold marks", () => {
     const editor = createEditor({
       type: "doc",

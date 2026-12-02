@@ -7,15 +7,16 @@ import {
   preservesOriginal,
   migrateDocument,
   NOTE_EXTENSION,
-  isQingjiNoteFilename,
+  isQNoteNoteFilename,
   noteFormatFromFilename,
   noteNameFromFilename,
 } from "./model";
 
-describe("轻记文件格式", () => {
-  it("编辑器排版风格默认为当前格式，可选飞书格式", () => {
+describe("QNote 文件格式", () => {
+  it("编辑器排版风格默认为当前格式，可选紧凑格式", () => {
     expect(readEditorStyle(null)).toBe("default");
-    expect(readEditorStyle("feishu")).toBe("feishu");
+    expect(readEditorStyle("compact")).toBe("compact");
+    expect(readEditorStyle("legacy-compact")).toBe("default");
     expect(readEditorStyle("unknown")).toBe("default");
   });
   it("往返保留块和自定义属性", () => {
@@ -115,7 +116,7 @@ describe("笔记扩展名口径", () => {
 
   it("旧扩展名不再识别，避免多格式并存", () => {
     for (const filename of ["旧笔记.qnote", "更旧.qingji"]) {
-      expect(isQingjiNoteFilename(filename)).toBe(false);
+      expect(isQNoteNoteFilename(filename)).toBe(false);
       expect(noteFormatFromFilename(filename)).toBeNull();
     }
   });
@@ -138,6 +139,6 @@ describe("格式迁移入口", () => {
 
   it("缺版本与损坏文件仍给出清晰错误", () => {
     expect(() => decodeDocument("{}")).toThrow(/不受支持或已损坏/);
-    expect(() => migrateDocument(null)).toThrow(/不是有效的轻记文件/);
+    expect(() => migrateDocument(null)).toThrow(/不是有效的 QNote 文件/);
   });
 });

@@ -79,7 +79,7 @@ import {
 } from "../libraryViews";
 import {
   canAutoConvertMdNote,
-  convertMarkdownNoteToQingji,
+  convertMarkdownNoteToQNote,
 } from "../noteConversion";
 import {
   decodeDocument,
@@ -306,9 +306,9 @@ export function AndroidApp() {
     // 闪念内部的详情页 / 操作面板 / 分享图优先关闭
     const suijiOverlay = (
       window as unknown as {
-        __qingjiSuijiCloseOverlay?: () => boolean;
+        __qnoteSuijiCloseOverlay?: () => boolean;
       }
-    ).__qingjiSuijiCloseOverlay;
+    ).__qnoteSuijiCloseOverlay;
     if (suijiOverlay?.()) return true;
     if (outlineOpen) {
       setOutlineOpen(false);
@@ -357,17 +357,17 @@ export function AndroidApp() {
   // Intercept Android system back / edge-swipe gesture so it navigates back instead of exiting the app
   useEffect(() => {
     const win = window as unknown as {
-      __qingjiHandleAndroidBack?: () => "handled" | "exit";
+      __qnoteHandleAndroidBack?: () => "handled" | "exit";
     };
-    win.__qingjiHandleAndroidBack = () => {
+    win.__qnoteHandleAndroidBack = () => {
       return handleGoBackOverlay() ? "handled" : "exit";
     };
     return () => {
-      delete win.__qingjiHandleAndroidBack;
+      delete win.__qnoteHandleAndroidBack;
     };
   }, [handleGoBackOverlay]);
 
-  // Apply persisted Craft theme & editor typography on mount
+  // Apply persisted theme & editor typography on mount
   const [editorTypography, setEditorTypography] =
     useState<EditorTypographySettings>(() => loadEditorTypography());
   const tapeSettings = useTapeSettings();
@@ -638,7 +638,7 @@ export function AndroidApp() {
         let d = await readNote(true, root, targetNote.path);
         if (canAutoConvertMdNote(targetNote)) {
           try {
-            const converted = await convertMarkdownNoteToQingji({
+            const converted = await convertMarkdownNoteToQNote({
               android: true,
               root,
               note: targetNote,
@@ -812,7 +812,7 @@ export function AndroidApp() {
         return true;
       }
 
-      // 与 Mac 端完全对齐：问答文件夹下只允许新建问答笔记，普通与问答统一使用 .qn 轻记格式
+      // 与 Mac 端完全对齐：问答文件夹下只允许新建问答笔记，普通与问答统一使用 .qn QNote 格式
       const effectiveKind =
         kind === "normal" && isDialogPath(baseFolder) ? "qa" : kind;
       const targetFolder =
@@ -1780,7 +1780,7 @@ export function AndroidApp() {
                 <BookOpen size={22} />
               </div>
               <div className="and-me-info">
-                <strong>轻记 · 本地工作台</strong>
+                <strong>QNote · 本地工作台</strong>
                 <small>
                   {root
                     ? `${visibleFolderCount} 个文件夹 · 数据完全保存在本地`

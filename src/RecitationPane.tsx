@@ -40,7 +40,7 @@ import {
 import { useTapeSettings } from "./tapeSettings";
 import { TapeToolbar } from "./components/TapeToolbar";
 import { TapeQuickMenu } from "./components/TapeQuickMenu";
-import { QingjiCodeBlock } from "./extensions/QingjiCodeBlock";
+import { QNoteCodeBlock } from "./extensions/QNoteCodeBlock";
 import { Underline } from "./extensions/Underline";
 import type { QAItem } from "./folderDirectory";
 import {
@@ -127,7 +127,7 @@ function ReciteAnswerView({
           heading: { levels: [1, 2, 3, 4] },
           codeBlock: false,
         }),
-        QingjiCodeBlock,
+        QNoteCodeBlock,
         TextStyle,
         Color,
         FontSize,
@@ -280,7 +280,7 @@ function ReciteAnswerView({
               <SelectionToolbar
                 editor={editor}
                 editable={true}
-                isQingji={true}
+                isQNote={true}
                 highlightOnly={editLocked}
                 reciteMode={true}
                 onOpenLink={() => {}}

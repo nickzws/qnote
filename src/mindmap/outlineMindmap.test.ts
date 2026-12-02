@@ -18,7 +18,7 @@ import {
   updateOutlineItemTitle,
 } from "./outlineTree";
 import { layoutMindMap } from "./layout";
-import { qingjiToMarkdown } from "../markdownExport";
+import { qnoteToMarkdown } from "../markdownExport";
 import { encodeDocument } from "../model";
 
 function createTestEditor(content: unknown) {
@@ -298,7 +298,7 @@ describe("OutlineList & MindMap", () => {
     expect(folded).toBe(1);
 
     const raw = encodeDocument(editor.getJSON());
-    const md = qingjiToMarkdown(raw);
+    const md = qnoteToMarkdown(raw);
     expect(md).toContain("- L0");
     expect(md).toContain("- L1");
 

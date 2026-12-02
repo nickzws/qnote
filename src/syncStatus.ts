@@ -280,7 +280,7 @@ export function startBackgroundWebDavSync(params: {
 
   if (android && !silent) {
     void sendAndroidSystemNotification({
-      title: "轻记",
+      title: "QNote",
       body: title,
       ongoing: true,
       progress: 5,
@@ -349,7 +349,7 @@ export function startBackgroundWebDavSync(params: {
 
       if (android && shouldNotify) {
         void sendAndroidSystemNotification({
-          title: `轻记 · ${doneTitle}`,
+          title: `QNote · ${doneTitle}`,
           body: res.summary,
           ongoing: false,
         });
@@ -407,7 +407,7 @@ export function startBackgroundWebDavSync(params: {
       });
       if (android && (!silent || isAuthErr)) {
         void sendAndroidSystemNotification({
-          title: mode === "upload" ? "轻记 · 云备份失败" : "轻记 · 云同步失败",
+          title: mode === "upload" ? "QNote · 云备份失败" : "QNote · 云同步失败",
           body: msg,
           ongoing: false,
         });
@@ -558,7 +558,7 @@ export function startBackgroundCalDavSync(params: {
 
       if (android && shouldNotify) {
         void sendAndroidSystemNotification({
-          title: `轻记 · ${title}`,
+          title: `QNote · ${title}`,
           body: detail,
           ongoing: false,
         });

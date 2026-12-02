@@ -32,7 +32,7 @@ import {
   loadSuijiTagCollection,
   loadSuijiTagLevels,
   mergeSuijiTagStats,
-  normalizeFeishuMarkdownLine,
+  normalizeFullWidthMarkdownLine,
   normalizeSuijiTag,
   parseSuijiMarkdown,
   saveSuijiDay,
@@ -182,11 +182,11 @@ describe("Suiji tag collection and aggregation summary", () => {
     expect(loadSuijiTagLevels("/other")).toEqual({});
   });
 
-  it("normalizes Feishu-style full-width Markdown prefixes", () => {
-    expect(normalizeFeishuMarkdownLine("》 这是一段引用")).toBe("> 这是一段引用");
-    expect(normalizeFeishuMarkdownLine("》紧贴引用")).toBe("> 紧贴引用");
-    expect(normalizeFeishuMarkdownLine("＃＃ 二级标题")).toBe("## 二级标题");
-    expect(normalizeFeishuMarkdownLine("【】 完成随记优化")).toBe("- [ ] 完成随记优化");
+  it("normalizes full-width full-width Markdown prefixes", () => {
+    expect(normalizeFullWidthMarkdownLine("》 这是一段引用")).toBe("> 这是一段引用");
+    expect(normalizeFullWidthMarkdownLine("》紧贴引用")).toBe("> 紧贴引用");
+    expect(normalizeFullWidthMarkdownLine("＃＃ 二级标题")).toBe("## 二级标题");
+    expect(normalizeFullWidthMarkdownLine("【】 完成随记优化")).toBe("- [ ] 完成随记优化");
   });
 
   it("ignores headings and fenced code blocks when extracting tags", () => {

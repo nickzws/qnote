@@ -27,25 +27,25 @@ describe("当前笔记查找", () => {
           {
             type: "paragraph",
             content: [
-              { type: "text", text: "轻" },
-              { type: "text", text: "记", marks: [{ type: "bold" }] },
-              { type: "text", text: " 轻记" },
+              { type: "text", text: "Q" },
+              { type: "text", text: "Note", marks: [{ type: "bold" }] },
+              { type: "text", text: " QNote" },
             ],
           },
         ],
       },
     });
-    expect(findDocumentMatches(e.state.doc, "轻记")).toEqual([
-      { from: 1, to: 3 },
-      { from: 4, to: 6 },
+    expect(findDocumentMatches(e.state.doc, "QNote")).toEqual([
+      { from: 1, to: 6 },
+      { from: 7, to: 12 },
     ]);
     const before = e.getJSON();
     e.view.dispatch(
-      e.state.tr.setMeta(documentSearchKey, { query: "轻记", index: 1 }),
+      e.state.tr.setMeta(documentSearchKey, { query: "QNote", index: 1 }),
     );
     expect(documentSearchKey.getState(e.state)?.active).toBe(1);
     expect(e.getJSON()).toEqual(before);
-    e.commands.insertContentAt(1, "轻记");
+    e.commands.insertContentAt(1, "QNote");
     // 输入时只映射已有高亮，不做全文档重扫
     expect(documentSearchKey.getState(e.state)?.stale).toBe(true);
     expect(e.getJSON()).not.toEqual(before);

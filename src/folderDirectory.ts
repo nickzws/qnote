@@ -196,7 +196,7 @@ function extractHeadingsFromMarkdownText(raw: string): HeadingItem[] {
   return result;
 }
 
-function extractFromQingji(
+function extractFromQNote(
   note: Note,
   raw: string,
 ): { headings: HeadingItem[]; qaItems: QAItem[]; steps: StepSummary[] } {
@@ -273,7 +273,7 @@ function extractFromMarkdown(
   let pendingQ: string | null = null;
   let pendingALines: string[] = [];
 
-  // 轻记把步骤块序列化成 `1. **标题**` + 三空格缩进正文，这里还原成目录页的步骤摘要
+  // QNote 把步骤块序列化成 `1. **标题**` + 三空格缩进正文，这里还原成目录页的步骤摘要
   let pendingStep: { title: string; lines: string[] } | null = null;
   const flushStep = () => {
     if (!pendingStep) return;
@@ -368,7 +368,7 @@ export function extractNoteSummary(note: Note, raw: string): DirectoryEntry {
   try {
     const result =
       note.format === "qingji"
-        ? extractFromQingji(note, raw)
+        ? extractFromQNote(note, raw)
         : extractFromMarkdown(note, raw);
     return {
       note,
@@ -398,7 +398,7 @@ export function buildDirectoryMarkdown(
   const lines: string[] = [
     `# ${folderTitle} · 目录`,
     "",
-    `> 共 ${entries.length} 篇笔记，由轻记按文件夹内容生成。`,
+    `> 共 ${entries.length} 篇笔记，由 QNote 按文件夹内容生成。`,
     "",
   ];
 

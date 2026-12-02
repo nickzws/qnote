@@ -129,10 +129,10 @@ export function getSuijiTagLevel(
 }
 
 /**
- * Normalizes Feishu-style full-width Markdown prefixes (e.g. `》`, `＃`, `【】`)
+ * Normalizes full-width full-width Markdown prefixes (e.g. `》`, `＃`, `【】`)
  * to standard Markdown syntax so rendered output stays consistent.
  */
-export function normalizeFeishuMarkdownLine(line: string): string {
+export function normalizeFullWidthMarkdownLine(line: string): string {
   // Full-width quote: `》 text` or `》text` -> `> text`
   if (/^\s*》/.test(line)) {
     return line.replace(/^(\s*)》\s*/, "$1> ");

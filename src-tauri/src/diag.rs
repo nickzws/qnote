@@ -103,7 +103,7 @@ pub fn export_logs(app_data_dir: &Path) -> Result<String, String> {
 
     let mut out = String::new();
     out.push_str(&format!(
-        "# Qingji Privacy-Free Diagnostic Log | version={} | os={}\n",
+        "# QNote Privacy-Free Diagnostic Log | version={} | os={}\n",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS
     ));

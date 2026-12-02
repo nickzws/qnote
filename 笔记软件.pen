@@ -6,7 +6,7 @@
       "id": "B3XbEZ",
       "x": 0,
       "y": 0,
-      "name": "编辑主界面（悬浮窗格式Portal防裁切 · Craft合并块/拆开块：格式面板+右键菜单）",
+      "name": "编辑主界面（悬浮窗格式Portal防裁切 · 合并块/拆开块：格式面板+右键菜单）",
       "clip": true,
       "width": 1440,
       "height": 1250,
@@ -680,7 +680,7 @@
                                 {
                                   "type": "frame",
                                   "id": "tr_tfi_100",
-                                  "name": "文件 · 轻记 1.0 设计审",
+                                  "name": "文件 · QNote 1.0 设计审",
                                   "clip": true,
                                   "width": "fill_container",
                                   "height": 28,
@@ -708,7 +708,7 @@
                                       "id": "tr_tx_102",
                                       "name": "文件名",
                                       "fill": "$ink-soft",
-                                      "content": "轻记 1.0 设计审视",
+                                      "content": "QNote 1.0 设计审视",
                                       "fontFamily": "Noto Sans SC",
                                       "fontSize": 12,
                                       "fontWeight": "normal"
@@ -1760,8 +1760,8 @@
         },
         {
           "type": "frame",
-          "id": "craftWritingNote0",
-          "name": "交互规范 · Craft 块拖拽 / 写作模式 / 预览 / 副本 / 折叠块",
+          "id": "qnoteWritingNote0",
+          "name": "交互规范 · 块拖拽 / 写作模式 / 预览 / 副本 / 折叠块",
           "x": 20,
           "y": 1218,
           "fill": "$paper",
@@ -1773,9 +1773,9 @@
           "children": [
             {
               "type": "text",
-              "id": "craftWritingTxt0",
+              "id": "qnoteWritingTxt0",
               "name": "说明",
-              "content": "Craft风格块拖拽与上移/下移/置顶/置底 · 全屏写作模式(隐藏侧栏与顶栏) · 文件预览 · 创建副本 · 格式面板新增折叠块",
+              "content": "现代风格块拖拽与上移/下移/置顶/置底 · 全屏写作模式(隐藏侧栏与顶栏) · 文件预览 · 创建副本 · 格式面板新增折叠块",
               "fill": "$muted",
               "fontSize": 11
             }
@@ -2380,7 +2380,7 @@
                   "id": "I7AjaZ",
                   "name": "名称",
                   "fill": "$ink-soft",
-                  "content": "轻记",
+                  "content": "QNote",
                   "fontFamily": "Inter",
                   "fontSize": 17,
                   "fontWeight": "600"
@@ -3485,7 +3485,7 @@
                   "id": "MhDWZ",
                   "name": "名称",
                   "fill": "$ink-soft",
-                  "content": "轻记",
+                  "content": "QNote",
                   "fontFamily": "Inter",
                   "fontSize": 17,
                   "fontWeight": "600"
@@ -9063,7 +9063,7 @@
                   "id": "REbpS",
                   "name": "名称",
                   "fill": "$ink-soft",
-                  "content": "轻记",
+                  "content": "QNote",
                   "fontFamily": "Inter",
                   "fontSize": 17,
                   "fontWeight": "600"
@@ -10142,7 +10142,7 @@
                   "id": "ST1By",
                   "name": "名称",
                   "fill": "$ink-soft",
-                  "content": "轻记",
+                  "content": "QNote",
                   "fontFamily": "Inter",
                   "fontSize": 17,
                   "fontWeight": "600"
@@ -11221,7 +11221,7 @@
                   "id": "p7N55l",
                   "name": "名称",
                   "fill": "$ink-soft",
-                  "content": "轻记",
+                  "content": "QNote",
                   "fontFamily": "Inter",
                   "fontSize": 17,
                   "fontWeight": "600"
@@ -12699,7 +12699,7 @@
                   "id": "qSbTb",
                   "name": "名称",
                   "fill": "$ink-soft",
-                  "content": "轻记",
+                  "content": "QNote",
                   "fontFamily": "Inter",
                   "fontSize": 17,
                   "fontWeight": "600"
@@ -13734,7 +13734,7 @@
                   "id": "SHV1D",
                   "name": "名称",
                   "fill": "$ink-soft",
-                  "content": "轻记",
+                  "content": "QNote",
                   "fontFamily": "Inter",
                   "fontSize": 17,
                   "fontWeight": "600"
@@ -14480,7 +14480,7 @@
                           "id": "EJxkW",
                           "name": "页面说明",
                           "fill": "$faint",
-                          "content": "让轻记更适合你的使用习惯。",
+                          "content": "让QNote更适合你的使用习惯。",
                           "fontFamily": "Noto Sans SC",
                           "fontSize": 13,
                           "fontWeight": "normal"
@@ -14994,7 +14994,7 @@
                                           "id": "fs_set_9",
                                           "name": "选项文字",
                                           "fill": "$faint",
-                                          "content": "飞书",
+                                          "content": "紧凑",
                                           "fontFamily": "Noto Sans SC",
                                           "fontSize": 12,
                                           "fontWeight": "normal"
@@ -15571,7 +15571,7 @@
                   "id": "c5PV71",
                   "name": "名称",
                   "fill": "$ink-soft",
-                  "content": "轻记",
+                  "content": "QNote",
                   "fontFamily": "Inter",
                   "fontSize": 17,
                   "fontWeight": "600"
@@ -16867,7 +16867,7 @@
                   "id": "W91F9v",
                   "name": "名称",
                   "fill": "$ink-soft",
-                  "content": "轻记",
+                  "content": "QNote",
                   "fontFamily": "Inter",
                   "fontSize": 17,
                   "fontWeight": "600"
@@ -17620,7 +17620,7 @@
                           "id": "ra0nj",
                           "name": "页面说明",
                           "fill": "$faint",
-                          "content": "让轻记更适合你的使用习惯。",
+                          "content": "让QNote更适合你的使用习惯。",
                           "fontFamily": "Noto Sans SC",
                           "fontSize": 13,
                           "fontWeight": "normal"
@@ -18358,7 +18358,7 @@
                   "id": "jqSIR",
                   "name": "名称",
                   "fill": "$ink-soft",
-                  "content": "轻记",
+                  "content": "QNote",
                   "fontFamily": "Inter",
                   "fontSize": 17,
                   "fontWeight": "600"
@@ -40508,7 +40508,7 @@
               "id": "ptUVp",
               "name": "应用名称",
               "fill": "$ink-soft",
-              "content": "轻记",
+              "content": "QNote",
               "fontFamily": "Noto Sans SC",
               "fontSize": 15,
               "fontWeight": "600"
@@ -43238,7 +43238,7 @@
               "id": "mob_tx_60",
               "name": "品牌",
               "fill": "$ink",
-              "content": "轻记",
+              "content": "QNote",
               "fontFamily": "Noto Serif SC",
               "fontSize": 16,
               "fontWeight": "600"
@@ -44165,7 +44165,7 @@
               "id": "gOlYc",
               "name": "应用名称",
               "fill": "$ink-soft",
-              "content": "轻记",
+              "content": "QNote",
               "fontFamily": "Noto Sans SC",
               "fontSize": 15,
               "fontWeight": "600"
@@ -44993,7 +44993,7 @@
       "id": "FfuLf",
       "x": 0,
       "y": 12140,
-      "name": "macOS · 安装轻记",
+      "name": "macOS · 安装QNote",
       "clip": true,
       "width": 760,
       "height": 560,
@@ -45049,7 +45049,7 @@
               "id": "iwKcr",
               "name": "窗口名称",
               "fill": "$muted",
-              "content": "安装轻记",
+              "content": "安装QNote",
               "fontFamily": "Noto Sans SC",
               "fontSize": 12,
               "fontWeight": "normal"
@@ -45094,7 +45094,7 @@
                   "id": "Itpji",
                   "name": "标题",
                   "fill": "$accent-deep",
-                  "content": "欢迎使用轻记",
+                  "content": "欢迎使用QNote",
                   "fontFamily": "Noto Serif SC",
                   "fontSize": 26,
                   "fontWeight": "600"
@@ -45106,7 +45106,7 @@
                   "fill": "$muted",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "将轻记安装到这台 Mac，开始整理本地笔记。",
+                  "content": "将QNote安装到这台 Mac，开始整理本地笔记。",
                   "lineHeight": 1.65,
                   "fontFamily": "Noto Sans SC",
                   "fontSize": 14,
@@ -45140,7 +45140,7 @@
                   "id": "Tg5J6",
                   "name": "安装路径",
                   "fill": "$muted",
-                  "content": "/Applications/轻记.app",
+                  "content": "/Applications/QNote.app",
                   "fontFamily": "Inter",
                   "fontSize": 13,
                   "fontWeight": "normal"
@@ -45272,7 +45272,7 @@
               "id": "w4dc8",
               "name": "窗口名称",
               "fill": "$muted",
-              "content": "轻记 · 首次设置",
+              "content": "QNote · 首次设置",
               "fontFamily": "Noto Sans SC",
               "fontSize": 12,
               "fontWeight": "normal"
@@ -45531,7 +45531,7 @@
               "id": "XaM6O",
               "name": "窗口名称",
               "fill": "$muted",
-              "content": "轻记 · 首次设置",
+              "content": "QNote · 首次设置",
               "fontFamily": "Noto Sans SC",
               "fontSize": 12,
               "fontWeight": "normal"
@@ -45588,7 +45588,7 @@
                   "fill": "$muted",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "轻记已在所选文件夹及其子文件夹中发现 Markdown 文件。",
+                  "content": "QNote已在所选文件夹及其子文件夹中发现 Markdown 文件。",
                   "lineHeight": 1.65,
                   "fontFamily": "Noto Sans SC",
                   "fontSize": 14,
@@ -47360,7 +47360,7 @@
                                       "id": "u6kYdV",
                                       "name": "语法片段",
                                       "fill": "#A1834C",
-                                      "content": "\"轻记\"",
+                                      "content": "\"QNote\"",
                                       "fontFamily": "IBM Plex Mono",
                                       "fontSize": 14,
                                       "fontWeight": "normal"
@@ -49027,7 +49027,7 @@
                                       "id": "nlJyR",
                                       "name": "语法片段",
                                       "fill": "#A18448",
-                                      "content": "\"轻记\"",
+                                      "content": "\"QNote\"",
                                       "fontFamily": "IBM Plex Mono",
                                       "fontSize": 14,
                                       "fontWeight": "normal"
@@ -50849,7 +50849,7 @@
                                       "id": "gOI8n",
                                       "name": "语法片段",
                                       "fill": "#A18448",
-                                      "content": "\"轻记\"",
+                                      "content": "\"QNote\"",
                                       "fontFamily": "IBM Plex Mono",
                                       "fontSize": 14,
                                       "fontWeight": "normal"
@@ -52729,7 +52729,7 @@
                                       "id": "s823Sl",
                                       "name": "语法片段",
                                       "fill": "#A1834C",
-                                      "content": "\"轻记\"",
+                                      "content": "\"QNote\"",
                                       "fontFamily": "IBM Plex Mono",
                                       "fontSize": 14,
                                       "fontWeight": "normal"
@@ -53698,7 +53698,7 @@
                         {
                           "type": "frame",
                           "id": "w4mVm",
-                          "name": "轻记头像",
+                          "name": "QNote头像",
                           "width": 30,
                           "height": 30,
                           "fill": "$card",
@@ -53711,7 +53711,7 @@
                             {
                               "type": "icon",
                               "id": "QmUMp",
-                              "name": "轻记图标",
+                              "name": "QNote图标",
                               "width": 15,
                               "height": 15,
                               "icon": "sparkles",
@@ -53752,7 +53752,7 @@
                                   "id": "l49rGI",
                                   "name": "回答标签",
                                   "fill": "$accent",
-                                  "content": "轻记的回答",
+                                  "content": "QNote的回答",
                                   "fontFamily": "Noto Sans SC",
                                   "fontSize": 11,
                                   "fontWeight": "600"
@@ -53876,7 +53876,7 @@
                         {
                           "type": "frame",
                           "id": "H7thS0",
-                          "name": "轻记头像",
+                          "name": "QNote头像",
                           "width": 30,
                           "height": 30,
                           "fill": "$card",
@@ -53889,7 +53889,7 @@
                             {
                               "type": "icon",
                               "id": "nmO6D",
-                              "name": "轻记图标",
+                              "name": "QNote图标",
                               "width": 15,
                               "height": 15,
                               "icon": "sparkles",
@@ -53930,7 +53930,7 @@
                                   "id": "iYsOo",
                                   "name": "回答标签",
                                   "fill": "$accent",
-                                  "content": "轻记的回答",
+                                  "content": "QNote的回答",
                                   "fontFamily": "Noto Sans SC",
                                   "fontSize": 11,
                                   "fontWeight": "600"
@@ -54175,7 +54175,7 @@
                   "id": "XPUbM",
                   "name": "名称",
                   "fill": "$ink-soft",
-                  "content": "轻记",
+                  "content": "QNote",
                   "fontFamily": "Inter",
                   "fontSize": 17,
                   "fontWeight": "600"
@@ -56321,7 +56321,7 @@
                                   "id": "fUeFg",
                                   "name": "回答标签",
                                   "fill": "$accent",
-                                  "content": "轻记的回答",
+                                  "content": "QNote的回答",
                                   "fontFamily": "Noto Sans SC",
                                   "fontSize": 11,
                                   "fontWeight": "600"
@@ -56411,7 +56411,7 @@
                         {
                           "type": "frame",
                           "id": "QrDqM",
-                          "name": "轻记头像",
+                          "name": "QNote头像",
                           "width": 30,
                           "height": 30,
                           "fill": "$card",
@@ -56424,7 +56424,7 @@
                             {
                               "type": "icon",
                               "id": "jFVfG",
-                              "name": "轻记图标",
+                              "name": "QNote图标",
                               "width": 15,
                               "height": 15,
                               "icon": "sparkles",
@@ -56539,7 +56539,7 @@
                                   "id": "ICukY",
                                   "name": "回答标签",
                                   "fill": "$accent",
-                                  "content": "轻记的回答",
+                                  "content": "QNote的回答",
                                   "fontFamily": "Noto Sans SC",
                                   "fontSize": 11,
                                   "fontWeight": "600"
@@ -56606,7 +56606,7 @@
                         {
                           "type": "frame",
                           "id": "BvFZt",
-                          "name": "轻记头像",
+                          "name": "QNote头像",
                           "width": 30,
                           "height": 30,
                           "fill": "$card",
@@ -56619,7 +56619,7 @@
                             {
                               "type": "icon",
                               "id": "kxTCz",
-                              "name": "轻记图标",
+                              "name": "QNote图标",
                               "width": 15,
                               "height": 15,
                               "icon": "sparkles",
@@ -58498,7 +58498,7 @@
       "id": "hUVaB",
       "x": 13860,
       "y": 0,
-      "name": "轻记 1.0 · 核心体验审视",
+      "name": "QNote 1.0 · 核心体验审视",
       "clip": true,
       "width": 1440,
       "height": 1120,
@@ -58512,7 +58512,7 @@
           "id": "CG21s",
           "name": "标题",
           "fill": "$ink",
-          "content": "轻记 1.0：先让核心闭环可靠",
+          "content": "QNote 1.0：先让核心闭环可靠",
           "fontFamily": "Noto Serif SC",
           "fontSize": 30,
           "fontWeight": "600"
@@ -64205,7 +64205,7 @@
                       "id": "gJtUo",
                       "name": "标题",
                       "fill": "$ink-soft",
-                      "content": "部分排版需要轻记的增强信息",
+                      "content": "部分排版需要QNote的增强信息",
                       "fontFamily": "Noto Sans SC",
                       "fontSize": 13,
                       "fontWeight": "600"
@@ -65508,7 +65508,7 @@
       "id": "CkvVF",
       "x": 13860,
       "y": 1220,
-      "name": "轻记 1.0 · 文件与同步决策",
+      "name": "QNote 1.0 · 文件与同步决策",
       "clip": true,
       "width": 1400,
       "height": 940,
@@ -66003,7 +66003,7 @@
                       "fill": "$muted",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "默认以虚拟视图实时读取当前文件夹内的 .md 与轻记文件，按中文/数字自然排序并展示文内大纲；不自动落盘以避免同步冲突与污染 .md，支持一键按需导出标准 README.md 链接目录。",
+                      "content": "默认以虚拟视图实时读取当前文件夹内的 .md 与QNote文件，按中文/数字自然排序并展示文内大纲；不自动落盘以避免同步冲突与污染 .md，支持一键按需导出标准 README.md 链接目录。",
                       "lineHeight": 1.6,
                       "fontFamily": "Noto Sans SC",
                       "fontSize": 12,
@@ -78378,7 +78378,7 @@
               "id": "BjGtu",
               "name": "应用名称",
               "fill": "$ink-soft",
-              "content": "轻记",
+              "content": "QNote",
               "fontFamily": "Noto Sans SC",
               "fontSize": 15,
               "fontWeight": "600"
@@ -80599,7 +80599,7 @@
               "id": "azIu4",
               "name": "副标题",
               "fill": "$faint",
-              "content": "让轻记更适合你的使用习惯",
+              "content": "让QNote更适合你的使用习惯",
               "fontFamily": "Noto Sans SC",
               "fontSize": 11.5,
               "fontWeight": "normal"
@@ -81064,7 +81064,7 @@
                               "id": "mob_sr_8",
                               "name": "分段文字",
                               "fill": "$muted",
-                              "content": "飞书",
+                              "content": "紧凑",
                               "fontFamily": "Noto Sans SC",
                               "fontSize": 10,
                               "fontWeight": "normal"
@@ -83631,7 +83631,7 @@
               "fill": "$muted",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "这个文件在轻记之外被修改过。请选择要保留的版本，未选中的内容会被覆盖。",
+              "content": "这个文件在QNote之外被修改过。请选择要保留的版本，未选中的内容会被覆盖。",
               "lineHeight": 1.7,
               "fontFamily": "Noto Sans SC",
               "fontSize": 11.5,
@@ -83694,7 +83694,7 @@
                           "id": "n1caT",
                           "name": "选项说明",
                           "fill": "$faint",
-                          "content": "使用轻记中当前的编辑内容",
+                          "content": "使用QNote中当前的编辑内容",
                           "fontFamily": "Noto Sans SC",
                           "fontSize": 10.5,
                           "fontWeight": "normal"
@@ -86336,7 +86336,7 @@
       "id": "edHl1",
       "x": 2020,
       "y": 1350,
-      "name": "电脑端 · 轻记编辑器 · 仅看高亮",
+      "name": "电脑端 · QNote编辑器 · 仅看高亮",
       "clip": true,
       "width": 1440,
       "height": 1250,
@@ -87010,7 +87010,7 @@
                                 {
                                   "type": "frame",
                                   "id": "edhl_c1_62",
-                                  "name": "文件 · 轻记 1.0 设计审",
+                                  "name": "文件 · QNote 1.0 设计审",
                                   "clip": true,
                                   "width": "fill_container",
                                   "height": 28,
@@ -87038,7 +87038,7 @@
                                       "id": "edhl_c1_64",
                                       "name": "文件名",
                                       "fill": "$ink-soft",
-                                      "content": "轻记 1.0 设计审视",
+                                      "content": "QNote 1.0 设计审视",
                                       "fontFamily": "Noto Sans SC",
                                       "fontSize": 12,
                                       "fontWeight": "normal"
@@ -88074,7 +88074,7 @@
       "id": "edFs1",
       "x": 3560,
       "y": 1350,
-      "name": "电脑端 · 编辑器 · 飞书格式",
+      "name": "电脑端 · 编辑器 · 紧凑格式",
       "clip": true,
       "width": 1440,
       "height": 1250,
@@ -88748,7 +88748,7 @@
                                 {
                                   "type": "frame",
                                   "id": "fs_c1_65",
-                                  "name": "文件 · 轻记 1.0 设计审",
+                                  "name": "文件 · QNote 1.0 设计审",
                                   "clip": true,
                                   "width": "fill_container",
                                   "height": 28,
@@ -88776,7 +88776,7 @@
                                       "id": "fs_c1_67",
                                       "name": "文件名",
                                       "fill": "$ink-soft",
-                                      "content": "轻记 1.0 设计审视",
+                                      "content": "QNote 1.0 设计审视",
                                       "fontFamily": "Noto Sans SC",
                                       "fontSize": 12,
                                       "fontWeight": "normal"
@@ -89350,7 +89350,7 @@
         {
           "type": "frame",
           "id": "fs_col3_111",
-          "name": "第三列 · 飞书格式正文",
+          "name": "第三列 · 紧凑格式正文",
           "width": "fill_container",
           "height": "fill_container",
           "fill": "#FFFFFF",
@@ -89430,7 +89430,7 @@
                         {
                           "type": "frame",
                           "id": "fs_st_fs_118",
-                          "name": "飞书风格",
+                          "name": "紧凑风格",
                           "height": "fill_container",
                           "fill": "$green-tint",
                           "cornerRadius": 5,
@@ -89444,9 +89444,9 @@
                             {
                               "type": "text",
                               "id": "fs_tx_119",
-                              "name": "飞书",
+                              "name": "紧凑",
                               "fill": "$accent-deep",
-                              "content": "飞书格式",
+                              "content": "紧凑格式",
                               "fontFamily": "Noto Sans SC",
                               "fontSize": 11,
                               "fontWeight": "600"
@@ -89557,7 +89557,7 @@
             {
               "type": "frame",
               "id": "fs_canvas_128",
-              "name": "飞书格式正文画布",
+              "name": "紧凑格式正文画布",
               "width": "fill_container",
               "height": "fill_container",
               "fill": "#FFFFFF",
@@ -89573,7 +89573,7 @@
                 {
                   "type": "frame",
                   "id": "fs_doc_129",
-                  "name": "飞书文档容器",
+                  "name": "紧凑文档容器",
                   "width": 800,
                   "layout": "vertical",
                   "gap": 12,
@@ -89618,7 +89618,7 @@
                           "fill": "#1F2329",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "最近想把日子过得慢一点。不是刻意放下所有事情，而是在忙碌的间隙里，给自己留一点可以呼吸的空间。飞书文档排版采用现代无衬线字体、16px 正文与 1.75 行高，长文阅读清爽利落。",
+                          "content": "最近想把日子过得慢一点。不是刻意放下所有事情，而是在忙碌的间隙里，给自己留一点可以呼吸的空间。紧凑文档排版采用现代无衬线字体、16px 正文与 1.75 行高，长文阅读清爽利落。",
                           "lineHeight": 1.75,
                           "fontFamily": "Noto Sans SC",
                           "fontSize": 16,
@@ -89669,7 +89669,7 @@
                     {
                       "type": "frame",
                       "id": "fs_bq_137",
-                      "name": "飞书样式引用块",
+                      "name": "紧凑样式引用块",
                       "width": "fill_container",
                       "stroke": "#BBBFC4",
                       "strokeWidth": {
@@ -89824,7 +89824,7 @@
                     {
                       "type": "frame",
                       "id": "fs_code_151",
-                      "name": "飞书样式代码块",
+                      "name": "紧凑样式代码块",
                       "width": "fill_container",
                       "fill": "#F5F6F7",
                       "cornerRadius": 8,
@@ -89854,7 +89854,7 @@
                           "fill": "#1F2329",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "export type EditorStyle = \"default\" | \"feishu\";\n// 飞书文档排版风格：32px 标题 · 16px 正文 · 1.75 行高",
+                          "content": "export type EditorStyle = \"default\" | \"feishu\";\n// 紧凑文档排版风格：32px 标题 · 16px 正文 · 1.75 行高",
                           "lineHeight": 1.65,
                           "fontFamily": "Inter",
                           "fontSize": 13,
@@ -89885,7 +89885,7 @@
                           "fill": "#1F2329",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "飞书格式下同样支持划词多色高亮与「仅看高亮」一键汇总复盘。",
+                          "content": "紧凑格式下同样支持划词多色高亮与「仅看高亮」一键汇总复盘。",
                           "lineHeight": 1.75,
                           "fontFamily": "Noto Sans SC",
                           "fontSize": 16,
@@ -90580,7 +90580,7 @@
                                 {
                                   "type": "frame",
                                   "id": "prg_c1_56",
-                                  "name": "文件 · 轻记 1.0 设计审",
+                                  "name": "文件 · QNote 1.0 设计审",
                                   "clip": true,
                                   "width": "fill_container",
                                   "height": 28,
@@ -90608,7 +90608,7 @@
                                       "id": "prg_c1_58",
                                       "name": "文件名",
                                       "fill": "$ink-soft",
-                                      "content": "轻记 1.0 设计审视",
+                                      "content": "QNote 1.0 设计审视",
                                       "fontFamily": "Noto Sans SC",
                                       "fontSize": 12,
                                       "fontWeight": "normal"
@@ -94368,7 +94368,7 @@
                   "id": "tx_108",
                   "name": "名称",
                   "fill": "$ink-soft",
-                  "content": "轻记",
+                  "content": "QNote",
                   "fontFamily": "Inter",
                   "fontSize": 17,
                   "fontWeight": "600"
@@ -96387,7 +96387,7 @@
                   "id": "tx_287",
                   "name": "名称",
                   "fill": "$ink-soft",
-                  "content": "轻记",
+                  "content": "QNote",
                   "fontFamily": "Inter",
                   "fontSize": 17,
                   "fontWeight": "600"
@@ -98467,7 +98467,7 @@
               "id": "tx_425",
               "name": "应用名称",
               "fill": "$ink-soft",
-              "content": "轻记",
+              "content": "QNote",
               "fontFamily": "Noto Sans SC",
               "fontSize": 15,
               "fontWeight": "600"
@@ -99342,7 +99342,7 @@
               "id": "tx_500",
               "name": "应用名称",
               "fill": "$ink-soft",
-              "content": "轻记",
+              "content": "QNote",
               "fontFamily": "Noto Sans SC",
               "fontSize": 15,
               "fontWeight": "600"
@@ -102257,7 +102257,7 @@
       "id": "mEdFs1",
       "x": 8530,
       "y": 2928,
-      "name": "手机端 · 笔记阅读 · 飞书格式",
+      "name": "手机端 · 笔记阅读 · 紧凑格式",
       "clip": true,
       "width": 390,
       "height": 844,
@@ -102363,9 +102363,9 @@
                 {
                   "type": "text",
                   "id": "mob_tx_289",
-                  "name": "飞书格式",
+                  "name": "紧凑格式",
                   "fill": "$accent-deep",
-                  "content": "飞书格式",
+                  "content": "紧凑格式",
                   "fontFamily": "Noto Sans SC",
                   "fontSize": 11,
                   "fontWeight": "600"
@@ -102406,7 +102406,7 @@
         {
           "type": "frame",
           "id": "mob_fs_body_293",
-          "name": "飞书格式阅读画布",
+          "name": "紧凑格式阅读画布",
           "width": "fill_container",
           "height": "fill_container",
           "fill": "#FFFFFF",
@@ -102435,7 +102435,7 @@
             {
               "type": "rectangle",
               "id": "mob_fs_d_295",
-              "name": "飞书分隔线",
+              "name": "紧凑分隔线",
               "fill": "#DEE0E3",
               "width": "fill_container",
               "height": 1
@@ -102447,7 +102447,7 @@
               "fill": "#1F2329",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "最近想把日子过得慢一点。不是刻意放下所有事情，而是在忙碌的间隙里，给自己留一点可以呼吸的空间。飞书排版采用无衬线字体与 1.75 舒适行高。",
+              "content": "最近想把日子过得慢一点。不是刻意放下所有事情，而是在忙碌的间隙里，给自己留一点可以呼吸的空间。紧凑排版采用无衬线字体与 1.75 舒适行高。",
               "lineHeight": 1.75,
               "fontFamily": "Noto Sans SC",
               "fontSize": 16,
@@ -102479,7 +102479,7 @@
             {
               "type": "frame",
               "id": "mob_fs_bq_299",
-              "name": "飞书引用块",
+              "name": "紧凑引用块",
               "width": "fill_container",
               "stroke": "#BBBFC4",
               "strokeWidth": {
@@ -102510,7 +102510,7 @@
             {
               "type": "frame",
               "id": "mob_fs_cd_301",
-              "name": "飞书代码块",
+              "name": "紧凑代码块",
               "width": "fill_container",
               "fill": "#F5F6F7",
               "cornerRadius": 8,
@@ -102571,7 +102571,7 @@
                   "fill": "#1F2329",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "飞书格式同样支持划词多色高亮与「仅看高亮」一键汇总复盘。",
+                  "content": "紧凑格式同样支持划词多色高亮与「仅看高亮」一键汇总复盘。",
                   "lineHeight": 1.7,
                   "fontFamily": "Noto Sans SC",
                   "fontSize": 15,
@@ -102648,7 +102648,7 @@
               "id": "tx_616",
               "name": "应用名称",
               "fill": "$ink-soft",
-              "content": "轻记",
+              "content": "QNote",
               "fontFamily": "Noto Sans SC",
               "fontSize": 15,
               "fontWeight": "600"

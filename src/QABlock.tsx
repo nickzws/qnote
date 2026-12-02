@@ -664,7 +664,7 @@ function QAQuestionRichEditor({
       <TapeQuickMenu editor={qEditor} enabled={canHighlight} />
       <SelectionToolbar
         editor={qEditor}
-        isQingji
+        isQNote
         editable={canHighlight}
         highlightOnly={!editable && highlightOnly}
         onOpenLink={handleOpenLink}

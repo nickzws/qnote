@@ -1,10 +1,10 @@
 {
-  "productName": "轻记 Beta",
+  "productName": "QNote Beta",
   "identifier": "app.qingji.notes.beta",
   "app": {
     "windows": [
       {
-        "title": "轻记 Beta",
+        "title": "QNote Beta",
         "width": 1280,
         "height": 860,
         "minWidth": 720,

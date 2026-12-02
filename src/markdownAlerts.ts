@@ -30,7 +30,7 @@ const ALERT_KIND_MAP: Record<string, string> = {
   bug: "caution",
 };
 
-/** Decorates GitHub & Obsidian-style Markdown alerts/callouts after parsing. */
+/** Decorates GitHub-style Markdown alerts/callouts after parsing. */
 export function decorateMarkdownAlerts(node: JSONContent): JSONContent {
   const content = node.content?.map(decorateMarkdownAlerts);
   if (node.type !== "blockquote" || !content?.length) {
@@ -41,7 +41,7 @@ export function decorateMarkdownAlerts(node: JSONContent): JSONContent {
   if (firstText?.type !== "text" || typeof firstText.text !== "string") {
     return { ...node, content };
   }
-  // Matches [!KIND], optionally followed by Obsidian fold marker (+/-) and custom title on same line
+  // Matches [!KIND], optionally followed by fold marker (+/-) and custom title on same line
   const match =
     /^\[!([a-zA-Z]+)\]([+-])?(?:[ \t]+([^\n]+))?(?:\n|$)/.exec(
       firstText.text,

@@ -15,7 +15,7 @@ import {
 } from "../floatingWindow";
 import { resolveNoteLink } from "../links";
 import { readEditorStyle, type EditorStyle } from "../model";
-import { appendQABlocksToQingjiDoc, type ParsedQAEntry } from "../qaDropbox";
+import { appendQABlocksToQNoteDoc, type ParsedQAEntry } from "../qaDropbox";
 import {
   invalidateLibraryCache,
   invalidateNoteCache,
@@ -157,10 +157,10 @@ export function FloatingNoteWindow({
 
   // Keep OS window title synced with note name
   useEffect(() => {
-    document.title = note.name || "轻记";
+    document.title = note.name || "QNote";
     if (isTauri()) {
       void getCurrentWindow()
-        .setTitle(note.name || "轻记")
+        .setTitle(note.name || "QNote")
         .catch(() => {});
     }
   }, [note.name]);
@@ -276,7 +276,7 @@ export function FloatingNoteWindow({
         }
 
         const { content: serialized, addedCount, skippedCount, totalQaCount } =
-          appendQABlocksToQingjiDoc(noteData.content, entries);
+          appendQABlocksToQNoteDoc(noteData.content, entries);
 
         if (addedCount > 0) {
           const newRevision = await invoke<string>("save_note", {

@@ -220,7 +220,7 @@ export async function buildIcsEvent(args: {
     const lines = [
       "BEGIN:VCALENDAR",
       "VERSION:2.0",
-      "PRODID:-//Qingji//CN",
+      "PRODID:-//QNote//CN",
       "CALSCALE:GREGORIAN",
       "BEGIN:VEVENT",
       `UID:${args.uid}`,

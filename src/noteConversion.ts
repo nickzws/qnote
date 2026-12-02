@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { encodeMarkdownAsQingjiDocument } from "./qaDropbox";
+import { encodeMarkdownAsQNoteDocument } from "./qaDropbox";
 import { isSuijiPath } from "./suiji";
 import { isTaskLibraryPath } from "./taskDates";
 import { noteNameFromFilename } from "./model";
@@ -32,9 +32,9 @@ function buildNameCandidates(baseName: string): string[] {
 }
 
 /**
- * 将磁盘上的外部 `.md` 用户笔记无损转换为轻记唯一格式 `.qn`，并清理原 `.md` 文件。
+ * 将磁盘上的外部 `.md` 用户笔记无损转换为 QNote 唯一格式 `.qn`，并清理原 `.md` 文件。
  */
-export async function convertMarkdownNoteToQingji({
+export async function convertMarkdownNoteToQNote({
   android,
   root,
   note,
@@ -47,7 +47,7 @@ export async function convertMarkdownNoteToQingji({
   mdContent: string;
   mdRevision: string;
 }): Promise<{ note: Note; data: Data }> {
-  const qnContent = encodeMarkdownAsQingjiDocument(mdContent);
+  const qnContent = encodeMarkdownAsQNoteDocument(mdContent);
   const candidates = buildNameCandidates(note.name);
 
   if (!android) {
@@ -138,9 +138,9 @@ export async function convertMarkdownNoteToQingji({
 }
 
 /**
- * 将从外部拖入 / 导入的一组 Markdown / 纯文本文件直接落盘为 `.qn` 轻记笔记。
+ * 将从外部拖入 / 导入的一组 Markdown / 纯文本文件直接落盘为 `.qn` QNote 笔记。
  */
-export async function importMarkdownFilesAsQingji({
+export async function importMarkdownFilesAsQNote({
   root,
   folder,
   files,
@@ -151,7 +151,7 @@ export async function importMarkdownFilesAsQingji({
 }): Promise<Array<{ note: Note; data: Data }>> {
   const imported: Array<{ note: Note; data: Data }> = [];
   for (const file of files) {
-    const qnContent = encodeMarkdownAsQingjiDocument(file.text);
+    const qnContent = encodeMarkdownAsQNoteDocument(file.text);
     const candidates = buildNameCandidates(file.name);
     let createdPath = "";
     let createdName = candidates[0];

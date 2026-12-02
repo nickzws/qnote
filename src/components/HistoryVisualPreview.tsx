@@ -16,11 +16,11 @@ import { ColumnGroup, ColumnItem } from "../extensions/ColumnLayout";
 import { StepsGroup, StepItem } from "../extensions/StepsBlock";
 import { TabGroup, TabPanel } from "../extensions/TabGroup";
 import { LinkBookmark } from "../extensions/LinkBookmark";
-import { QingjiCodeBlock } from "../extensions/QingjiCodeBlock";
+import { QNoteCodeBlock } from "../extensions/QNoteCodeBlock";
 
 /**
- * 所见即所得的历史版本只读预览器（Notion / Craft 风格）：
- * 直接用轻记同一套只读 TipTap Schema + `.prose` 样式渲染历史文档，彻底告别 JSON 源码。
+ * 所见即所得的历史版本只读预览器（现代应用风格）：
+ * 直接用 QNote 同一套只读 TipTap Schema + `.prose` 样式渲染历史文档，彻底告别 JSON 源码。
  */
 export function HistoryVisualPreview({
   content,
@@ -47,7 +47,7 @@ export function HistoryVisualPreview({
       Highlight.configure({ multicolor: true }),
       Underline,
       MemoryTape,
-      QingjiCodeBlock,
+      QNoteCodeBlock,
       TaskList,
       TaskItem.configure({ nested: true }),
       TableKit.configure({ table: { resizable: false } }),

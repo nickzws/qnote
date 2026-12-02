@@ -10,7 +10,7 @@ import {
   countEditorHighlightAndUnderline,
 } from "./editorContextActions";
 import { renderQuestionDocHtml } from "./QABlock";
-import { encodeMarkdownAsQingjiDocument } from "./qaDropbox";
+import { encodeMarkdownAsQNoteDocument } from "./qaDropbox";
 import { canAutoConvertMdNote } from "./noteConversion";
 import { decodeDocument } from "./model";
 
@@ -91,8 +91,8 @@ describe("editorContextActions & 问答胶带同步", () => {
     expect(html).toContain('class="qj-cloze-hide"');
   });
 
-  it("Markdown 文本与普通 .md 笔记可无损转换为唯一轻记 .qn 格式", () => {
-    const encoded = encodeMarkdownAsQingjiDocument(
+  it("Markdown 文本与普通 .md 笔记可无损转换为唯一 QNote .qn 格式", () => {
+    const encoded = encodeMarkdownAsQNoteDocument(
       "# 基金复盘\n\n- **核心**：分散配置\n",
     );
     const decoded = decodeDocument(encoded);

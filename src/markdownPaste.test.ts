@@ -11,7 +11,7 @@ import { Callout } from "./Callout";
 import { QABlock, renderQuestionInlineMarkdown } from "./QABlock";
 import { Highlight } from "./extensions/Highlight";
 import { Underline } from "./extensions/Underline";
-import { QingjiCodeBlock } from "./extensions/QingjiCodeBlock";
+import { QNoteCodeBlock } from "./extensions/QNoteCodeBlock";
 import { mathBlock, mathFormula } from "./extensions/MathFormula";
 import { ToggleBlock } from "./extensions/ToggleBlock";
 import { noteImage } from "./NoteImage";
@@ -32,7 +32,7 @@ import type { Note } from "./types";
 
 const InlineCode = Code.extend({ excludes: "" });
 
-function createQingjiTestEditor() {
+function createQNoteTestEditor() {
   return new Editor({
     element: document.createElement("div"),
     extensions: [
@@ -47,7 +47,7 @@ function createQingjiTestEditor() {
       Highlight,
       Underline,
       InlineCode,
-      QingjiCodeBlock,
+      QNoteCodeBlock,
       mathFormula(),
       mathBlock(),
       Markdown,
@@ -132,7 +132,7 @@ describe("外部 Markdown 智能粘贴", () => {
   });
 
   it("完整解析 AI 对话样本：标题、中文标点加粗、代码块任意语言、表格、行内与块级公式", () => {
-    const editor = createQingjiTestEditor();
+    const editor = createQNoteTestEditor();
     const aiSample = [
       "## 核心结论",
       "",
@@ -184,14 +184,14 @@ describe("外部 Markdown 智能粘贴", () => {
     editor.destroy();
   });
 
-  it("完整解析 Obsidian 样本：Callout 别名、高亮 ==text==、下划线 <u>、折叠块 <details>、双链与图片嵌入", () => {
-    const editor = createQingjiTestEditor();
+  it("完整解析 双链样本：Callout 别名、高亮 ==text==、下划线 <u>、折叠块 <details>、双链与图片嵌入", () => {
+    const editor = createQNoteTestEditor();
     const library: Note[] = [
       { path: "设计文档.qn", name: "设计文档", folder: "", format: "qingji" },
     ];
     const resolveWikiLink = buildWikiLinkResolver("", library);
 
-    const obsidianSample = [
+    const wikilinkSample = [
       "---",
       "aliases: [demo]",
       "---",
@@ -209,7 +209,7 @@ describe("外部 Markdown 智能粘贴", () => {
       "参考 [[设计文档|架构设计]] 和 [[不存在的笔记]]，以及 ![[diagram.png]]。",
     ].join("\n");
 
-    const nodes = parseExternalMarkdownForEditor(editor, obsidianSample, {
+    const nodes = parseExternalMarkdownForEditor(editor, wikilinkSample, {
       resolveWikiLink,
     });
     expect(nodes).not.toBeNull();
@@ -251,7 +251,7 @@ describe("外部 Markdown 智能粘贴", () => {
   });
 
   it("代码块内与 Cmd+Shift+V 纯文本粘贴时不触发 Markdown 转换", () => {
-    const editor = createQingjiTestEditor();
+    const editor = createQNoteTestEditor();
     editor.commands.setContent({
       type: "doc",
       content: [{ type: "codeBlock", attrs: { language: "markdown" } }],
@@ -297,7 +297,7 @@ describe("外部 Markdown 智能粘贴", () => {
   });
 
   it("收集外链图片 URL 并在本地化完成后静默替换 src", () => {
-    const editor = createQingjiTestEditor();
+    const editor = createQNoteTestEditor();
     const nodes: JSONContent[] = [
       {
         type: "image",
@@ -333,7 +333,7 @@ describe("外部 Markdown 智能粘贴", () => {
   });
 
   it("在问答块（QABlock）的空回答区粘贴标准 Markdown 时完整保留首行标题与所有块级格式", () => {
-    const editor = createQingjiTestEditor();
+    const editor = createQNoteTestEditor();
     editor.commands.setContent({
       type: "doc",
       content: [

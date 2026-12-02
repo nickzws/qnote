@@ -29,7 +29,7 @@ import {
 import { useTapeSettings } from "../tapeSettings";
 import { TapeToolbar } from "./TapeToolbar";
 import { TapeQuickMenu } from "./TapeQuickMenu";
-import { QingjiCodeBlock } from "../extensions/QingjiCodeBlock";
+import { QNoteCodeBlock } from "../extensions/QNoteCodeBlock";
 import { ToggleBlock } from "../extensions/ToggleBlock";
 import { Underline } from "../extensions/Underline";
 import { noteImage } from "../NoteImage";
@@ -235,7 +235,7 @@ export function QACompareView({
           heading: { levels: [1, 2, 3, 4] },
           codeBlock: false,
         }),
-        QingjiCodeBlock,
+        QNoteCodeBlock,
         TextStyle,
         Color,
         FontSize,
@@ -624,7 +624,7 @@ export function QACompareView({
                       <SelectionToolbar
                         editor={answerEditor}
                         editable={true}
-                        isQingji={true}
+                        isQNote={true}
                         highlightOnly={!editingAnswer}
                         onOpenLink={() => {}}
                         formulaOpen={false}

@@ -32,7 +32,7 @@ android {
     namespace = "app.qingji.notes"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        manifestPlaceholders["appLabel"] = if (isBetaBuild) "轻记 Beta" else "轻记"
+        manifestPlaceholders["appLabel"] = if (isBetaBuild) "QNote Beta" else "QNote"
         applicationId = if (isBetaBuild) "app.qingji.notes.beta" else "app.qingji.notes"
         minSdk = 24
         targetSdk = 36

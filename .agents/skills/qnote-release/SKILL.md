@@ -1,12 +1,12 @@
 ---
-name: qingji-release
+name: qnote-release
 description: >-
-  Build compressed, signed Release packages for 轻记 (Qingji) across macOS Apple Silicon (aarch64 DMG),
+  Build compressed, signed Release packages for QNote  across macOS Apple Silicon (aarch64 DMG),
   macOS Intel (x86_64 DMG), and Android (signed arm64-v8a APK). Activate whenever the user asks to
   release, package, build DMG/APK, or ship a new version.
 ---
 
-# 轻记三端压缩发版流水线
+# QNote三端压缩发版流水线
 
 严格按以下顺序执行，不跳过测试与构建门禁。
 
@@ -46,6 +46,6 @@ npx tauri android build --apk --target aarch64
 
 构建完成后用 `ls -lh` 校验包体大小，并用可点击 `file://` 链接向用户汇报以下 3 个产物路径与体积：
 
-- **macOS Apple Silicon (M 系列)**：`src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/轻记_0.1.0_aarch64.dmg`（或 `src-tauri/target/release/bundle/dmg/轻记_0.1.0_aarch64.dmg`）
-- **macOS Intel (x64)**：`src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/轻记_0.1.0_x64.dmg`（或 `src-tauri/target/release/bundle/dmg/轻记_0.1.0_x64.dmg`）
+- **macOS Apple Silicon (M 系列)**：`src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/QNote_0.1.0_aarch64.dmg`（或 `src-tauri/target/release/bundle/dmg/QNote_0.1.0_aarch64.dmg`）
+- **macOS Intel (x64)**：`src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/QNote_0.1.0_x64.dmg`（或 `src-tauri/target/release/bundle/dmg/QNote_0.1.0_x64.dmg`）
 - **Android 签名正式版 (arm64-v8a)**：`src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk`

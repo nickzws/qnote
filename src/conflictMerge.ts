@@ -31,7 +31,7 @@ function splitMarkdown(text: string): Block[] {
     .map((block) => ({ key: block }));
 }
 
-function splitQingji(
+function splitQNote(
   text: string,
 ): { blocks: Block[]; file: Record<string, unknown> } | null {
   try {
@@ -144,8 +144,8 @@ export function mergeConflictContent(
   format: string,
 ): MergeResult {
   if (format === "qingji") {
-    const local = splitQingji(localContent);
-    const remote = splitQingji(remoteContent);
+    const local = splitQNote(localContent);
+    const remote = splitQNote(remoteContent);
     if (local && remote) {
       const { keys, stats } = mergeBlocks(local.blocks, remote.blocks);
       const docNode = local.file.content as Record<string, unknown>;

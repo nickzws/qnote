@@ -24,7 +24,7 @@ import {
   markNextPastePlainText,
 } from "../markdownPaste";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
-import { normalizeFeishuMarkdownLine } from "../suiji";
+import { normalizeFullWidthMarkdownLine } from "../suiji";
 import { Highlight } from "../extensions/Highlight";
 import { Underline } from "../extensions/Underline";
 import { CodeHighlight } from "../extensions/CodeHighlight";
@@ -35,15 +35,15 @@ import { decorateMarkdownAlerts } from "../markdownAlerts";
 import { SuijiFormatBar } from "./SuijiFormatBar";
 
 /**
- * Feishu-compatible Markdown input rules for Chinese IME users:
+ * Full-width-punctuation Markdown input rules for Chinese IME users:
  * - `》 ` -> blockquote (identical to `> `)
  * - `＃ ` / `＃＃ ` / `＃＃＃ ` -> headings (identical to `# ` / `## ` / `### `)
  * - `【】 ` / `[] ` / `[ ] ` / `- 【】 ` -> task item (identical to `- [ ] `)
  * - `· ` / `• ` / `— ` -> bullet list (identical to `- `)
  * - `—— ` -> horizontal rule (identical to `---`)
  */
-const FeishuMarkdownInputRules = Extension.create({
-  name: "feishuMarkdownInputRules",
+const FullWidthMarkdownInputRules = Extension.create({
+  name: "fullWidthMarkdownInputRules",
   addInputRules() {
     const { schema } = this.editor;
     const rules: InputRule[] = [];
@@ -145,13 +145,13 @@ const SuijiTextStyle = TextStyle.extend({
 });
 
 /**
- * 把 Markdown 写进编辑器：先解析成 JSON，再把 GitHub/Obsidian 风格的
+ * 把 Markdown 写进编辑器：先解析成 JSON，再把 GitHub 风格的
  * `> [!NOTE]` 提示块还原成 callout 节点，保证「保存 → 重开」格式不退化。
  */
 function applyMarkdownContent(editor: Editor, markdown: string) {
   const normalized = markdown
     .split(/\r?\n/)
-    .map(normalizeFeishuMarkdownLine)
+    .map(normalizeFullWidthMarkdownLine)
     .join("\n");
   try {
     const manager = (editor as unknown as {
@@ -293,7 +293,7 @@ export const SuijiWysiwygEditor = forwardRef<SuijiWysiwygHandle, Props>(
 
     const normalizedInitial = value
       .split(/\r?\n/)
-      .map(normalizeFeishuMarkdownLine)
+      .map(normalizeFullWidthMarkdownLine)
       .join("\n");
 
     const editorRef = useRef<Editor | null>(null);
@@ -322,7 +322,7 @@ export const SuijiWysiwygEditor = forwardRef<SuijiWysiwygHandle, Props>(
         mathBlock(),
         Placeholder.configure({ placeholder }),
         Markdown,
-        FeishuMarkdownInputRules,
+        FullWidthMarkdownInputRules,
       ],
       content: normalizedInitial,
       contentType: "markdown",

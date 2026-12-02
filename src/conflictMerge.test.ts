@@ -27,7 +27,7 @@ describe("冲突合并（块级）", () => {
     expect(result.content).toContain("只在云端");
   });
 
-  it("轻记 JSON：保留文档结构并合并顶层块", () => {
+  it("QNote JSON：保留文档结构并合并顶层块", () => {
     const doc = (texts: string[]) =>
       JSON.stringify({
         format: "qingji",

@@ -217,10 +217,10 @@ import {
   type PasteFeedbackPayload,
 } from "./markdownPaste";
 import {
-  QingjiCodeBlock,
+  QNoteCodeBlock,
   loadPageDefaultCodeLang,
   savePageDefaultCodeLang,
-} from "./extensions/QingjiCodeBlock";
+} from "./extensions/QNoteCodeBlock";
 import { CodeHighlight } from "./extensions/CodeHighlight";
 import { ToggleBlock } from "./extensions/ToggleBlock";
 import { TabGroup, TabPanel } from "./extensions/TabGroup";
@@ -394,7 +394,7 @@ export default function EditorPane({
   headerLeading,
   libraryNotes,
   onOpenQADropbox,
-  onConvertMdToQingji,
+  onConvertMdToQNote,
 }: {
   root: string;
   note: Note;
@@ -446,12 +446,12 @@ export default function EditorPane({
   headerExtra?: React.ReactNode;
   /** 标题栏最左侧控件（折叠侧栏后的展开入口） */
   headerLeading?: React.ReactNode;
-  /** 当前笔记库的所有笔记，用于粘贴 Obsidian 双链时按需匹配内部链接 */
+  /** 当前笔记库的所有笔记，用于粘贴 第三方双链时按需匹配内部链接 */
   libraryNotes?: Note[];
   /** 打开问答投递箱（单条连录 / 批量导入） */
   onOpenQADropbox?: () => void;
-  /** 若当前打开的是外部 Markdown 笔记，自动无损升级为 `.qn` 轻记格式 */
-  onConvertMdToQingji?: (mdContent: string) => void | Promise<void>;
+  /** 若当前打开的是外部 Markdown 笔记，自动无损升级为 `.qn` QNote 格式 */
+  onConvertMdToQNote?: (mdContent: string) => void | Promise<void>;
 }) {
   const initialRef = useRef(initial);
   const [originalDocument] = useState(() =>
@@ -493,15 +493,15 @@ export default function EditorPane({
   useEffect(() => {
     if (
       autoConvertedMdRef.current ||
-      !onConvertMdToQingji ||
+      !onConvertMdToQNote ||
       readOnly ||
       note.format !== "md"
     ) {
       return;
     }
     autoConvertedMdRef.current = true;
-    void onConvertMdToQingji(initialRef.current.content);
-  }, [note.path, note.format, readOnly, onConvertMdToQingji]);
+    void onConvertMdToQNote(initialRef.current.content);
+  }, [note.path, note.format, readOnly, onConvertMdToQNote]);
   const handleEditorStyleChange = (next: EditorStyle) => {
     if (onEditorStyleChange) {
       onEditorStyleChange(next);
@@ -1823,7 +1823,7 @@ export default function EditorPane({
         StarterKit.configure({
           underline: false,
           link: { openOnClick: false },
-          // 轻记笔记用自定义行内代码：允许叠加划线（默认 Code 会排斥所有其它 mark）
+          // QNote 笔记用自定义行内代码：允许叠加划线（默认 Code 会排斥所有其它 mark）
           ...(note.format === "qingji" ? { codeBlock: false, code: false } : {}),
         }),
         Placeholder.configure({ placeholder: "开始写作…" }),
@@ -1840,7 +1840,7 @@ export default function EditorPane({
               BlockAnnotation,
               InlineCode,
               BlockStyle,
-              QingjiCodeBlock,
+              QNoteCodeBlock,
               formulaExtension,
               formulaBlockExtension,
             ]
@@ -1854,7 +1854,7 @@ export default function EditorPane({
                 AnnotationMark,
                 BlockAnnotation,
                 InlineCode,
-                QingjiCodeBlock,
+                QNoteCodeBlock,
                 formulaExtension,
                 formulaBlockExtension,
               ]
@@ -2386,7 +2386,7 @@ export default function EditorPane({
   const restoreHistory = useCallback(async () => {
     if (!historyPreview || !editor) return;
     try {
-      // Notion 安全恢复铁律：恢复前先把当前最新内容存成一条「恢复前」版本，绝不丢内容
+      // 安全恢复铁律：恢复前先把当前最新内容存成一条「恢复前」版本，绝不丢内容
       if (!android) {
         await recordNoteHistoryVersion(
           root,
@@ -5296,7 +5296,7 @@ export default function EditorPane({
     }
   }, [editor, highlightWhileLocked]);
 
-  // 在编辑器右键菜单中挂载选区标注（胶带 / 高亮 / 下划线）与 Craft 风格「合并块 / 拆开块」入口
+  // 在编辑器右键菜单中挂载选区标注（胶带 / 高亮 / 下划线）与 现代风格「合并块 / 拆开块」入口
   const [annotationMode, setAnnotationMode] = useAnnotationMode();
   const [annotations, setAnnotations] = useState<
     Record<string, NoteAnnotation>
@@ -6125,7 +6125,7 @@ export default function EditorPane({
           if (!formatPinned) setFormatOpen(false);
         }}
         editor={editor}
-        isQingji={note.format === "qingji"}
+        isQNote={note.format === "qingji"}
         isInTable={isInTable}
         contentWidth={contentWidth}
         onContentWidthChange={handleContentWidthChange}
@@ -6421,7 +6421,7 @@ export default function EditorPane({
                         : undefined
                     }
                     editor={editor}
-                    isQingji={note.format === "qingji"}
+                    isQNote={note.format === "qingji"}
                     isInTable={isInTable}
                     contentWidth={contentWidth}
                     onContentWidthChange={handleContentWidthChange}
@@ -7704,7 +7704,7 @@ export default function EditorPane({
               contentWidth +
               (clipMode ? " is-clip-mode" : "") +
               (effectiveDualColumn ? " paper-dual-column" : "") +
-              (activeEditorStyle === "feishu" ? " paper-style-feishu" : "") +
+              (activeEditorStyle === "compact" ? " paper-style-compact" : "") +
               (mobileMode &&
               editor?.state.doc.firstChild?.type.name === "heading" &&
               editor.state.doc.firstChild.attrs?.level === 1 &&
@@ -7806,7 +7806,7 @@ export default function EditorPane({
                 {editor && editorReady && !clipMode && (
                   <SelectionToolbar
                     editor={editor}
-                    isQingji={note.format === "qingji"}
+                    isQNote={note.format === "qingji"}
                     editable={canVisualEdit || highlightWhileLocked}
                     highlightOnly={highlightWhileLocked}
                     onOpenLink={openLinkDialog}
@@ -8066,7 +8066,7 @@ export default function EditorPane({
                     color:
                       note.format === "qingji" &&
                       !(
-                        activeEditorStyle === "feishu" &&
+                        activeEditorStyle === "compact" &&
                         documentColor.toUpperCase() === "#2B332C"
                       )
                         ? documentColor
@@ -9765,7 +9765,7 @@ export default function EditorPane({
         )}
       </div>
 
-      {/* Feishu-style Mobile Compact Dock Toolbar (Highlights work even when locked; hidden in clipMode) */}
+      {/* full-width Mobile Compact Dock Toolbar (Highlights work even when locked; hidden in clipMode) */}
       {mobileMode && !readOnly && !clipMode && editor && (() => {
         const resolveHighlightRange = (): { from: number; to: number } | null => {
           const { from, to } = editor.state.selection;
@@ -9859,7 +9859,7 @@ export default function EditorPane({
 
         return (
           <div
-            className="qj-mobile-feishu-dock"
+            className="qj-mobile-compact-dock"
             role="toolbar"
             aria-label="手机快捷编辑工具栏"
             data-no-swipe="true"

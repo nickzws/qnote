@@ -1,13 +1,13 @@
 ---
-name: qingji-pitfalls
+name: qnote-pitfalls
 description: >-
-  Known cross-platform technical pitfalls and regression guards for 轻记 (Qingji), covering Android
+  Known cross-platform technical pitfalls and regression guards for QNote , covering Android
   SAF, Jianguoyun WebDAV 503 throttling, Android WebView Markdown paste, TipTap autosave flush,
   and table auto-fit formatting. Activate when touching storage, sync, editor paste, autosave,
   Android native plugin, or table layout code.
 ---
 
-# 轻记跨端技术避坑备忘录
+# QNote跨端技术避坑备忘录
 
 改动以下模块时必须遵守对应防回归守则：
 

@@ -1,6 +1,6 @@
 import React, { memo } from "react";
 import { CheckSquare, Image as ImageIcon, Square } from "lucide-react";
-import { normalizeFeishuMarkdownLine, stripInlineSuijiTags } from "../suiji";
+import { normalizeFullWidthMarkdownLine, stripInlineSuijiTags } from "../suiji";
 import { renderKatexHtml } from "../extensions/MathFormula";
 
 const INLINE_TOKEN_RE =
@@ -226,7 +226,7 @@ function renderInlineMarkdown(text: string, keyPrefix: string): React.ReactNode[
 function countTodos(lines: string[]): number {
   let total = 0;
   for (const line of lines) {
-    if (TODO_RE.test(normalizeFeishuMarkdownLine(line).trim())) total += 1;
+    if (TODO_RE.test(normalizeFullWidthMarkdownLine(line).trim())) total += 1;
   }
   return total;
 }
@@ -288,7 +288,7 @@ function DetailsBody({
 
 /**
  * Full, fast Markdown renderer for Suiji entry cards and 碎碎念 replies.
- * Supports headings (no raw `#`), blockquotes (`>` and `》`), GitHub/Obsidian
+ * Supports headings (no raw `#`), blockquotes (`>` and `》`), GitHub
  * callouts (`> [!NOTE]`), `<details>` 折叠块, task checklists with interactive
  * toggle, bullet & ordered lists, fenced code blocks, horizontal rules, images,
  * tables, math and inline styles (含 `<span style>` 颜色/字号).
@@ -326,7 +326,7 @@ export const SuijiMarkdownContent = memo(function SuijiMarkdownContent({
 
   while (i < rawLines.length) {
     const rawLine = rawLines[i];
-    const line = normalizeFeishuMarkdownLine(rawLine);
+    const line = normalizeFullWidthMarkdownLine(rawLine);
     const trimmed = line.trim();
 
     if (!trimmed) {
@@ -463,12 +463,12 @@ export const SuijiMarkdownContent = memo(function SuijiMarkdownContent({
       continue;
     }
 
-    // Blockquote: group consecutive `> ` lines（含 GitHub/Obsidian 提示块）
+    // Blockquote: group consecutive `> ` lines（含 GitHub 提示块）
     if (QUOTE_RE.test(trimmed)) {
       const quoteLines: string[] = [];
       const startIdx = i;
       while (i < rawLines.length) {
-        const normalized = normalizeFeishuMarkdownLine(rawLines[i]).trim();
+        const normalized = normalizeFullWidthMarkdownLine(rawLines[i]).trim();
         if (!QUOTE_RE.test(normalized)) break;
         const rawInner = normalized.replace(QUOTE_RE, "");
         const inner = stripTags ? stripTagsSafely(rawInner) : rawInner;
@@ -572,7 +572,7 @@ export const SuijiMarkdownContent = memo(function SuijiMarkdownContent({
       const items: string[] = [];
       const startIdx = i;
       while (i < rawLines.length) {
-        const t = normalizeFeishuMarkdownLine(rawLines[i]).trim();
+        const t = normalizeFullWidthMarkdownLine(rawLines[i]).trim();
         if (!BULLET_RE.test(t) || TODO_RE.test(t)) break;
         const rawBody = t.replace(BULLET_RE, "");
         const body = stripTags ? stripTagsSafely(rawBody) : rawBody;
@@ -596,7 +596,7 @@ export const SuijiMarkdownContent = memo(function SuijiMarkdownContent({
       const items: string[] = [];
       const startIdx = i;
       while (i < rawLines.length) {
-        const t = normalizeFeishuMarkdownLine(rawLines[i]).trim();
+        const t = normalizeFullWidthMarkdownLine(rawLines[i]).trim();
         if (!ORDERED_RE.test(t)) break;
         const rawBody = t.replace(ORDERED_RE, "");
         const body = stripTags ? stripTagsSafely(rawBody) : rawBody;
@@ -619,14 +619,14 @@ export const SuijiMarkdownContent = memo(function SuijiMarkdownContent({
     if (
       trimmed.includes("|") &&
       i + 1 < rawLines.length &&
-      TABLE_SEP_RE.test(normalizeFeishuMarkdownLine(rawLines[i + 1]).trim())
+      TABLE_SEP_RE.test(normalizeFullWidthMarkdownLine(rawLines[i + 1]).trim())
     ) {
       const startIdx = i;
       const header = splitTableRow(trimmed);
       i += 2;
       const rows: string[][] = [];
       while (i < rawLines.length) {
-        const rowLine = normalizeFeishuMarkdownLine(rawLines[i]).trim();
+        const rowLine = normalizeFullWidthMarkdownLine(rawLines[i]).trim();
         if (!rowLine || !rowLine.includes("|")) break;
         rows.push(splitTableRow(rowLine));
         i++;

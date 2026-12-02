@@ -199,7 +199,7 @@ export function pushRecentPreset(
 
 export function SelectionToolbar({
   editor,
-  isQingji,
+  isQNote,
   editable,
   highlightOnly = false,
   reciteMode = false,
@@ -216,7 +216,7 @@ export function SelectionToolbar({
   onApplyFormula,
 }: {
   editor: Editor;
-  isQingji: boolean;
+  isQNote: boolean;
   editable: boolean;
   /** 锁定时只保留高亮标记能力，不打开完整格式工具栏 */
   highlightOnly?: boolean;
@@ -565,7 +565,7 @@ export function SelectionToolbar({
 
   // Cmd/Ctrl + Shift + H applies the most recently used highlight/color format
   useEffect(() => {
-    if (!editable || !isQingji) return;
+    if (!editable || !isQNote) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         (e.metaKey || e.ctrlKey) &&
@@ -580,7 +580,7 @@ export function SelectionToolbar({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [editable, isQingji, editor, recentPresets, applyPreset]);
+  }, [editable, isQNote, editor, recentPresets, applyPreset]);
 
   useEffect(() => {
     if (!editable) {
@@ -888,7 +888,7 @@ export function SelectionToolbar({
   // 胶带不在这里弹层：左键只负责秒切偷看状态，换色 / 换态 / 撕掉统一走
   // 右键（桌面）或长按（手机）呼出的胶带快捷气泡，避免背诵时按钮挡住上下文。
   useEffect(() => {
-    if (!editable || !isQingji) {
+    if (!editable || !isQNote) {
       setMarkPill(null);
       return;
     }
@@ -969,7 +969,7 @@ export function SelectionToolbar({
       window.removeEventListener("scroll", onDismiss, true);
       window.removeEventListener("keydown", onDismiss, true);
     };
-  }, [editable, isQingji, editor]);
+  }, [editable, isQNote, editor]);
 
   // 工具栏实际宽度随按钮数量变化，测量后用于贴边夹紧
   useLayoutEffect(() => {
@@ -1032,7 +1032,7 @@ export function SelectionToolbar({
         >
           <div className="qj-bubble-actions">
             {/* First item: 3 recently used highlight/color formats */}
-            {isQingji && (
+            {isQNote && (
               <>
                 <div
                   className="qj-bubble-recent-group"
@@ -1102,7 +1102,7 @@ export function SelectionToolbar({
                     <Eraser size={16} />
                   </button>
                 )}
-                {isQingji && (
+                {isQNote && (
                   <>
                     {UNDERLINE_TIERS.map((tier) => (
                       <button
@@ -1295,7 +1295,7 @@ export function SelectionToolbar({
                 >
                   <Link2 size={17} />
                 </button>
-                {isQingji && onAddAnnotation && (
+                {isQNote && onAddAnnotation && (
                   <button
                     type="button"
                     title="添加备注：对选中内容写一条旁注，并显示在右侧备注栏"
@@ -1312,7 +1312,7 @@ export function SelectionToolbar({
                     <MessageSquarePlus size={16} />
                   </button>
                 )}
-                {isQingji && (() => {
+                {isQNote && (() => {
                   const activeHref = editor.isActive("link")
                     ? String(editor.getAttributes("link")?.href || "")
                     : "";
@@ -1366,7 +1366,7 @@ export function SelectionToolbar({
                   }
                   return null;
                 })()}
-                {isQingji && (
+                {isQNote && (
                   <button
                     type="button"
                     title="插入公式：把选中文字转为 LaTeX 数学公式"
@@ -1433,7 +1433,7 @@ export function SelectionToolbar({
           )}
 
           {/* Rich Color & Highlight Dropdown Panel */}
-          {colorExpanded && isQingji && (
+          {colorExpanded && isQNote && (
             <div
               className="qj-color-panel"
               role="dialog"
@@ -1667,7 +1667,7 @@ export function SelectionToolbar({
           )}
 
           {/* Underline Settings Dropdown Panel */}
-          {underlineExpanded && isQingji && (
+          {underlineExpanded && isQNote && (
             <div
               className="qj-color-panel"
               role="dialog"
@@ -1937,7 +1937,7 @@ export function SelectionToolbar({
         </div>
       )}
 
-      {formulaOpen && isQingji && (
+      {formulaOpen && isQNote && (
         <div
           className="qj-formula-popover"
           style={{

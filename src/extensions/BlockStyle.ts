@@ -18,7 +18,7 @@ declare module "@tiptap/core" {
 const ALIGNABLE_TYPES = ["paragraph", "heading"];
 const INDENTABLE_TYPES = ["paragraph", "heading", "toggleBlock"];
 
-/** 缩进步长（px）：和 CSS 里的过渡一起决定「像 Craft 那样滑过去」的手感 */
+/** 缩进步长（px）：和 CSS 里的过渡一起决定「顺滑过渡的手感」的手感 */
 export const INDENT_STEP = 24;
 
 /** 找到光标所在的折叠块深度（-1 表示不在折叠块里） */
@@ -149,7 +149,7 @@ export const BlockStyle = Extension.create({
         ({ state, dispatch }) => {
           const { from, to, empty, $from } = state.selection;
           // 光标落在折叠块标题段时：
-          // 1. 若紧邻上一个同级节点也是折叠块，则 1:1 Craft 习惯：嵌套进上一个折叠块作为子折叠
+          // 1. 若紧邻上一个同级节点也是折叠块，则 1:1 习惯：嵌套进上一个折叠块作为子折叠
           // 2. 否则整体缩进折叠块自身，避免标题与左侧箭头错位
           if (empty) {
             const depth = toggleDepth(state);
@@ -444,7 +444,7 @@ export const BlockStyle = Extension.create({
         const toggle = $from.node(depth);
 
         // 光标在标题上：
-        // - 收起态且位于标题末尾（Craft 1:1 习惯）：在折叠块下方新建普通段落，不意外展开
+        // - 收起态且位于标题末尾（顺手的习惯）：在折叠块下方新建普通段落，不意外展开
         // - 暂无子内容（单行叶子折叠项）且位于标题末尾：
         //   - 空标题：退出当前折叠层（嵌套时提一级，顶层时降为普通段落）
         //   - 非空标题：在下方顺手新建一个同级折叠项（配合 Tab/Shift+Tab 丝滑建多级树）

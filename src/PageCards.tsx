@@ -14,7 +14,7 @@ import {
   type NodeViewProps,
 } from "@tiptap/react";
 import { readNote } from "./storage";
-import { decodeDocument, isQingjiNoteFilename } from "./model";
+import { decodeDocument, isQNoteNoteFilename } from "./model";
 import { encodeAssetPath } from "./imageMarkdown";
 
 function textOf(node: JSONContent): string {
@@ -74,7 +74,7 @@ export function usePagePreview(
             setSummary(
               previewOf(
                 data.content,
-                isQingjiNoteFilename(filename) ? "qingji" : "md",
+                isQNoteNoteFilename(filename) ? "qingji" : "md",
               ),
             );
         })

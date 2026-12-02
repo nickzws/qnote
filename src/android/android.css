@@ -866,8 +866,8 @@
   white-space: nowrap;
 }
 
-/* Feishu-style Compact Mobile Bottom Formatting & Highlight Dock */
-.qj-mobile-feishu-dock {
+/* full-width Compact Mobile Bottom Formatting & Highlight Dock */
+.qj-mobile-compact-dock {
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -2085,7 +2085,7 @@
   align-items: center;
   gap: 6px;
 }
-/* ---- 6 行折叠：行高按 Flomo 收紧，展开走高度动画 ---- */
+/* ---- 6 行折叠：行高按紧凑排版收紧，展开走高度动画 ---- */
 .qj-suiji-clamp-box {
   position: relative;
   min-width: 0;

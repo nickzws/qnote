@@ -138,7 +138,7 @@ export function AndroidCreateSheet({
                 </span>
                 <span className="and-sheet-opt-text">
                   <strong>新建普通笔记</strong>
-                  <span>轻记格式，支持标题、任务、高亮与公式</span>
+                  <span>QNote 格式，支持标题、任务、高亮与公式</span>
                 </span>
                 <ChevronRight size={15} color="var(--faint)" />
               </button>

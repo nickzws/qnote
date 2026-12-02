@@ -1,5 +1,5 @@
 /**
- * 轻记云同步核心引擎（标准 WebDAV：内置坚果云预设，兼容 Alist / 群晖 NAS / Nextcloud）。
+ * QNote 云同步核心引擎（标准 WebDAV：内置坚果云预设，兼容 Alist / 群晖 NAS / Nextcloud）。
  *
  * 设计原则：
  * 1. 增量对比：只上传/下载有变化的文件，秒级完成。
@@ -116,7 +116,7 @@ export type SyncResult = {
 };
 
 export const JIANGUOYUN_WEBDAV_URL = "https://dav.jianguoyun.com/dav/";
-export const DEFAULT_REMOTE_DIR = "轻记";
+export const DEFAULT_REMOTE_DIR = "QNote";
 
 const CONFIG_KEY_PREFIX = "qingji.webdav.config.v1:";
 const MANIFEST_KEY_PREFIX = "qingji.webdav.manifest.v1:";

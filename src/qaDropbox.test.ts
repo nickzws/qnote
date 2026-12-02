@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { emptyDocument } from "./model";
 import {
   QA_TEMPLATE_MARKDOWN,
-  answerMarkdownToQingjiBlocks,
-  appendQABlocksToQingjiDoc,
+  answerMarkdownToQNoteBlocks,
+  appendQABlocksToQNoteDoc,
   parseQAMarkdownBatch,
 } from "./qaDropbox";
 
@@ -40,7 +40,7 @@ describe("问答投递箱（无头解析与批量导入）", () => {
   });
 
   it("答案 Markdown 无头解析支持代码块、表格与公式", () => {
-    const blocks = answerMarkdownToQingjiBlocks(
+    const blocks = answerMarkdownToQNoteBlocks(
       "公式 $E=mc^2$\n\n```go\nfmt.Println(1)\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |",
     );
     const types = blocks.map((b) => b.type);
@@ -51,7 +51,7 @@ describe("问答投递箱（无头解析与批量导入）", () => {
 
   it("追加到 .qn 文档时替换初始空段落并自动去重", () => {
     const emptyRaw = JSON.stringify(emptyDocument());
-    const first = appendQABlocksToQingjiDoc(emptyRaw, [
+    const first = appendQABlocksToQNoteDoc(emptyRaw, [
       { question: "问题一", answerMarkdown: "答案一" },
       { question: "问题二", answerMarkdown: "答案二" },
     ]);
@@ -63,7 +63,7 @@ describe("问答投递箱（无头解析与批量导入）", () => {
     expect(parsedFirst.content.content[0].type).toBe("qaBlock");
 
     // Importing again skips duplicates and appends only new ones
-    const second = appendQABlocksToQingjiDoc(first.content, [
+    const second = appendQABlocksToQNoteDoc(first.content, [
       { question: "问题一", answerMarkdown: "重复" },
       { question: "问题三", answerMarkdown: "新答案" },
     ]);
@@ -92,7 +92,7 @@ describe("问答投递箱（无头解析与批量导入）", () => {
         ],
       },
     });
-    const res = appendQABlocksToQingjiDoc(docWithTrailingBlank, [
+    const res = appendQABlocksToQNoteDoc(docWithTrailingBlank, [
       { question: "新投递问题", answerMarkdown: "新答案" },
     ]);
     expect(res.addedCount).toBe(1);

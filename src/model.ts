@@ -1,8 +1,8 @@
 import type { JSONContent } from "@tiptap/core";
 import type { NoteAnnotation } from "./annotations";
 
-export type EditorStyle = "default" | "feishu";
-export type QingjiDocument = {
+export type EditorStyle = "default" | "compact";
+export type QNoteDocument = {
   format: "qingji";
   version: 1;
   content: JSONContent;
@@ -10,20 +10,20 @@ export type QingjiDocument = {
   annotations?: Record<string, NoteAnnotation>;
   [key: string]: unknown;
 };
-export const emptyDocument = (): QingjiDocument => ({
+export const emptyDocument = (): QNoteDocument => ({
   format: "qingji",
   version: 1,
   content: { type: "doc", content: [{ type: "paragraph" }] },
 });
 export const CURRENT_DOCUMENT_VERSION = 1;
 
-/** 全应用唯一的轻记笔记扩展名：新建、写入、导出、重命名、Android 共用。 */
+/** 全应用唯一的 QNote 笔记扩展名：新建、写入、导出、重命名、Android 共用。 */
 export const NOTE_EXTENSION = ".qn";
 
 const NOTE_FILENAME_EXTENSION = /\.(qn|md)$/i;
 
-/** 文件名是否是轻记结构化笔记。 */
-export function isQingjiNoteFilename(filename: string): boolean {
+/** 文件名是否是 QNote 结构化笔记。 */
+export function isQNoteNoteFilename(filename: string): boolean {
   return filename.endsWith(NOTE_EXTENSION);
 }
 
@@ -36,7 +36,7 @@ export function noteNameFromFilename(filename: string): string {
 export function noteFormatFromFilename(
   filename: string,
 ): "qingji" | "md" | null {
-  if (isQingjiNoteFilename(filename)) return "qingji";
+  if (isQNoteNoteFilename(filename)) return "qingji";
   if (filename.endsWith(".md")) return "md";
   return null;
 }
@@ -45,38 +45,38 @@ export function noteFormatFromFilename(
  * 格式迁移入口。以后加字段时在这里按 version 补 case、填默认值，
  * 老文件才不会一升级就打不开。当前只有 v1。
  */
-export function migrateDocument(value: unknown): QingjiDocument {
+export function migrateDocument(value: unknown): QNoteDocument {
   if (!value || typeof value !== "object") {
-    throw new Error("不是有效的轻记文件");
+    throw new Error("不是有效的 QNote 文件");
   }
-  const doc = value as Partial<QingjiDocument> & { version?: number };
+  const doc = value as Partial<QNoteDocument> & { version?: number };
   switch (doc.version) {
     case CURRENT_DOCUMENT_VERSION:
-      return doc as QingjiDocument;
+      return doc as QNoteDocument;
     default:
       if (typeof doc.version === "number" && doc.version > CURRENT_DOCUMENT_VERSION) {
         throw new Error(
-          `轻记文件版本 ${doc.version} 高于当前应用支持的版本 ${CURRENT_DOCUMENT_VERSION}，请升级应用后再打开`,
+          `QNote 文件版本 ${doc.version} 高于当前应用支持的版本 ${CURRENT_DOCUMENT_VERSION}，请升级应用后再打开`,
         );
       }
-      throw new Error("轻记文件格式不受支持或已损坏");
+      throw new Error("QNote 文件格式不受支持或已损坏");
   }
 }
 
-export function decodeDocument(text: string): QingjiDocument {
+export function decodeDocument(text: string): QNoteDocument {
   const doc = migrateDocument(JSON.parse(text));
   if (
     doc.format !== "qingji" ||
     doc.content?.type !== "doc" ||
     !Array.isArray(doc.content.content)
   ) {
-    throw new Error("轻记文件格式不受支持或已损坏");
+    throw new Error("QNote 文件格式不受支持或已损坏");
   }
   return doc;
 }
 export function encodeDocument(
   content: JSONContent,
-  original?: QingjiDocument,
+  original?: QNoteDocument,
 ): string {
   return (
     JSON.stringify(
@@ -85,14 +85,29 @@ export function encodeDocument(
         format: "qingji",
         version: 1,
         content,
-      } satisfies QingjiDocument,
+      } satisfies QNoteDocument,
       null,
       2,
     ) + "\n"
   );
 }
 export function readEditorStyle(value: string | null): EditorStyle {
-  return value === "feishu" ? "feishu" : "default";
+  return value === "compact" ? "compact" : "default";
+}
+
+/**
+ * 一次性迁移排版风格的历史取值：旧版本只存过「默认」和一种紧凑排版，
+ * 非 default / compact 的历史值统一升级成 compact。
+ */
+export function migrateEditorStyleStorage(): void {
+  try {
+    const raw = localStorage.getItem("qingji.editor-style");
+    if (raw !== null && raw !== "default" && raw !== "compact") {
+      localStorage.setItem("qingji.editor-style", "compact");
+    }
+  } catch {
+    // 受限环境下忽略
+  }
 }
 
 function sameJsonValue(a: unknown, b: unknown): boolean {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  appendDailyReportToQingjiDoc,
-  appendEmptyTaskToQingjiDoc,
+  appendDailyReportToQNoteDoc,
+  appendEmptyTaskToQNoteDoc,
   appendTaskToMonthFile,
   buildDailyNoteTemplateDoc,
   buildMeetingNoteTemplateDoc,
@@ -129,10 +129,10 @@ describe("libraryViews", () => {
   it("appends tasks and daily report blocks to .qn daily notes without duplicates", () => {
     const initial = encodeDocument(buildDailyNoteTemplateDoc());
     // Already ends with an empty taskItem inside taskList -> no duplicate empty row
-    const noDup = appendEmptyTaskToQingjiDoc(initial);
+    const noDup = appendEmptyTaskToQNoteDoc(initial);
     expect(noDup.changed).toBe(false);
 
-    const first = appendDailyReportToQingjiDoc(initial, [
+    const first = appendDailyReportToQNoteDoc(initial, [
       { heading: "当日随记汇总", items: ["开会聊排期", "整理评审反馈"] },
     ]);
     expect(first.changed).toBe(true);
@@ -140,7 +140,7 @@ describe("libraryViews", () => {
     expect(first.content).toContain("整理评审反馈");
 
     // Merging the exact same items again is a no-op
-    const second = appendDailyReportToQingjiDoc(first.content, [
+    const second = appendDailyReportToQNoteDoc(first.content, [
       { heading: "当日随记汇总", items: ["开会聊排期"] },
     ]);
     expect(second.changed).toBe(false);

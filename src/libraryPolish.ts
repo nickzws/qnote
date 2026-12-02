@@ -17,7 +17,7 @@ import type { Note } from "./types";
 import { Highlight } from "./extensions/Highlight";
 import { BlockStyle } from "./extensions/BlockStyle";
 import { mathFormula } from "./extensions/MathFormula";
-import { QingjiCodeBlock } from "./extensions/QingjiCodeBlock";
+import { QNoteCodeBlock } from "./extensions/QNoteCodeBlock";
 import { ToggleBlock } from "./extensions/ToggleBlock";
 import { TodoProgressBar } from "./extensions/TodoProgressBar";
 import { Callout } from "./Callout";
@@ -26,7 +26,7 @@ import { ImageGrid } from "./ImageGrid";
 import { noteImage } from "./NoteImage";
 import { pageCards } from "./PageCards";
 
-/** 整库批量整理：只处理轻记格式（.qn），Markdown 笔记保持只读不动。 */
+/** 整库批量整理：只处理 QNote 格式（.qn），Markdown 笔记保持只读不动。 */
 
 export type LibraryPolishCandidate = {
   note: Note;
@@ -39,7 +39,7 @@ export type LibraryPolishCandidate = {
 
 let cachedSchema: Schema | null = null;
 
-/** 与编辑器一致的轻记节点集合，供批量扫描时解析文档结构。 */
+/** 与编辑器一致的 QNote 节点集合，供批量扫描时解析文档结构。 */
 function polishSchema(): Schema {
   if (!cachedSchema) {
     cachedSchema = getSchema([
@@ -51,7 +51,7 @@ function polishSchema(): Schema {
       Color,
       Highlight,
       BlockStyle,
-      QingjiCodeBlock,
+      QNoteCodeBlock,
       mathFormula(),
       TaskList,
       TaskItem.configure({ nested: true }),

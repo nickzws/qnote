@@ -19,7 +19,7 @@ const markdownNote: Note = {
   format: "md",
 };
 
-const rawQingji = encodeDocument({
+const rawQNote = encodeDocument({
   type: "doc",
   content: [
     { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "周记" }] },
@@ -35,7 +35,7 @@ describe("整库导出编排", () => {
   it("逐篇转换后写入目标目录，并复制附件", async () => {
     invoke.mockImplementation((command: string) => {
       if (command === "read_note") {
-        return Promise.resolve({ content: rawQingji, revision: "r" });
+        return Promise.resolve({ content: rawQNote, revision: "r" });
       }
       if (command === "write_export_file") return Promise.resolve(true);
       if (command === "copy_export_assets") return Promise.resolve(3);
@@ -95,7 +95,7 @@ describe("整库导出编排", () => {
       if (command === "read_note") {
         return args.path === "日记/外部.md"
           ? Promise.reject(new Error("文件已被移动"))
-          : Promise.resolve({ content: rawQingji, revision: "r" });
+          : Promise.resolve({ content: rawQNote, revision: "r" });
       }
       if (command === "write_export_file") return Promise.resolve(true);
       if (command === "copy_export_assets") return Promise.resolve(1);

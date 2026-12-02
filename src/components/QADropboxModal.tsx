@@ -365,7 +365,7 @@ export function QADropboxModal({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "轻记问答模板.md";
+    a.download = "QNote 问答模板.md";
     document.body.appendChild(a);
     a.click();
     a.remove();

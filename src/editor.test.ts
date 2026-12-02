@@ -32,7 +32,7 @@ describe("编辑器内容", () => {
     expect(e.getMarkdown()).toContain("粘贴文字");
     e.destroy();
   });
-  it("轻记表格保存并重新打开时保留全部单元格", () => {
+  it("QNote 表格保存并重新打开时保留全部单元格", () => {
     const e = new Editor({ extensions: [StarterKit, Markdown, TableKit] });
     e.commands.insertTable({ rows: 3, cols: 2, withHeaderRow: true });
     const stored = e.getJSON();

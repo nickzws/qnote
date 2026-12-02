@@ -1696,7 +1696,7 @@ export function SuijiPane({
           });
           setShareImage({
             urls,
-            name: `轻记碎碎念-${date}-${time.replace(":", "")}.png`,
+            name: `QNote 碎碎念-${date}-${time.replace(":", "")}.png`,
           });
           return;
         }
@@ -1713,7 +1713,7 @@ export function SuijiPane({
         });
         setShareImage({
           urls,
-          name: `轻记闪念-${entry.date}-${entry.time.replace(":", "")}.png`,
+          name: `QNote 闪念-${entry.date}-${entry.time.replace(":", "")}.png`,
         });
       } catch {
         showToast("分享图生成失败");
@@ -1791,7 +1791,7 @@ export function SuijiPane({
             });
           }
         }
-        const where = android ? "相册" : "「图片/轻记」文件夹";
+        const where = android ? "相册" : "「图片/QNote」文件夹";
         showToast(total > 1 ? `已保存 ${total} 张到${where}` : `已保存到${where}`);
       } catch (err) {
         showToast(
@@ -1901,9 +1901,9 @@ export function SuijiPane({
   useEffect(() => {
     if (!android) return;
     const win = window as unknown as {
-      __qingjiSuijiCloseOverlay?: () => boolean;
+      __qnoteSuijiCloseOverlay?: () => boolean;
     };
-    win.__qingjiSuijiCloseOverlay = () => {
+    win.__qnoteSuijiCloseOverlay = () => {
       if (shareImage) {
         setShareImage(null);
         return true;
@@ -1920,7 +1920,7 @@ export function SuijiPane({
       return false;
     };
     return () => {
-      delete win.__qingjiSuijiCloseOverlay;
+      delete win.__qnoteSuijiCloseOverlay;
     };
   }, [android, shareImage, detailMenuOpen, detailEntryId, detailEditing]);
 
@@ -4426,7 +4426,7 @@ export function SuijiPane({
         </section>
       )}
 
-      {/* 分享图预览：桌面端右侧滑出 Craft 风格 Inspector 抽屉（无全屏遮罩），移动端保持居中弹窗 */}
+      {/* 分享图预览：桌面端右侧滑出 现代风格 Inspector 抽屉（无全屏遮罩），移动端保持居中弹窗 */}
       {shareImage &&
         (android ? (
           <div

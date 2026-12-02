@@ -6,7 +6,7 @@ import {
 } from "./markdownPaste";
 import { renderMermaidSvg } from "./extensions/mermaidRender";
 import { encodeDocument } from "./model";
-import { qingjiToMarkdown } from "./markdownExport";
+import { qnoteToMarkdown } from "./markdownExport";
 
 describe("交互式块与智能粘贴防丢字", () => {
   it("从 AI 多 Tab 分组待办 HTML 无损提取为 tabGroup + taskList", () => {
@@ -46,8 +46,8 @@ describe("交互式块与智能粘贴防丢字", () => {
   });
 
   it("识别独立 HTTP URL 以便提供网址卡片转换", () => {
-    expect(isStandaloneHttpUrl("https://www.craft.do/docs")).toBe(
-      "https://www.craft.do/docs",
+    expect(isStandaloneHttpUrl("https://example.com/docs")).toBe(
+      "https://example.com/docs",
     );
     expect(isStandaloneHttpUrl("hello https://example.com")).toBeNull();
   });
@@ -61,7 +61,7 @@ describe("交互式块与智能粘贴防丢字", () => {
     expect(flowSvg).toContain("通过");
 
     const seqSvg = renderMermaidSvg(
-      "sequenceDiagram\n  用户->>轻记: 粘贴待办\n  轻记-->>用户: 自动渲染",
+      "sequenceDiagram\n  用户->>QNote: 粘贴待办\n  QNote-->>用户: 自动渲染",
     );
     expect(seqSvg).toContain("<svg");
     expect(seqSvg).toContain("粘贴待办");
@@ -112,7 +112,7 @@ describe("交互式块与智能粘贴防丢字", () => {
         },
       ],
     });
-    const md = qingjiToMarkdown(doc);
+    const md = qnoteToMarkdown(doc);
     expect(md).toContain("第一组");
     expect(md).toContain("标签页内容");
     expect(md).toContain("准备环境");

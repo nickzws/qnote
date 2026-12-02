@@ -28,7 +28,7 @@ export class ErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: unknown) {
-    console.error("[Qingji ErrorBoundary]", error);
+    console.error("[QNote ErrorBoundary]", error);
   }
 
   render() {

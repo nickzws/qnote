@@ -87,7 +87,7 @@ export function canMergeBlocks(editor: Editor): boolean {
 }
 
 /**
- * Craft 风格「合并块」：
+ * 现代风格「合并块」：
  * - 选中跨多个文本块时，将它们合并为同一个块（块间以软换行 hardBreak 连接，完整保留加粗/高亮/颜色/链接等行内样式）；
  * - 光标停留在单个文本块时，将其与下方相邻的文本块合并。
  */
@@ -154,7 +154,7 @@ export function canSplitBlock(editor: Editor): boolean {
 }
 
 /**
- * Craft 风格「拆开块」：
+ * 现代风格「拆开块」：
  * - 若当前块包含软换行（hardBreak，如合并块或 Shift+Enter 产生），按软换行一键拆回多个独立块（保留所有行内样式）；
  * - 若当前块不含软换行且光标在块内文字中间，则从光标处拆分为上下两个独立块。
  */

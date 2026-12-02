@@ -15,7 +15,7 @@ import { Highlight } from "./extensions/Highlight";
 import { Underline } from "./extensions/Underline";
 import { BlockStyle } from "./extensions/BlockStyle";
 import { mathBlock, mathFormula } from "./extensions/MathFormula";
-import { QingjiCodeBlock } from "./extensions/QingjiCodeBlock";
+import { QNoteCodeBlock } from "./extensions/QNoteCodeBlock";
 import { ToggleBlock } from "./extensions/ToggleBlock";
 import { TabGroup, TabPanel } from "./extensions/TabGroup";
 import { ColumnGroup, ColumnItem } from "./extensions/ColumnLayout";
@@ -25,7 +25,7 @@ import { OutlineItem, OutlineList } from "./extensions/OutlineList";
 import { LeadingEmptyBlock } from "./extensions/LeadingEmptyBlock";
 import { TodoProgressBar } from "./extensions/TodoProgressBar";
 
-// 与编辑器保持一致：轻记笔记禁用默认 code / codeBlock，改用可叠加划线的自定义实现。
+// 与编辑器保持一致：QNote 笔记禁用默认 code / codeBlock，改用可叠加划线的自定义实现。
 const InlineCode = Code.extend({ excludes: "" });
 
 let manager: MarkdownManager | null = null;
@@ -50,7 +50,7 @@ function markdownManager(): MarkdownManager {
         Underline,
         InlineCode,
         BlockStyle,
-        QingjiCodeBlock,
+        QNoteCodeBlock,
         mathFormula(() => {}),
         mathBlock(() => {}),
         TaskList,
@@ -79,20 +79,20 @@ function markdownManager(): MarkdownManager {
   return manager;
 }
 
-/** 单篇轻记文档转 Markdown，供整库导出复用；解析失败时抛错由调用方计入失败数。 */
-export function qingjiToMarkdown(raw: string): string {
+/** 单篇 QNote 文档转 Markdown，供整库导出复用；解析失败时抛错由调用方计入失败数。 */
+export function qnoteToMarkdown(raw: string): string {
   const doc = decodeDocument(raw);
   const output = markdownManager().serialize(doc.content);
   if (!output) return "";
   return output.endsWith("\n") ? output : `${output}\n`;
 }
 
-/** 导出的相对路径：轻记笔记的 .qn 换成 .md，Markdown 笔记保持原路径。 */
+/** 导出的相对路径：QNote 笔记的 .qn 换成 .md，Markdown 笔记保持原路径。 */
 export function exportPathFor(note: Note): string {
   return note.path.replace(/\.qn$/i, ".md");
 }
 
-/** 每篇笔记写出的内容：轻记文档做无损转换，Markdown 原样复制。 */
+/** 每篇笔记写出的内容：QNote 文档做无损转换，Markdown 原样复制。 */
 export function exportContentFor(note: Note, raw: string): string {
-  return note.format === "qingji" ? qingjiToMarkdown(raw) : raw;
+  return note.format === "qingji" ? qnoteToMarkdown(raw) : raw;
 }

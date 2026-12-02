@@ -3,7 +3,7 @@ import { buildDirectoryMarkdown, type DirectoryEntry } from "./folderDirectory";
 import { loadDirectoryEntry } from "./folderDirectoryCache";
 import { isSameDocumentContent } from "./model";
 import { isOpenNoteDirty } from "./openNotesRegistry";
-import { encodeMarkdownAsQingjiDocument } from "./qaDropbox";
+import { encodeMarkdownAsQNoteDocument } from "./qaDropbox";
 import {
   invalidateLibraryCache,
   listNotes,
@@ -18,7 +18,7 @@ export const DIRECTORY_NOTE_NAME = "目录";
 const DIRECTORY_NOTE_PATTERN = /^目录(?:\s\d+)?\.(?:qn|md)$/i;
 
 /** buildDirectoryMarkdown 写在正文里的固定标记：用来判断同名笔记是不是我们生成的 */
-const DIRECTORY_NOTE_MARKER = "由轻记按文件夹内容生成";
+const DIRECTORY_NOTE_MARKER = "由 QNote 按文件夹内容生成";
 
 /** 是否是本文件夹的目录笔记（用于把它从目录内容里排除，避免自己列自己）。 */
 export function isDirectoryNotePath(path: string): boolean {
@@ -75,11 +75,11 @@ export async function syncFolderDirectoryNote(options: {
   if (isOpenNoteDirty(root, path)) return { path, updated: false };
 
   const current = await readNote(false, root, path);
-  // 同名但不是轻记生成的目录笔记（用户自己写的），不覆盖
+  // 同名但不是 QNote 生成的目录笔记（用户自己写的），不覆盖
   if (existing && !current.content.includes(DIRECTORY_NOTE_MARKER)) {
     return { path, updated: false };
   }
-  const next = encodeMarkdownAsQingjiDocument(markdown);
+  const next = encodeMarkdownAsQNoteDocument(markdown);
   if (isSameDocumentContent(current.content, next)) {
     return { path, updated: false };
   }

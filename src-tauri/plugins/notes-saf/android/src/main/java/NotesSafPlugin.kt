@@ -30,7 +30,7 @@ import kotlin.concurrent.thread
 @InvokeArg class PathArgs { var root: String = ""; var folder: String = ""; var path: String = ""; var asset: String = ""; var content: String = ""; var name: String = ""; var data: String = ""; var expectedRevision: String = "" }
 @InvokeArg class NotifySyncArgs { var title: String = ""; var body: String = ""; var ongoing: Boolean = false; var progress: Int = 0; var max: Int = 0 }
 
-// 全应用统一：轻记笔记只用 .qn，Markdown 笔记为 .md。
+// 全应用统一：QNote笔记只用 .qn，Markdown 笔记为 .md。
 private val NOTE_EXTENSIONS = listOf(".qn", ".md")
 private val QINGJI_EXTENSIONS = setOf("qn")
 
@@ -411,12 +411,12 @@ class NotesSafPlugin(private val activity: Activity) : Plugin(activity) {
                     throw Exception("系统版本过低，请长按图片手动保存")
                 }
                 val raw = Base64.decode(args.data, Base64.DEFAULT)
-                val fileName = args.name.ifBlank { "轻记闪念-${System.currentTimeMillis()}.png" }
+                val fileName = args.name.ifBlank { "QNote闪念-${System.currentTimeMillis()}.png" }
                 val resolver = activity.contentResolver
                 val pending = android.content.ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
                     put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/轻记")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/QNote")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
                 val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, pending)
@@ -493,7 +493,7 @@ class NotesSafPlugin(private val activity: Activity) : Plugin(activity) {
             }
             builder
                 .setSmallIcon(activity.applicationInfo.icon)
-                .setContentTitle(args.title.ifBlank { "轻记" })
+                .setContentTitle(args.title.ifBlank { "QNote" })
                 .setContentText(args.body)
                 .setOnlyAlertOnce(true)
                 .setOngoing(args.ongoing)

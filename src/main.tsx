@@ -85,6 +85,7 @@ import {
   NOTE_EXTENSION,
   noteNameFromFilename,
   readEditorStyle,
+  migrateEditorStyleStorage,
   type EditorStyle,
 } from "./model";
 import type { Data, Note, SaveState } from "./types";
@@ -230,8 +231,8 @@ import {
 import {
   DAILY_NOTES_FOLDER,
   MEETING_NOTES_FOLDER,
-  appendDailyReportToQingjiDoc,
-  appendEmptyTaskToQingjiDoc,
+  appendDailyReportToQNoteDoc,
+  appendEmptyTaskToQNoteDoc,
   buildDailyNoteTemplateDoc,
   buildMeetingNoteTemplateDoc,
   formatDailyNoteTarget,
@@ -316,14 +317,14 @@ const QADropboxModal = lazy(() =>
   })),
 );
 import {
-  appendQABlocksToQingjiDoc,
-  encodeMarkdownAsQingjiDocument,
+  appendQABlocksToQNoteDoc,
+  encodeMarkdownAsQNoteDocument,
   type ParsedQAEntry,
 } from "./qaDropbox";
 import {
   canAutoConvertMdNote,
-  convertMarkdownNoteToQingji,
-  importMarkdownFilesAsQingji,
+  convertMarkdownNoteToQNote,
+  importMarkdownFilesAsQNote,
 } from "./noteConversion";
 import { isAndroidWebPreview } from "./android/mockStorage";
 import { installContextMenuGuard } from "./contextMenuGuard";
@@ -418,7 +419,7 @@ const SECTION_TITLES: Record<string, { title: string; desc: string }> = {
   },
   behavior: { title: "行为", desc: "决定侧栏、标签栏与手势如何响应你。" },
   shortcuts: { title: "快捷键", desc: "高频操作，一触即达。" },
-  about: { title: "关于轻记", desc: "版本、笔记库与数据导出。" },
+  about: { title: "关于 QNote", desc: "版本、笔记库与数据导出。" },
 };
 /** 右键菜单按实际尺寸贴边夹紧，靠近屏幕边缘时不会被裁掉 */
 function clampMenuPosition(
@@ -1222,7 +1223,7 @@ export function App() {
   const suppressTreeClickRef = useRef(false);
   const treeExpandTimerRef = useRef<number | undefined>(undefined);
   const [docBridge, setDocBridge] = useState<EditorDocBridge | null>(null);
-  // Craft 锚定式父子目录：从父文档进入子页面时，左侧目录保持锚定在父文档
+  // 锚定式父子目录：从父文档进入子页面时，左侧目录保持锚定在父文档
   const [anchorSnapshot, setAnchorSnapshot] = useState<{
     path: string;
     name: string;
@@ -2338,7 +2339,7 @@ export function App() {
         if (attempt === 20) throw e;
       }
     }
-    const qnContent = encodeMarkdownAsQingjiDocument(markdown);
+    const qnContent = encodeMarkdownAsQNoteDocument(markdown);
     const saved = await invoke<Data>("read_note", { root, path: createdPath });
     await invoke<string>("save_note", {
       root,
@@ -2394,7 +2395,7 @@ export function App() {
       }
 
       const { content, addedCount, skippedCount, totalQaCount } =
-        appendQABlocksToQingjiDoc(noteData.content, entries);
+        appendQABlocksToQNoteDoc(noteData.content, entries);
 
       if (addedCount > 0) {
         // 投递问答前在后台记录一条「投递前」历史里程碑
@@ -2499,12 +2500,12 @@ export function App() {
       changed = true;
     }
     if (options?.appendTask) {
-      const appended = appendEmptyTaskToQingjiDoc(content);
+      const appended = appendEmptyTaskToQNoteDoc(content);
       content = appended.content;
       changed = changed || appended.changed;
     }
     if (options?.report?.length) {
-      const merged = appendDailyReportToQingjiDoc(content, options.report);
+      const merged = appendDailyReportToQNoteDoc(content, options.report);
       content = merged.content;
       changed = changed || merged.changed;
     }
@@ -2781,11 +2782,11 @@ export function App() {
       case "view:calendar":
         openModuleTab("calendar");
         break;
-      case "theme:craft-pure":
-      case "theme:craft-iris":
-      case "theme:craft-sage":
-      case "theme:craft-rose":
-      case "theme:craft-dark":
+      case "theme:qnote-pure":
+      case "theme:qnote-iris":
+      case "theme:qnote-sage":
+      case "theme:qnote-rose":
+      case "theme:qnote-dark":
         handleAppThemeChange(id.slice("theme:".length) as AppThemeId);
         break;
       default:
@@ -4437,7 +4438,7 @@ export function App() {
           name: title,
           format: "qingji",
         });
-        const qnContent = encodeMarkdownAsQingjiDocument(
+        const qnContent = encodeMarkdownAsQNoteDocument(
           `# ${title}\n\n${entry.content}\n`,
         );
         const created = await invoke<Data>("read_note", { root, path });
@@ -5077,7 +5078,7 @@ export function App() {
                 text: await f.text(),
               })),
             );
-            const imported = await importMarkdownFilesAsQingji({
+            const imported = await importMarkdownFilesAsQNote({
               root,
               folder: targetFolder,
               files: payloads,
@@ -6114,7 +6115,7 @@ export function App() {
                   })}
                 </ul>
                 <div className="qj-settings-nav-foot">
-                  <strong>轻记</strong>
+                  <strong>QNote</strong>
                   版本 {APP_VERSION} · 本地优先
                 </div>
               </nav>
@@ -6272,7 +6273,7 @@ export function App() {
                         <div className="qj-polish-setting-batch-copy">
                           <strong>整库批量整理</strong>
                           <span>
-                            扫描笔记库里的轻记文件，预览差异后统一整理；应用前自动备份，可回滚。
+                            扫描笔记库里的 QNote 文件，预览差异后统一整理；应用前自动备份，可回滚。
                           </span>
                         </div>
                         <div className="qj-polish-setting-batch-actions">
@@ -6473,9 +6474,9 @@ export function App() {
                                 desc: "舒适的中文阅读排版",
                               },
                               {
-                                value: "feishu",
-                                label: "飞书格式",
-                                desc: "参考飞书文档的紧凑排版",
+                                value: "compact",
+                                label: "紧凑格式",
+                                desc: "更紧凑的文档密度与段落节奏",
                               },
                             ] as const
                           ).map((option) => {
@@ -6868,7 +6869,7 @@ export function App() {
                           <div>
                             <h3>外部 Markdown 粘贴</h3>
                             <p>
-                              从 AI 对话、Obsidian、Typora、VS Code 或网页复制 Markdown 贴入时，自动还原标题、表格、代码块、公式、高亮块与折叠块。
+                              从 AI 对话、其他编辑器 或网页复制 Markdown 贴入时，自动还原标题、表格、代码块、公式、高亮块与折叠块。
                             </p>
                           </div>
                         </div>
@@ -7232,7 +7233,7 @@ export function App() {
                         <div className="qj-settings-about-row">
                           <span className="qj-settings-switch-copy">
                             <strong>当前版本</strong>
-                            <span>轻记 {APP_VERSION}</span>
+                            <span>QNote {APP_VERSION}</span>
                           </span>
                           <span className="qj-settings-path">
                             v{APP_VERSION}
@@ -7275,7 +7276,7 @@ export function App() {
                             <h3>导出全部笔记</h3>
                             <p>
                               把整个笔记库转成 Markdown
-                              文件夹，图片等附件一并复制。导出后随时可以用别的编辑器打开，不需要轻记。
+                              文件夹，图片等附件一并复制。导出后随时可以用别的编辑器打开，不需要 QNote。
                             </p>
                           </div>
                         </div>
@@ -7433,7 +7434,7 @@ export function App() {
                         ? () => setQaDropboxOpen(true)
                         : undefined
                     }
-                    onConvertMdToQingji={
+                    onConvertMdToQNote={
                       android === false &&
                       root &&
                       selected &&
@@ -7443,7 +7444,7 @@ export function App() {
                             if (statusRef.current !== "已保存" || busy) return;
                             try {
                               const converted =
-                                await convertMarkdownNoteToQingji({
+                                await convertMarkdownNoteToQNote({
                                   android: false,
                                   root,
                                   note: selected,
@@ -7661,7 +7662,7 @@ export function App() {
               <p>
                 {isTauri()
                   ? "选择一个笔记文件夹，开始记录。"
-                  : "请在轻记桌面应用中选择笔记文件夹。"}
+                  : "请在 QNote 桌面应用中选择笔记文件夹。"}
               </p>
               {isTauri() && (
                 <button
@@ -8564,11 +8565,12 @@ export function App() {
 }
 const rootElement = document.getElementById("root");
 if (rootElement) {
+  migrateEditorStyleStorage();
   installContextMenuGuard();
   const floatingParams = readFloatingWindowParams(window.location.search);
   createRoot(rootElement).render(
     <React.StrictMode>
-      <ErrorBoundary fallbackTitle="轻记遇到未预期异常">
+      <ErrorBoundary fallbackTitle="QNote 遇到未预期异常">
         <ToolbarTooltipOverlay />
         {floatingParams ? (
           <Suspense fallback={<main className="empty">正在打开…</main>}>

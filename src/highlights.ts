@@ -40,7 +40,7 @@ export type HighlightTierSpec = {
   accent: string;
 };
 
-/** 3-tier semantic highlight palette aligned with Qingji's calm paper aesthetic. */
+/** 3-tier semantic highlight palette aligned with QNote's calm paper aesthetic. */
 export const HIGHLIGHT_TIERS: HighlightTierSpec[] = [
   {
     id: "critical",

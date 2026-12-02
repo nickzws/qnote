@@ -6,7 +6,7 @@ import {
 } from "./historyDiff";
 
 describe("historyDiff", () => {
-  it("extracts readable blocks and computes Notion-style added/removed/modified diff", () => {
+  it("extracts readable blocks and computes added/removed/modified diff", () => {
     const oldMd = "# 标题\n\n第一段\n\n第二段旧内容\n\n第三段";
     const newMd = "# 标题\n\n第一段\n\n第二段新内容\n\n第三段\n\n第四段新增";
     const diff = computeBlockDiff(

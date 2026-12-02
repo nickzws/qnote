@@ -24,7 +24,7 @@ fn app_data_dir_or_fallback(app: &tauri::AppHandle) -> PathBuf {
         .unwrap_or_else(|_| std::env::temp_dir().join("qingji-appdata"))
 }
 
-fn is_qingji_path(path: &Path) -> bool {
+fn is_qnote_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .map(|e| is_qingji_ext(&e.to_ascii_lowercase()))
@@ -51,7 +51,7 @@ fn encode_content_for_path(
     content: &str,
     dek: Option<&[u8; 32]>,
 ) -> Result<Vec<u8>, String> {
-    if is_qingji_path(path) {
+    if is_qnote_path(path) {
         envelope::encode_note_bytes(content, dek).map_err(|e| e.to_string())
     } else {
         Ok(content.as_bytes().to_vec())
@@ -148,7 +148,7 @@ fn file_revision(path: &Path) -> Result<String, String> {
     }
     Ok(format!("{:x}", hash.finalize()))
 }
-/// 全应用唯一的轻记笔记扩展名，新建、写入、导出、重命名统一使用。
+/// 全应用唯一的 QNote 笔记扩展名，新建、写入、导出、重命名统一使用。
 const NOTE_EXT: &str = "qn";
 
 /// 内部格式标识仍使用 "qingji"，避免影响前端与文档内容格式。
@@ -277,7 +277,7 @@ async fn read_note(
         let file = existing_file(&root_dir, &path)?;
         let bytes = fs::read(&file).map_err(|e| format!("读取失败：{e}"))?;
         let rev = revision(&bytes);
-        let content = if is_qingji_path(&file) {
+        let content = if is_qnote_path(&file) {
             match envelope::decode_note_bytes(&bytes, dek.as_deref()) {
                 Ok((text, _level)) => text,
                 Err(err) => {
@@ -947,7 +947,7 @@ fn export_markdown_file(root: String, path: String, content: String) -> Result<S
     let source = existing_file(&root, &path)?;
     let extension = source.extension().and_then(|s| s.to_str()).unwrap_or("");
     if !is_qingji_ext(extension) {
-        return Err("只能导出轻记格式的笔记".into());
+        return Err("只能导出 QNote 格式的笔记".into());
     }
     let destination = source.with_extension("md");
     let mut file = fs::OpenOptions::new()
@@ -2194,7 +2194,7 @@ fn collect_qn_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
         }
         if path.is_dir() {
             collect_qn_files_recursive(&path, out);
-        } else if path.is_file() && is_qingji_path(&path) {
+        } else if path.is_file() && is_qnote_path(&path) {
             out.push(path);
         }
     }
@@ -2715,7 +2715,7 @@ async fn save_share_image(
         .await
         .map_err(|e| format!("保存图片失败：{e}"))?
 }
-/// 桌面端分享图落盘：直接写入系统「图片」文件夹下的轻记目录，返回完整路径。
+/// 桌面端分享图落盘：直接写入系统「图片」文件夹下的 QNote 目录，返回完整路径。
 fn save_share_image_impl(
     app: &tauri::AppHandle,
     data_b64: &str,
@@ -2730,14 +2730,14 @@ fn save_share_image_impl(
         .path()
         .picture_dir()
         .map_err(|e| format!("找不到图片文件夹：{e}"))?
-        .join("轻记");
+        .join("QNote");
     std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建图片文件夹：{e}"))?;
     let safe_name: String = name
         .chars()
         .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
         .collect();
     let file_name = if safe_name.trim().is_empty() {
-        "轻记闪念.png".to_string()
+        "QNote 闪念.png".to_string()
     } else {
         safe_name
     };
@@ -3110,20 +3110,20 @@ pub fn run() {
 
             let app_menu = Submenu::with_items(
                 app,
-                "轻记",
+                "QNote",
                 true,
                 &[
-                    &PredefinedMenuItem::about(app, Some("关于轻记"), None)?,
+                    &PredefinedMenuItem::about(app, Some("关于 QNote"), None)?,
                     &sep()?,
                     &item("settings", "偏好设置…", Some("CmdOrCtrl+,"))?,
                     &sep()?,
                     &PredefinedMenuItem::services(app, Some("服务"))?,
                     &sep()?,
-                    &PredefinedMenuItem::hide(app, Some("隐藏轻记"))?,
+                    &PredefinedMenuItem::hide(app, Some("隐藏 QNote"))?,
                     &PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?,
                     &PredefinedMenuItem::show_all(app, Some("全部显示"))?,
                     &sep()?,
-                    &PredefinedMenuItem::quit(app, Some("退出轻记"))?,
+                    &PredefinedMenuItem::quit(app, Some("退出 QNote"))?,
                 ],
             )?;
 
@@ -3195,11 +3195,11 @@ pub fn run() {
                 "主题",
                 true,
                 &[
-                    &item("theme:craft-pure", "沉静石墨", None)?,
-                    &item("theme:craft-iris", "暮光紫", None)?,
-                    &item("theme:craft-sage", "清透青", None)?,
-                    &item("theme:craft-rose", "樱雾粉", None)?,
-                    &item("theme:craft-dark", "静谧夜", None)?,
+                    &item("theme:qnote-pure", "沉静石墨", None)?,
+                    &item("theme:qnote-iris", "暮光紫", None)?,
+                    &item("theme:qnote-sage", "清透青", None)?,
+                    &item("theme:qnote-rose", "樱雾粉", None)?,
+                    &item("theme:qnote-dark", "静谧夜", None)?,
                 ],
             )?;
 
@@ -3331,5 +3331,5 @@ pub fn run() {
             delete_note_history_version
         ])
         .run(tauri::generate_context!())
-        .expect("轻记启动失败");
+        .expect("QNote 启动失败");
 }

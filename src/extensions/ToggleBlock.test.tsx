@@ -353,7 +353,7 @@ describe("缩进与分栏", () => {
     e.destroy();
   });
 
-  it("Craft 1:1 多级嵌套折叠：Tab 嵌套进上一折叠块，Shift-Tab 提升回同级", () => {
+  it("多级嵌套折叠：Tab 嵌套进上一折叠块，Shift-Tab 提升回同级", () => {
     const e = makeEditor({
       type: "doc",
       content: [

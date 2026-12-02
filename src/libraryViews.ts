@@ -234,7 +234,7 @@ function findMarkdownTaskLine(
   return null;
 }
 
-function visitQingjiTask(
+function visitQNoteTask(
   doc: JSONContent,
   targetIndex: number,
   visit: (node: JSONContent) => void,
@@ -269,7 +269,7 @@ export function taskTextAt(
     try {
       const doc = decodeDocument(raw);
       let result: string | null = null;
-      visitQingjiTask(doc.content, targetIndex, (node) => {
+      visitQNoteTask(doc.content, targetIndex, (node) => {
         result = parseTaskDates(
           splitTaskTags(collectInlineText(node).trim()).text,
         ).text;
@@ -308,7 +308,7 @@ export function setTaskDatesInContent(
       const doc = decodeDocument(raw);
       const cloned: JSONContent = JSON.parse(JSON.stringify(doc.content));
       let changed = false;
-      visitQingjiTask(cloned, targetIndex, (node) => {
+      visitQNoteTask(cloned, targetIndex, (node) => {
         const attrs = { ...(node.attrs || {}) };
         if (clean.startDate) attrs.startDate = clean.startDate;
         else delete attrs.startDate;
@@ -441,7 +441,7 @@ function setTaskTagsInMarkdown(
   return null;
 }
 
-function setTaskTagsInQingji(
+function setTaskTagsInQNote(
   raw: string,
   targetIndex: number,
   tags: string[],
@@ -513,7 +513,7 @@ export function setTaskTagsInContent(
 ): string | null {
   const clean = normalizeTaskTags(tags);
   if (note.format === "qingji") {
-    return setTaskTagsInQingji(raw, targetIndex, clean);
+    return setTaskTagsInQNote(raw, targetIndex, clean);
   }
   return setTaskTagsInMarkdown(raw, targetIndex, clean);
 }
@@ -769,7 +769,7 @@ export function buildMeetingNoteTemplateDoc(info: {
 }
 
 /** 给 .qn 每日笔记追加一条空待办（优先复用最后一个 taskList，否则新建） */
-export function appendEmptyTaskToQingjiDoc(raw: string): {
+export function appendEmptyTaskToQNoteDoc(raw: string): {
   content: string;
   changed: boolean;
 } {
@@ -804,7 +804,7 @@ export function appendEmptyTaskToQingjiDoc(raw: string): {
 }
 
 /** 把汇总出来的条目（如当日随记）追加到 .qn 每日笔记中，自动跳过重复条目 */
-export function appendDailyReportToQingjiDoc(
+export function appendDailyReportToQNoteDoc(
   raw: string,
   blocks: DailyReportBlock[],
 ): { content: string; changed: boolean } {

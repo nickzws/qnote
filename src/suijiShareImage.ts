@@ -6,7 +6,7 @@
  * 只有单张高度超过安全上限（750×16000，约一万字）时才按内容分页，
  * 页脚标注 n/N，避免移动端 WebView 生成超大位图失败。
  */
-import { normalizeFeishuMarkdownLine, stripInlineSuijiTags } from "./suiji";
+import { normalizeFullWidthMarkdownLine, stripInlineSuijiTags } from "./suiji";
 
 export type SuijiShareThemeId =
   | "paper"
@@ -245,7 +245,7 @@ export function suijiPlainText(
   return content
     .split(/\r?\n/)
     .map((rawLine) => {
-      const line = normalizeFeishuMarkdownLine(rawLine).trimEnd();
+      const line = normalizeFullWidthMarkdownLine(rawLine).trimEnd();
       if (!line.trim()) return "";
       if (/^(?:---+|\*\*\*+|___+)$/.test(line.trim())) return "";
       const todo = line.match(/^\s*[-*+]\s+\[([ xX])\]\s+(.+)$/);
@@ -872,8 +872,8 @@ function drawCardPage(
   ctx.fillStyle = palette.footer;
   const footLabel =
     page.pageTotal > 1
-      ? `轻记 · 闪念 · ${page.pageIndex}/${page.pageTotal}`
-      : "轻记 · 闪念";
+      ? `QNote · 闪念 · ${page.pageIndex}/${page.pageTotal}`
+      : "QNote · 闪念";
   ctx.fillText(footLabel, left, footY);
 
   const mark = input.date.replace(/-/g, ".");
@@ -1105,7 +1105,7 @@ function drawTwitterPage(
   const left = padX;
   let y = padY;
 
-  // 1. 顶部作者栏（头像 + 名称 + 蓝标 + @handle + 右侧轻记标识）
+  // 1. 顶部作者栏（头像 + 名称 + 蓝标 + @handle + 右侧 QNote 标识）
   const avatarR = 28;
   const avatarCx = left + avatarR;
   const avatarCy = y + avatarR;
@@ -1128,7 +1128,7 @@ function drawTwitterPage(
   ctx.fillText("轻", avatarCx - glyphW / 2, avatarCy - 14);
 
   const nameX = left + avatarR * 2 + 16;
-  const nameText = "轻记";
+  const nameText = "QNote";
   ctx.font = `700 27px ${FONT_STACK}`;
   ctx.fillStyle = palette.ink;
   ctx.fillText(nameText, nameX, y + 2);

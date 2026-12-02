@@ -466,7 +466,7 @@ mod tests {
 
     #[test]
     fn l1_roundtrip_compresses_and_decodes() {
-        let sample = "{\"version\":1,\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"轻记笔记 L1 压缩信封测试内容，重复文本重复文本重复文本重复文本重复文本\"}]}]}";
+        let sample = "{\"version\":1,\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"QNote 笔记 L1 压缩信封测试内容，重复文本重复文本重复文本重复文本重复文本\"}]}]}";
         let encoded = encode_note_bytes(sample, None).expect("encode L1");
         assert!(encoded.starts_with(MAGIC));
         assert_eq!(encoded[5], FLAG_COMPRESSED);
@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn legacy_v1_plaintext_decodes_transparently() {
-        let legacy = r#"{"version":1,"body":"hello 轻记"}"#;
+        let legacy = r#"{"version":1,"body":"hello QNote"}"#;
         let (decoded, level) = decode_note_bytes(legacy.as_bytes(), None).expect("decode v1");
         assert_eq!(level, 0);
         assert_eq!(decoded, legacy);

@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "轻记",
+  "productName": "QNote",
   "version": "0.1.0",
   "identifier": "app.qingji.notes",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "轻记",
+        "title": "QNote",
         "width": 1280,
         "height": 860,
         "minWidth": 720,

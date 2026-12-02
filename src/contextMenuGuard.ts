@@ -433,7 +433,7 @@ function showMenu(x: number, y: number, state: SavedState) {
     menu.appendChild(button);
   }
 
-  // 挂载编辑器注册的块级自定义右键操作（如 Craft 风格合并块 / 拆开块）
+  // 挂载编辑器注册的块级自定义右键操作（如 现代风格合并块 / 拆开块）
   const extraProvider = extraActionsByHost.get(state.editable);
   const extraActions = extraProvider ? extraProvider() : [];
   if (extraActions.length > 0) {

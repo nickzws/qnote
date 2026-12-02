@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Editor } from "@tiptap/core";
 import type { EditorStyle } from "../model";
-import { CODE_LANGUAGES } from "../extensions/QingjiCodeBlock";
+import { CODE_LANGUAGES } from "../extensions/QNoteCodeBlock";
 import {
   EDITOR_FONT_PRESETS,
   INLINE_FONT_SIZE_OPTIONS,
@@ -53,7 +53,7 @@ const TEXT_COLORS_ROW_2 = [
 
 export function FormatPopover({
   editor,
-  isQingji,
+  isQNote,
   isInTable,
   contentWidth,
   onContentWidthChange,
@@ -85,7 +85,7 @@ export function FormatPopover({
   onActionComplete,
 }: {
   editor: Editor;
-  isQingji: boolean;
+  isQNote: boolean;
   isInTable: boolean;
   contentWidth: ContentWidth;
   onContentWidthChange: (width: ContentWidth) => void;
@@ -266,7 +266,7 @@ export function FormatPopover({
           <div className="qj-width-toggle" role="group" aria-label="排版风格">
             <button
               type="button"
-              title="轻记默认排版：柔和字距行距与手记质感"
+              title="QNote 默认排版：柔和字距行距与手记质感"
               className={editorStyle === "default" ? "active" : ""}
               onClick={() => onEditorStyleChange("default")}
             >
@@ -274,11 +274,11 @@ export function FormatPopover({
             </button>
             <button
               type="button"
-              title="飞书风格排版：更紧凑的文档密度与段落节奏"
-              className={editorStyle === "feishu" ? "active" : ""}
-              onClick={() => onEditorStyleChange("feishu")}
+              title="紧凑风格排版：更紧凑的文档密度与段落节奏"
+              className={editorStyle === "compact" ? "active" : ""}
+              onClick={() => onEditorStyleChange("compact")}
             >
-              飞书
+              紧凑
             </button>
           </div>
         </div>
@@ -344,7 +344,7 @@ export function FormatPopover({
               editor.isActive("paragraph") && !isCaption ? "active" : ""
             }
             onClick={() =>
-              isQingji
+              isQNote
                 ? editor.chain().focus().setCaptionStyle(false).run()
                 : editor.chain().focus().setParagraph().run()
             }
@@ -353,7 +353,7 @@ export function FormatPopover({
           </button>
           <button
             type="button"
-            disabled={!isQingji}
+            disabled={!isQNote}
             title="说明文字：较小浅色附注段落，适合图注或补充说明"
             className={isCaption ? "active" : ""}
             onClick={() => editor.chain().focus().setCaptionStyle(true).run()}
@@ -451,7 +451,7 @@ export function FormatPopover({
           </button>
         </div>
 
-        {isQingji && (
+        {isQNote && (
           <>
             <div className="qj-format-row-2">
               <button
@@ -520,7 +520,7 @@ export function FormatPopover({
         )}
       </div>
 
-      {isQingji && (
+      {isQNote && (
         <div className="qj-format-section">
           <div className="qj-format-color-head">
             <span className="qj-format-label">字体样式</span>
@@ -545,7 +545,7 @@ export function FormatPopover({
         </div>
       )}
 
-      {isQingji && (
+      {isQNote && (
         <div className="qj-format-section">
           <div className="qj-format-color-head">
             <span className="qj-format-label">字体大小</span>
@@ -591,7 +591,7 @@ export function FormatPopover({
         </div>
       )}
 
-      {isQingji && (
+      {isQNote && (
         <div className="qj-format-section">
           <div className="qj-format-color-head">
             <span className="qj-format-label">文字颜色</span>
@@ -699,7 +699,7 @@ export function FormatPopover({
             <ImageIcon size={14} />
             <span>插入图片</span>
           </button>
-          {isQingji && (
+          {isQNote && (
             <button
               type="button"
               title="插入表格：新建可调节列宽与对齐的数据表格"
@@ -729,7 +729,7 @@ export function FormatPopover({
               <span>代码块</span>
             </button>
           )}
-          {isQingji && onInsertFormula && (
+          {isQNote && onInsertFormula && (
             <button
               type="button"
               title="插入公式：输入 LaTeX 数学表达式并渲染"
@@ -738,7 +738,7 @@ export function FormatPopover({
               <span>公式</span>
             </button>
           )}
-          {isQingji && onInsertCallout && (
+          {isQNote && onInsertCallout && (
             <button
               type="button"
               title="插入提示块：带色带和图标的高亮提醒容器"
@@ -826,7 +826,7 @@ export function FormatPopover({
               拆开块
             </button>
           )}
-          {isQingji && isInTable && (
+          {isQNote && isInTable && (
             <>
               <button
                 type="button"

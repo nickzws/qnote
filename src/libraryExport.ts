@@ -14,7 +14,7 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
  * 整库导出为 Markdown 文件夹。
- * 轻记笔记转换为 .md，原本就是 Markdown 的笔记与附件按原结构复制；
+ * QNote 笔记转换为 .md，原本就是 Markdown 的笔记与附件按原结构复制；
  * 同名文件一律跳过，不覆盖导出目录里已有的内容。
  */
 export async function exportLibraryAsMarkdown(

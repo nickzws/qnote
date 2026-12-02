@@ -42,7 +42,7 @@ vi.mock("./storage", () => ({
 const sampleConfig: WebDavSyncConfig = {
   preset: "jianguoyun",
   serverUrl: "https://dav.jianguoyun.com/dav/",
-  remoteDir: "轻记",
+  remoteDir: "QNote",
   username: "test@example.com",
   password: "secret",
   autoSync: true,

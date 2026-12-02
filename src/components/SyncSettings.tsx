@@ -102,8 +102,8 @@ export function SyncSettings({
         </div>
 
         <p className="qj-settings-note">
-          轻记支持连接主流 CalDAV 服务器（iCloud、Google、Nextcloud、QNAP 等），
-          从手机/平板上的系统日历拉取日程，也可把轻记本地日程推送到远程。
+          QNote 支持连接主流 CalDAV 服务器（iCloud、Google、Nextcloud、QNAP 等），
+          从手机/平板上的系统日历拉取日程，也可把 QNote 本地日程推送到远程。
           不需要自建服务器，用你已经在用的那个账号即可。
         </p>
 

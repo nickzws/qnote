@@ -147,7 +147,7 @@ where
         pace_if_needed(url).await;
         let resp = make_req(client)
             .header(AUTHORIZATION, auth.clone())
-            .header(USER_AGENT, "Qingji/0.1.0 WebDAV")
+            .header(USER_AGENT, "QNote/0.1.0 WebDAV")
             .send()
             .await
             .map_err(map_http_error)?;
@@ -269,7 +269,7 @@ pub async fn test_connection(config: &WebDavConfig) -> Result<String, String> {
     let target_url = build_dir_url(config, &[])?;
     let propfind = reqwest::Method::from_bytes(b"PROPFIND").unwrap();
 
-    // 1. 直接探测目标同步目录（例如 /dav/轻记/）
+    // 1. 直接探测目标同步目录（例如 /dav/QNote/）
     let target_resp = send_with_retry(client, &auth, &target_url, |c| {
         c.request(propfind.clone(), &target_url)
             .header("Depth", "0")

@@ -1,6 +1,6 @@
 /* ==========================================================================
    Open-Artifact Aesthetic & Motion Layer — Mobile (Android)
-   Grounded in JimLiu/open-artifact + qingji-craft-design rules:
+   Grounded in JimLiu/open-artifact + qnote-design rules:
    pure crisp canvas, tactile hairline cards, frosted sticky bars & dock,
    spring bottom-sheets, and zero horizontal swipe conflicts.
    ========================================================================== */
@@ -26,7 +26,7 @@
   --border-strong: rgba(15, 23, 42, 0.13);
 }
 
-:root[data-theme="craft-dark"] .and-shell {
+:root[data-theme="qnote-dark"] .and-shell {
   --card: #1b1e25;
   --paper: #191c22;
   --panel: #181b21;
@@ -45,12 +45,12 @@
   background: var(--screen-bg);
 }
 
-:root[data-theme="craft-dark"] .and-note-shell,
-:root[data-theme="craft-dark"] .and-note-pane-host {
+:root[data-theme="qnote-dark"] .and-note-shell,
+:root[data-theme="qnote-dark"] .and-note-pane-host {
   background: var(--doc-bg, #14161b);
 }
 
-:root[data-theme="craft-dark"] .and-me-hero {
+:root[data-theme="qnote-dark"] .and-me-hero {
   background: linear-gradient(135deg, var(--green-tint), var(--card));
 }
 
@@ -311,7 +311,7 @@
   box-shadow: 0 3px 10px rgba(15, 23, 42, 0.18);
 }
 
-.and-shell .qj-mobile-feishu-dock {
+.and-shell .qj-mobile-compact-dock {
   background: color-mix(in srgb, var(--card) 90%, transparent);
   backdrop-filter: blur(18px) saturate(1.3);
   -webkit-backdrop-filter: blur(18px) saturate(1.3);

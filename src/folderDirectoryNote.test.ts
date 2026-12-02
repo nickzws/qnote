@@ -78,7 +78,7 @@ describe("文件夹目录笔记", () => {
     expect(saveCalls).toHaveLength(1);
     expect(saveCalls[0].content).toContain("F · 目录");
     expect(saveCalls[0].content).toContain("第一章");
-    expect(saveCalls[0].content).toContain("由轻记按文件夹内容生成");
+    expect(saveCalls[0].content).toContain("由 QNote 按文件夹内容生成");
     // 目录笔记不能把自己列进目录
     expect(saveCalls[0].content).not.toContain("目录.qn");
   });
@@ -94,7 +94,7 @@ describe("文件夹目录笔记", () => {
     expect(saveCalls).toHaveLength(afterFirst);
   });
 
-  it("同名但不是轻记生成的手写目录笔记不会被覆盖", async () => {
+  it("同名但不是 QNote 生成的手写目录笔记不会被覆盖", async () => {
     directoryNote = { content: "用户自己写的目录", revision: "r-user" };
     folderNotes = [
       ...folderNotes,

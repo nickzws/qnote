@@ -8,7 +8,7 @@ import { Markdown } from "@tiptap/markdown";
 import { Highlight } from "./extensions/Highlight";
 import { BlockStyle } from "./extensions/BlockStyle";
 import { mathFormula, renderLatexPreview } from "./extensions/MathFormula";
-import { QingjiCodeBlock } from "./extensions/QingjiCodeBlock";
+import { QNoteCodeBlock } from "./extensions/QNoteCodeBlock";
 import { emptyDocument } from "./model";
 
 if (!Range.prototype.getClientRects)
@@ -34,7 +34,7 @@ afterEach(async () => {
   if (typeof localStorage?.clear === "function") localStorage.clear();
 });
 
-describe("轻记编辑器增强能力", () => {
+describe("QNote 编辑器增强能力", () => {
   it("支持文字高亮并可导出纯文本 Markdown", () => {
     const e = new Editor({
       extensions: [StarterKit, Markdown, Highlight],
@@ -104,7 +104,7 @@ describe("轻记编辑器增强能力", () => {
       extensions: [
         StarterKit.configure({ codeBlock: false }),
         Markdown,
-        QingjiCodeBlock,
+        QNoteCodeBlock,
       ],
       content: {
         type: "doc",
@@ -112,7 +112,7 @@ describe("轻记编辑器增强能力", () => {
           {
             type: "codeBlock",
             attrs: { language: "go", showLineNumbers: true },
-            content: [{ type: "text", text: 'fmt.Println("轻记")' }],
+            content: [{ type: "text", text: 'fmt.Println("QNote")' }],
           },
         ],
       },
@@ -121,7 +121,7 @@ describe("轻记编辑器增强能力", () => {
     expect(block?.attrs?.language).toBe("go");
     expect(block?.attrs?.showLineNumbers).toBe(true);
     expect(e.getMarkdown()).toContain("```go");
-    expect(e.getMarkdown()).toContain('fmt.Println("轻记")');
+    expect(e.getMarkdown()).toContain('fmt.Println("QNote")');
     e.destroy();
   });
 
@@ -186,20 +186,20 @@ describe("轻记编辑器增强能力", () => {
     await act(async () => wideBtn.click());
     expect(host.querySelector(".paper-wide")).not.toBeNull();
 
-    // Default style has no Feishu class; switching to Feishu applies .paper-style-feishu
-    expect(host.querySelector(".paper-style-feishu")).toBeNull();
+    // Default style has no compact class; switching to compact applies .paper-style-compact
+    expect(host.querySelector(".paper-style-compact")).toBeNull();
     expect(
       host.querySelector(".paper")?.getAttribute("data-editor-style"),
     ).toBe("default");
-    const feishuBtn = await pickFormatBtn("飞书");
-    await act(async () => feishuBtn.click());
-    expect(host.querySelector(".paper-style-feishu")).not.toBeNull();
+    const compactBtn = await pickFormatBtn("紧凑");
+    await act(async () => compactBtn.click());
+    expect(host.querySelector(".paper-style-compact")).not.toBeNull();
     expect(
       host.querySelector(".paper")?.getAttribute("data-editor-style"),
-    ).toBe("feishu");
+    ).toBe("compact");
     const defaultStyleBtn = await pickFormatBtn("默认");
     await act(async () => defaultStyleBtn.click());
-    expect(host.querySelector(".paper-style-feishu")).toBeNull();
+    expect(host.querySelector(".paper-style-compact")).toBeNull();
 
     // Toggle edit lock
     const lockBtn = host.querySelector<HTMLButtonElement>(

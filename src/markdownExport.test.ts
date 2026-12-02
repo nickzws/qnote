@@ -5,7 +5,7 @@ import type { Note } from "./types";
 import {
   exportContentFor,
   exportPathFor,
-  qingjiToMarkdown,
+  qnoteToMarkdown,
 } from "./markdownExport";
 
 const document = (content: JSONContent[]) =>
@@ -35,7 +35,7 @@ describe("整库导出 Markdown", () => {
         ],
       },
     ]);
-    const markdown = qingjiToMarkdown(raw);
+    const markdown = qnoteToMarkdown(raw);
     expect(markdown).toContain("# 周记");
     expect(markdown).toContain("本周进展");
     expect(markdown).toContain("第一条");
@@ -55,7 +55,7 @@ describe("整库导出 Markdown", () => {
         ],
       },
     ]);
-    const markdown = qingjiToMarkdown(raw);
+    const markdown = qnoteToMarkdown(raw);
     expect(markdown).toContain("为什么要导出？");
     expect(markdown).toContain("为了数据能带走。");
   });
@@ -70,7 +70,7 @@ describe("整库导出 Markdown", () => {
         ],
       },
     ]);
-    const markdown = qingjiToMarkdown(raw);
+    const markdown = qnoteToMarkdown(raw);
     expect(markdown).toContain("> [!WARNING]");
     expect(markdown).toContain("> 注意备份");
   });
@@ -83,7 +83,7 @@ describe("整库导出 Markdown", () => {
         content: [{ type: "text", text: "const a = 1" }],
       },
     ]);
-    const markdown = qingjiToMarkdown(raw);
+    const markdown = qnoteToMarkdown(raw);
     expect(markdown).toContain("```ts");
     expect(markdown).toContain("const a = 1");
   });

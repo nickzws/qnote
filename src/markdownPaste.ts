@@ -43,7 +43,7 @@ function relativeNotePath(fromFolder: string, targetPath: string): string {
 }
 
 /**
- * Builds a resolver for Obsidian `[[wikilinks]]` against the notes currently
+ * Builds a resolver for 第三方 `[[wikilinks]]` 双链 against the notes currently
  * in the library. Returns a relative path if a matching note exists, or null.
  */
 export function buildWikiLinkResolver(
@@ -91,7 +91,7 @@ export function isInlineDataImageSrc(src: string): boolean {
 }
 
 export type MarkdownPreprocessOptions = {
-  /** Resolves an Obsidian wikilink target (without brackets/alias) to a relative note path, or null if not found. */
+  /** Resolves an wikilink target (without brackets/alias) to a relative note path, or null if not found. */
   resolveWikiLink?: (target: string) => string | null;
   /** When false (e.g. lightweight Suiji editor without TableKit), flatten GFM tables into readable lines. */
   supportsTable?: boolean;
@@ -294,7 +294,7 @@ export function shouldParseClipboardAsMarkdown(
 }
 
 /**
- * Preprocesses external Markdown (AI chats, Obsidian, Typora, VS Code) into
+ * Preprocesses external Markdown (AI chats and other editors) into
  * clean Markdown that parses reliably through `@tiptap/markdown`.
  */
 export function preprocessExternalMarkdown(
@@ -328,7 +328,7 @@ export function preprocessExternalMarkdown(
     return `$${trimmed}$`;
   });
 
-  // Obsidian embeds ![[image.png]] or ![[image.png|alt]]
+  // wiki embeds ![[image.png]] or ![[image.png|alt]]
   text = text.replace(/!\[\[([^\]\n]+)\]\]/g, (full, inner: string) => {
     const [rawTarget, rawAlias] = inner.split("|");
     const target = rawTarget.trim();
@@ -344,7 +344,7 @@ export function preprocessExternalMarkdown(
     return rawAlias?.trim() || target;
   });
 
-  // Obsidian wikilinks [[Note]] / [[Note|Alias]] / [[Note#Heading|Alias]]
+  // wikilinks [[Note]] / [[Note|Alias]] / [[Note#Heading|Alias]]
   text = text.replace(/\[\[([^\]\n]+)\]\]/g, (full, inner: string) => {
     const [rawTarget, rawAlias] = inner.split("|");
     const targetWithoutAnchor = rawTarget.split("#")[0].trim();
@@ -676,7 +676,7 @@ export function replaceImageSrcInEditor(
 
 /**
  * Parses an external Markdown string into schema-safe TipTap `JSONContent[]`
- * using the editor's `@tiptap/markdown` manager + Qingji post-processors.
+ * using the editor's `@tiptap/markdown` manager + QNote post-processors.
  */
 export function parseExternalMarkdownForEditor(
   editor: Editor,

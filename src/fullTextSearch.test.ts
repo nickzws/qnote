@@ -52,7 +52,7 @@ describe("fullTextSearch", () => {
   });
 
   it("counts mixed Chinese characters and English words accurately", () => {
-    const { words, minutes } = countWordsAndReadingTime("轻记 Qingji 本地笔记 v1");
+    const { words, minutes } = countWordsAndReadingTime("QNote 本地笔记应用 v1");
     expect(words).toBe(8); // 6 CJK + 2 Latin words
     expect(minutes).toBe(1);
     expect(countWordsAndReadingTime("")).toEqual({ words: 0, minutes: 0 });

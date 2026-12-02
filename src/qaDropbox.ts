@@ -15,7 +15,7 @@ import { Underline } from "./extensions/Underline";
 import { MemoryTape } from "./extensions/MemoryTape";
 import { BlockStyle } from "./extensions/BlockStyle";
 import { mathBlock, mathFormula } from "./extensions/MathFormula";
-import { QingjiCodeBlock } from "./extensions/QingjiCodeBlock";
+import { QNoteCodeBlock } from "./extensions/QNoteCodeBlock";
 import { ToggleBlock } from "./extensions/ToggleBlock";
 import { OutlineItem, OutlineList } from "./extensions/OutlineList";
 import { LeadingEmptyBlock } from "./extensions/LeadingEmptyBlock";
@@ -34,14 +34,14 @@ export type ParsedQAEntry = {
   answerMarkdown: string;
 };
 
-/** 标准可下载的轻记问答 Markdown 模板 */
-export const QA_TEMPLATE_MARKDOWN = `# 轻记问答导入模板
+/** 标准可下载的 QNote 问答 Markdown 模板 */
+export const QA_TEMPLATE_MARKDOWN = `# QNote 问答导入模板
 <!--
 使用说明：
 1. 每道题以 \`## Q: 问题内容\` 开头（也兼容 \`问：\`、\`Q:\` 等写法）。
 2. 问题下方直接写答案，支持完整 Markdown（加粗、列表、表格、代码块、$LaTeX$ 公式、> [!NOTE] 高亮块）。
 3. 不同题目之间可以用 \`---\` 分隔，也可以直接写下一条 \`## Q:\`。
-4. 将本文件上传到轻记「问答投递箱 → 批量导入」，或直接粘贴内容即可一键导入。
+4. 将本文件上传到 QNote「问答投递箱 → 批量导入」，或直接粘贴内容即可一键导入。
 -->
 
 ## Q: 什么是 Go 语言的 GMP 调度模型？
@@ -95,7 +95,7 @@ function getHeadlessMarkdownManager(): MarkdownManager {
         MemoryTape,
         InlineCode,
         BlockStyle,
-        QingjiCodeBlock,
+        QNoteCodeBlock,
         mathFormula(() => {}),
         mathBlock(() => {}),
         TaskList,
@@ -196,9 +196,9 @@ export function parseQAMarkdownBatch(raw: string): ParsedQAEntry[] {
 }
 
 /**
- * 将单条答案 Markdown 无头解析为轻记标准 `JSONContent[]` 块数组（供 QABlock.content 使用）。
+ * 将单条答案 Markdown 无头解析为 QNote 标准 `JSONContent[]` 块数组（供 QABlock.content 使用）。
  */
-export function answerMarkdownToQingjiBlocks(answerMd: string): JSONContent[] {
+export function answerMarkdownToQNoteBlocks(answerMd: string): JSONContent[] {
   const trimmed = answerMd.trim();
   if (!trimmed) return [{ type: "paragraph" }];
   try {
@@ -250,20 +250,20 @@ export function answerMarkdownToQingjiBlocks(answerMd: string): JSONContent[] {
 }
 
 /**
- * 将任意外部 Markdown 文本无损解析为轻记 `.qn` 文档 JSONContent（支持高亮块、表格、公式、待办、代码等）。
+ * 将任意外部 Markdown 文本无损解析为 QNote `.qn` 文档 JSONContent（支持高亮块、表格、公式、待办、代码等）。
  */
-export function markdownToQingjiDocContent(markdown: string): JSONContent {
+export function markdownToQNoteDocContent(markdown: string): JSONContent {
   return {
     type: "doc",
-    content: answerMarkdownToQingjiBlocks(markdown),
+    content: answerMarkdownToQNoteBlocks(markdown),
   };
 }
 
 /**
- * 将外部 Markdown 文本编码为唯一轻记 `.qn` 文档 JSON 字符串。
+ * 将外部 Markdown 文本编码为唯一 QNote `.qn` 文档 JSON 字符串。
  */
-export function encodeMarkdownAsQingjiDocument(markdown: string): string {
-  return encodeDocument(markdownToQingjiDocContent(markdown));
+export function encodeMarkdownAsQNoteDocument(markdown: string): string {
+  return encodeDocument(markdownToQNoteDocContent(markdown));
 }
 
 function isEmptyPlaceholderDoc(blocks: JSONContent[]): boolean {
@@ -294,7 +294,7 @@ function isEmptyPlaceholderDoc(blocks: JSONContent[]): boolean {
 /**
  * 将解析好的问答条目追加到 `.qn` 文档中，自动按问题标题去重并保留原有内容。
  */
-export function appendQABlocksToQingjiDoc(
+export function appendQABlocksToQNoteDoc(
   raw: string,
   entries: ParsedQAEntry[],
 ): {
@@ -339,7 +339,7 @@ export function appendQABlocksToQingjiDoc(
     newBlocks.push({
       type: "qaBlock",
       attrs: { question: q, collapsed: false },
-      content: answerMarkdownToQingjiBlocks(entry.answerMarkdown),
+      content: answerMarkdownToQNoteBlocks(entry.answerMarkdown),
     });
   }
 

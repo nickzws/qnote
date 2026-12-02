@@ -222,7 +222,7 @@ export async function openFloatingNoteWindow(
   return new Promise<boolean>((resolve) => {
     const win = new WebviewWindow(label, {
       url,
-      title: note.name || "轻记",
+      title: note.name || "QNote",
       width: 760,
       height: 680,
       minWidth: 420,

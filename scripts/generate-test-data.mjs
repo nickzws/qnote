@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 生成轻记完整测试数据：
+ * 生成QNote完整测试数据：
  * - TestData/ 下三个文件夹，每个文件夹 6 篇不同字数的富文本 .qn 笔记
  * - 随记/ 三个月闪念（2026-09 ~ 2026-11）
  * - Tasks/ 三个月任务库
@@ -1608,7 +1608,7 @@ function buildNoteDocument(note, articles, context, rng) {
   add(
     paragraph(
       [
-        textNode("本文是轻记的测试数据，主题为「"),
+        textNode("本文是QNote的测试数据，主题为「"),
         textNode(note.title, [{ type: "bold" }]),
         textNode("」。正文整理自公开百科条目，用于验证长文档、富文本样式与目录结构；"),
         textNode("字数目标为 " + note.lengthLabel + "。", [
@@ -2229,7 +2229,7 @@ function taskGroups(month) {
           { text: "完成《统计学》第 4-6 章习题", tags: ["学习", "数据"], dueDate: "2026-10-11", checked: true },
           { text: "整理一次设计系统分享的提纲", tags: ["设计", "学习"], startDate: "2026-10-14", dueDate: "2026-10-17", checked: true },
           { text: "阅读三篇关于用户留存的论文", tags: ["阅读", "研究"], dueDate: "2026-10-25", checked: false },
-          { text: "把课程笔记迁移到轻记", tags: ["学习", "复盘"], dueDate: "2026-10-30", checked: false },
+          { text: "把课程笔记迁移到QNote", tags: ["学习", "复盘"], dueDate: "2026-10-30", checked: false },
         ],
       },
       {
@@ -2533,7 +2533,7 @@ async function generateIndex(folderNoteFiles) {
   const blocks = [
     heading(1, "TestData 测试数据索引"),
     paragraph([
-      textNode("这是轻记的完整测试数据库，覆盖"),
+      textNode("这是QNote的完整测试数据库，覆盖"),
       textNode("长文档、富文本、闪念、任务、日历与标签", [
         { type: "bold" },
       ]),

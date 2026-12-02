@@ -1,5 +1,5 @@
 :root,
-:root[data-theme="craft-pure"] {
+:root[data-theme="qnote-pure"] {
   --ink: #181a20;
   --ink-soft: #3d4250;
   --muted: #6b7280;
@@ -71,7 +71,7 @@
   font-synthesis: none;
 }
 
-:root[data-theme="craft-iris"] {
+:root[data-theme="qnote-iris"] {
   --ink: #1a1826;
   --ink-soft: #3d3952;
   --muted: #6c6882;
@@ -97,7 +97,7 @@
   --shadow-cta: 0 4px 14px rgba(99, 91, 255, 0.24);
 }
 
-:root[data-theme="craft-sage"] {
+:root[data-theme="qnote-sage"] {
   --ink: #16211c;
   --ink-soft: #35473f;
   --muted: #62756c;
@@ -123,7 +123,7 @@
   --shadow-cta: 0 4px 14px rgba(22, 128, 91, 0.22);
 }
 
-:root[data-theme="craft-rose"] {
+:root[data-theme="qnote-rose"] {
   --ink: #23171d;
   --ink-soft: #4a3540;
   --muted: #7a6370;
@@ -149,7 +149,7 @@
   --shadow-cta: 0 4px 14px rgba(200, 62, 107, 0.22);
 }
 
-:root[data-theme="craft-dark"] {
+:root[data-theme="qnote-dark"] {
   --ink: #ecedf1;
   --ink-soft: #cfd4df;
   --muted: #939cad;
@@ -1553,7 +1553,7 @@ button:disabled {
   pointer-events: none;
 }
 
-/* ===== Code Block (Typora-like flat style) ===== */
+/* ===== Code Block (flat style) ===== */
 .qj-code-block {
   position: relative;
   background: var(--code-bg);
@@ -2946,7 +2946,7 @@ button:disabled {
   background: #ffffff;
   color: #0f172a;
 }
-[data-theme="craft-dark"] .error.qj-conflict-banner {
+[data-theme="qnote-dark"] .error.qj-conflict-banner {
   background: linear-gradient(
     180deg,
     rgba(69, 21, 24, 0.92) 0%,
@@ -2954,24 +2954,24 @@ button:disabled {
   );
   border-bottom-color: rgba(248, 113, 113, 0.22);
 }
-[data-theme="craft-dark"] .qj-conflict-banner-badge {
+[data-theme="qnote-dark"] .qj-conflict-banner-badge {
   background: rgba(248, 113, 113, 0.18);
   color: #fca5a5;
 }
-[data-theme="craft-dark"] .qj-conflict-banner-text {
+[data-theme="qnote-dark"] .qj-conflict-banner-text {
   color: #fecaca;
 }
-[data-theme="craft-dark"] .qj-conflict-confirm-note {
+[data-theme="qnote-dark"] .qj-conflict-confirm-note {
   background: rgba(251, 146, 60, 0.16);
   border-color: rgba(251, 146, 60, 0.28);
   color: #fdba74;
 }
-[data-theme="craft-dark"] .qj-conflict-btn.is-secondary {
+[data-theme="qnote-dark"] .qj-conflict-btn.is-secondary {
   background: rgba(255, 255, 255, 0.1);
   color: #f1f5f9;
   border-color: rgba(255, 255, 255, 0.18);
 }
-[data-theme="craft-dark"] .qj-conflict-btn.is-ghost {
+[data-theme="qnote-dark"] .qj-conflict-btn.is-ghost {
   background: rgba(255, 255, 255, 0.06);
   color: #cbd5e1;
   border-color: rgba(255, 255, 255, 0.14);
@@ -5145,8 +5145,8 @@ button:disabled {
   overflow: visible;
 }
 
-/* ===== Feishu Docs (飞书格式) Editor Typography Preset ===== */
-.paper-style-feishu {
+/* ===== 紧凑排版 Editor Typography Preset ===== */
+.paper-style-compact {
   font-family:
     -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue",
     "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
@@ -5154,16 +5154,16 @@ button:disabled {
   -moz-osx-font-smoothing: grayscale;
   color: #1f2329;
 }
-.paper-style-feishu.paper-standard {
+.paper-style-compact.paper-standard {
   max-width: 820px;
 }
-.paper-style-feishu.paper-narrow {
+.paper-style-compact.paper-narrow {
   max-width: 620px;
 }
-.paper-style-feishu.paper-wide {
+.paper-style-compact.paper-wide {
   max-width: 100%;
 }
-.paper-style-feishu .paper-title {
+.paper-style-compact .paper-title {
   font-size: 32px;
   font-weight: 600;
   line-height: 1.4;
@@ -5171,33 +5171,33 @@ button:disabled {
   color: #1f2329;
   margin: 0 0 16px;
 }
-.paper-style-feishu .paper-divider {
+.paper-style-compact .paper-divider {
   background: #dee0e3;
   margin-bottom: 24px;
 }
-.paper-style-feishu .prose {
+.paper-style-compact .prose {
   font-size: 16px;
   line-height: 1.75;
   letter-spacing: 0.01em;
   color: #1f2329;
 }
-.paper-style-feishu .prose p {
+.paper-style-compact .prose p {
   margin: 0 0 10px;
 }
-.paper-style-feishu .prose p:last-child {
+.paper-style-compact .prose p:last-child {
   margin-bottom: 0;
 }
-.paper-style-feishu .prose p.prose-caption {
+.paper-style-compact .prose p.prose-caption {
   font-size: 14px;
   line-height: 1.6;
   color: #646a73;
 }
-.paper-style-feishu .prose strong,
-.paper-style-feishu .prose b {
+.paper-style-compact .prose strong,
+.paper-style-compact .prose b {
   font-weight: 600;
   color: #1f2329;
 }
-.paper-style-feishu .prose h1 {
+.paper-style-compact .prose h1 {
   font-size: 26px;
   font-weight: 600;
   line-height: 1.4;
@@ -5205,34 +5205,34 @@ button:disabled {
   color: #1f2329;
   margin: 28px 0 10px;
 }
-.paper-style-feishu .prose h2 {
+.paper-style-compact .prose h2 {
   font-size: 22px;
   font-weight: 600;
   line-height: 1.42;
   color: #1f2329;
   margin: 24px 0 8px;
 }
-.paper-style-feishu .prose h3 {
+.paper-style-compact .prose h3 {
   font-size: 18px;
   font-weight: 600;
   line-height: 1.45;
   color: #1f2329;
   margin: 20px 0 6px;
 }
-.paper-style-feishu .prose h4 {
+.paper-style-compact .prose h4 {
   font-size: 16px;
   font-weight: 600;
   line-height: 1.5;
   color: #1f2329;
   margin: 16px 0 6px;
 }
-.paper-style-feishu .prose > h1:first-child,
-.paper-style-feishu .prose > h2:first-child,
-.paper-style-feishu .prose > h3:first-child,
-.paper-style-feishu .prose > h4:first-child {
+.paper-style-compact .prose > h1:first-child,
+.paper-style-compact .prose > h2:first-child,
+.paper-style-compact .prose > h3:first-child,
+.paper-style-compact .prose > h4:first-child {
   margin-top: 0;
 }
-.paper-style-feishu .prose blockquote {
+.paper-style-compact .prose blockquote {
   border-left: 3px solid #bbbfc4;
   border-radius: 0;
   background: transparent;
@@ -5240,13 +5240,13 @@ button:disabled {
   margin: 10px 0;
   color: #646a73;
 }
-.paper-style-feishu .prose blockquote p {
+.paper-style-compact .prose blockquote p {
   margin: 0 0 6px;
 }
-.paper-style-feishu .prose blockquote p:last-child {
+.paper-style-compact .prose blockquote p:last-child {
   margin-bottom: 0;
 }
-.paper-style-feishu .prose code {
+.paper-style-compact .prose code {
   background: #f2f3f5;
   border: 1px solid #dee0e3;
   color: #1f2329;
@@ -5257,7 +5257,7 @@ button:disabled {
     "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas,
     "Liberation Mono", monospace;
 }
-.paper-style-feishu .prose > pre {
+.paper-style-compact .prose > pre {
   background: #f5f6f7;
   border: 1px solid #dee0e3;
   border-radius: 8px;
@@ -5269,34 +5269,34 @@ button:disabled {
   color: #1f2329;
   font-family: var(--code-font);
 }
-.paper-style-feishu .prose > pre code {
+.paper-style-compact .prose > pre code {
   background: transparent;
   border: 0;
   padding: 0;
   font-size: inherit;
   color: inherit;
 }
-.paper-style-feishu .qj-code-block {
+.paper-style-compact .qj-code-block {
   background: #f5f6f7;
   border-radius: 9px;
   margin: 12px 0;
 }
-.paper-style-feishu .qj-code-lang select,
-.paper-style-feishu .qj-code-lang-arrow,
-.paper-style-feishu .qj-code-action-btn,
-.paper-style-feishu .qj-code-copy-btn,
-.paper-style-feishu .qj-code-gutter {
+.paper-style-compact .qj-code-lang select,
+.paper-style-compact .qj-code-lang-arrow,
+.paper-style-compact .qj-code-action-btn,
+.paper-style-compact .qj-code-copy-btn,
+.paper-style-compact .qj-code-gutter {
   color: #8f959e;
 }
-.paper-style-feishu .qj-code-action-btn:hover:not(:disabled),
-.paper-style-feishu .qj-code-copy-btn:hover {
+.paper-style-compact .qj-code-action-btn:hover:not(:disabled),
+.paper-style-compact .qj-code-copy-btn:hover {
   background: #ebedf0;
   color: #1f2329;
 }
-.paper-style-feishu .qj-code-pre {
+.paper-style-compact .qj-code-pre {
   color: #1f2329;
 }
-.paper-style-feishu .prose a {
+.paper-style-compact .prose a {
   color: #3370ff;
   text-decoration: none;
   border-bottom: 1px solid rgba(51, 112, 255, 0.35);
@@ -5304,61 +5304,61 @@ button:disabled {
     color 0.14s ease,
     border-color 0.14s ease;
 }
-.paper-style-feishu .prose a:hover {
+.paper-style-compact .prose a:hover {
   color: #245bdb;
   border-bottom-color: #245bdb;
 }
-.paper-style-feishu .prose hr {
+.paper-style-compact .prose hr {
   border-top: 1px solid #dee0e3;
   margin: 20px 0;
 }
-.paper-style-feishu .prose ul,
-.paper-style-feishu .prose ol {
+.paper-style-compact .prose ul,
+.paper-style-compact .prose ol {
   padding-left: 24px;
   margin: 6px 0 10px;
 }
-.paper-style-feishu .prose ul ul,
-.paper-style-feishu .prose ul ol,
-.paper-style-feishu .prose ol ul,
-.paper-style-feishu .prose ol ol {
+.paper-style-compact .prose ul ul,
+.paper-style-compact .prose ul ol,
+.paper-style-compact .prose ol ul,
+.paper-style-compact .prose ol ol {
   margin: 4px 0;
 }
-.paper-style-feishu .prose li {
+.paper-style-compact .prose li {
   margin: 4px 0;
   line-height: 1.75;
 }
-.paper-style-feishu .prose li::marker {
+.paper-style-compact .prose li::marker {
   color: #3370ff;
 }
-.paper-style-feishu .prose li > p {
+.paper-style-compact .prose li > p {
   margin: 0 0 4px;
 }
-.paper-style-feishu .prose li > p:last-child {
+.paper-style-compact .prose li > p:last-child {
   margin-bottom: 0;
 }
-.paper-style-feishu .prose ul[data-type="taskList"] {
+.paper-style-compact .prose ul[data-type="taskList"] {
   padding-left: 0;
   margin: 6px 0 12px;
   gap: 6px;
 }
-.paper-style-feishu .prose ul[data-type="taskList"] li,
-.paper-style-feishu .prose li[data-checked],
-.paper-style-feishu .prose li[data-type="taskItem"] {
+.paper-style-compact .prose ul[data-type="taskList"] li,
+.paper-style-compact .prose li[data-checked],
+.paper-style-compact .prose li[data-type="taskItem"] {
   gap: 10px;
 }
-.paper-style-feishu .prose ul[data-type="taskList"] li > label,
-.paper-style-feishu .prose li[data-checked] > label,
-.paper-style-feishu .prose li[data-type="taskItem"] > label {
+.paper-style-compact .prose ul[data-type="taskList"] li > label,
+.paper-style-compact .prose li[data-checked] > label,
+.paper-style-compact .prose li[data-type="taskItem"] > label {
   margin-top: 6px;
 }
-.paper-style-feishu
+.paper-style-compact
   .prose
   ul[data-type="taskList"]
   li
   > label
   input[type="checkbox"],
-.paper-style-feishu .prose li[data-checked] > label input[type="checkbox"],
-.paper-style-feishu
+.paper-style-compact .prose li[data-checked] > label input[type="checkbox"],
+.paper-style-compact
   .prose
   li[data-type="taskItem"]
   > label
@@ -5368,36 +5368,36 @@ button:disabled {
   border-radius: 4px;
   border: 1.5px solid #bbbfc4;
 }
-.paper-style-feishu
+.paper-style-compact
   .prose
   ul[data-type="taskList"]
   li
   > label
   input[type="checkbox"]:hover,
-.paper-style-feishu
+.paper-style-compact
   .prose
   li[data-checked]
   > label
   input[type="checkbox"]:hover,
-.paper-style-feishu
+.paper-style-compact
   .prose
   li[data-type="taskItem"]
   > label
   input[type="checkbox"]:hover {
   border-color: #3370ff;
 }
-.paper-style-feishu
+.paper-style-compact
   .prose
   ul[data-type="taskList"]
   li
   > label
   input[type="checkbox"]:checked,
-.paper-style-feishu
+.paper-style-compact
   .prose
   li[data-checked]
   > label
   input[type="checkbox"]:checked,
-.paper-style-feishu
+.paper-style-compact
   .prose
   li[data-type="taskItem"]
   > label
@@ -5405,31 +5405,31 @@ button:disabled {
   background-color: #3370ff;
   border-color: #3370ff;
 }
-.paper-style-feishu .prose ul[data-type="taskList"] li > div,
-.paper-style-feishu .prose li[data-checked] > div,
-.paper-style-feishu .prose li[data-type="taskItem"] > div {
+.paper-style-compact .prose ul[data-type="taskList"] li > div,
+.paper-style-compact .prose li[data-checked] > div,
+.paper-style-compact .prose li[data-type="taskItem"] > div {
   line-height: 1.75;
 }
-.paper-style-feishu .prose li[data-checked="true"] > div,
-.paper-style-feishu .prose li[data-type="taskItem"][data-checked="true"] > div {
+.paper-style-compact .prose li[data-checked="true"] > div,
+.paper-style-compact .prose li[data-type="taskItem"][data-checked="true"] > div {
   color: #8f959e;
 }
-.paper-style-feishu .prose table {
+.paper-style-compact .prose table {
   margin: 14px 0;
   font-size: 14px;
   line-height: 1.6;
 }
-.paper-style-feishu .prose th,
-.paper-style-feishu .prose td {
+.paper-style-compact .prose th,
+.paper-style-compact .prose td {
   border: 1px solid #dee0e3;
   padding: 8px 12px;
 }
-.paper-style-feishu .prose th {
+.paper-style-compact .prose th {
   background: #f5f6f7;
   color: #1f2329;
   font-weight: 600;
 }
-.paper-style-feishu .prose aside[data-callout] {
+.paper-style-compact .prose aside[data-callout] {
   background: #f0f4ff;
   border: 1px solid #d6e4ff;
   border-radius: 8px;
@@ -5439,43 +5439,43 @@ button:disabled {
   font-size: 15px;
   line-height: 1.7;
 }
-.paper-style-feishu .prose aside[data-callout]::before {
+.paper-style-compact .prose aside[data-callout]::before {
   font-size: 13px;
   font-weight: 600;
   color: #3370ff;
   margin-bottom: 4px;
 }
-.paper-style-feishu .prose aside[data-callout="warning"] {
+.paper-style-compact .prose aside[data-callout="warning"] {
   background: #fff7e6;
   border-color: #ffe7ba;
   color: #1f2329;
 }
-.paper-style-feishu .prose aside[data-callout="warning"]::before {
+.paper-style-compact .prose aside[data-callout="warning"]::before {
   color: #d46b08;
 }
-.paper-style-feishu .prose aside[data-callout="caution"] {
+.paper-style-compact .prose aside[data-callout="caution"] {
   background: #fff1f0;
   border-color: #ffccc7;
   color: #1f2329;
 }
-.paper-style-feishu .prose aside[data-callout="caution"]::before {
+.paper-style-compact .prose aside[data-callout="caution"]::before {
   color: #cf1322;
 }
-.paper-style-feishu .prose aside[data-callout="important"] {
+.paper-style-compact .prose aside[data-callout="important"] {
   background: #f9f0ff;
   border-color: #efdbff;
   color: #1f2329;
 }
-.paper-style-feishu .prose aside[data-callout="important"]::before {
+.paper-style-compact .prose aside[data-callout="important"]::before {
   color: #722ed1;
 }
-.paper-style-feishu .note-image {
+.paper-style-compact .note-image {
   margin: 12px 0;
 }
-.paper-style-feishu .note-image img {
+.paper-style-compact .note-image img {
   border-radius: 6px;
 }
-.paper-style-feishu .source {
+.paper-style-compact .source {
   color: #1f2329;
   font:
     14px/1.75 "JetBrains Mono",
@@ -7381,7 +7381,7 @@ button:disabled {
   color: var(--faint);
 }
 
-/* 桌面端 Craft 风格右侧滑出分享预览抽屉（无全屏遮罩，不遮挡左侧闪念详情） */
+/* 桌面端 现代风格右侧滑出分享预览抽屉（无全屏遮罩，不遮挡左侧闪念详情） */
 @keyframes qj-suiji-share-slide-in {
   from {
     transform: translateX(24px);
@@ -8105,7 +8105,7 @@ button:disabled {
   }
 }
 
-/* ===== Typora-style Unified Sidebar Toggle (文件 ⇄ 目录) ===== */
+/* ===== Unified Sidebar Toggle (文件 ⇄ 目录) ===== */
 .qj-sidebar-mode-toggle {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -11252,7 +11252,7 @@ body.qj-resizing {
   transition: transform 0.14s ease;
 }
 
-/* Top Topic Filter Bar — compact flomo-style inline topic tags */
+/* Top Topic Filter Bar — compact inline topic tags */
 .qj-suiji-tag-pills {
   display: flex;
   align-items: center;
@@ -11826,7 +11826,7 @@ body.qj-resizing {
   border-radius: 18px;
   box-shadow: var(--shadow-float);
 }
-/* ---- Craft 风格设置页面 ---- */
+/* ---- 现代风格设置页面 ---- */
 .qj-settings-app {
   flex: 1;
   min-height: 0;
@@ -11985,7 +11985,7 @@ body.qj-resizing {
 }
 
 /* Dark theme nav adjustments */
-:root[data-theme="craft-dark"] .qj-settings-nav {
+:root[data-theme="qnote-dark"] .qj-settings-nav {
   background: color-mix(in srgb, var(--bg) 40%, transparent);
 }
 
@@ -12558,57 +12558,57 @@ body.qj-resizing {
 }
 
 /* Dark theme adjustments for Suiji & global tag badges */
-:root[data-theme="craft-dark"] .qj-suiji-tag-pill[data-tag-color="mint"],
-:root[data-theme="craft-dark"] .qj-suiji-tag-banner-badge[data-tag-color="mint"],
-:root[data-theme="craft-dark"] .qj-suiji-tag-quick-btn[data-tag-color="mint"],
-:root[data-theme="craft-dark"] .qj-suiji-filter-pill[data-tag-color="mint"]:not(.active):hover,
-:root[data-theme="craft-dark"] .qj-tag-chip[data-tag-color="mint"] {
+:root[data-theme="qnote-dark"] .qj-suiji-tag-pill[data-tag-color="mint"],
+:root[data-theme="qnote-dark"] .qj-suiji-tag-banner-badge[data-tag-color="mint"],
+:root[data-theme="qnote-dark"] .qj-suiji-tag-quick-btn[data-tag-color="mint"],
+:root[data-theme="qnote-dark"] .qj-suiji-filter-pill[data-tag-color="mint"]:not(.active):hover,
+:root[data-theme="qnote-dark"] .qj-tag-chip[data-tag-color="mint"] {
   background: rgba(16, 185, 129, 0.16);
   border-color: rgba(16, 185, 129, 0.32);
   color: #6ee7b7;
 }
-:root[data-theme="craft-dark"] .qj-suiji-tag-pill[data-tag-color="iris"],
-:root[data-theme="craft-dark"] .qj-suiji-tag-banner-badge[data-tag-color="iris"],
-:root[data-theme="craft-dark"] .qj-suiji-filter-pill[data-tag-color="iris"]:not(.active):hover,
-:root[data-theme="craft-dark"] .qj-tag-chip[data-tag-color="iris"] {
+:root[data-theme="qnote-dark"] .qj-suiji-tag-pill[data-tag-color="iris"],
+:root[data-theme="qnote-dark"] .qj-suiji-tag-banner-badge[data-tag-color="iris"],
+:root[data-theme="qnote-dark"] .qj-suiji-filter-pill[data-tag-color="iris"]:not(.active):hover,
+:root[data-theme="qnote-dark"] .qj-tag-chip[data-tag-color="iris"] {
   background: rgba(124, 58, 237, 0.2);
   border-color: rgba(124, 58, 237, 0.36);
   color: #c4b5fd;
 }
-:root[data-theme="craft-dark"] .qj-suiji-tag-pill[data-tag-color="rose"],
-:root[data-theme="craft-dark"] .qj-suiji-tag-banner-badge[data-tag-color="rose"],
-:root[data-theme="craft-dark"] .qj-suiji-filter-pill[data-tag-color="rose"]:not(.active):hover,
-:root[data-theme="craft-dark"] .qj-tag-chip[data-tag-color="rose"] {
+:root[data-theme="qnote-dark"] .qj-suiji-tag-pill[data-tag-color="rose"],
+:root[data-theme="qnote-dark"] .qj-suiji-tag-banner-badge[data-tag-color="rose"],
+:root[data-theme="qnote-dark"] .qj-suiji-filter-pill[data-tag-color="rose"]:not(.active):hover,
+:root[data-theme="qnote-dark"] .qj-tag-chip[data-tag-color="rose"] {
   background: rgba(236, 72, 153, 0.18);
   border-color: rgba(236, 72, 153, 0.34);
   color: #f9a8d4;
 }
-:root[data-theme="craft-dark"] .qj-suiji-tag-pill[data-tag-color="amber"],
-:root[data-theme="craft-dark"] .qj-suiji-tag-banner-badge[data-tag-color="amber"],
-:root[data-theme="craft-dark"] .qj-suiji-filter-pill[data-tag-color="amber"]:not(.active):hover,
-:root[data-theme="craft-dark"] .qj-tag-chip[data-tag-color="amber"] {
+:root[data-theme="qnote-dark"] .qj-suiji-tag-pill[data-tag-color="amber"],
+:root[data-theme="qnote-dark"] .qj-suiji-tag-banner-badge[data-tag-color="amber"],
+:root[data-theme="qnote-dark"] .qj-suiji-filter-pill[data-tag-color="amber"]:not(.active):hover,
+:root[data-theme="qnote-dark"] .qj-tag-chip[data-tag-color="amber"] {
   background: rgba(245, 158, 11, 0.16);
   border-color: rgba(245, 158, 11, 0.32);
   color: #fcd34d;
 }
-:root[data-theme="craft-dark"] .qj-suiji-tag-pill[data-tag-color="cyan"],
-:root[data-theme="craft-dark"] .qj-suiji-tag-banner-badge[data-tag-color="cyan"],
-:root[data-theme="craft-dark"] .qj-suiji-filter-pill[data-tag-color="cyan"]:not(.active):hover,
-:root[data-theme="craft-dark"] .qj-tag-chip[data-tag-color="cyan"] {
+:root[data-theme="qnote-dark"] .qj-suiji-tag-pill[data-tag-color="cyan"],
+:root[data-theme="qnote-dark"] .qj-suiji-tag-banner-badge[data-tag-color="cyan"],
+:root[data-theme="qnote-dark"] .qj-suiji-filter-pill[data-tag-color="cyan"]:not(.active):hover,
+:root[data-theme="qnote-dark"] .qj-tag-chip[data-tag-color="cyan"] {
   background: rgba(6, 182, 212, 0.16);
   border-color: rgba(6, 182, 212, 0.32);
   color: #67e8f9;
 }
-:root[data-theme="craft-dark"] .qj-suiji-tag-pill[data-tag-color="coral"],
-:root[data-theme="craft-dark"] .qj-suiji-tag-banner-badge[data-tag-color="coral"],
-:root[data-theme="craft-dark"] .qj-suiji-filter-pill[data-tag-color="coral"]:not(.active):hover,
-:root[data-theme="craft-dark"] .qj-tag-chip[data-tag-color="coral"] {
+:root[data-theme="qnote-dark"] .qj-suiji-tag-pill[data-tag-color="coral"],
+:root[data-theme="qnote-dark"] .qj-suiji-tag-banner-badge[data-tag-color="coral"],
+:root[data-theme="qnote-dark"] .qj-suiji-filter-pill[data-tag-color="coral"]:not(.active):hover,
+:root[data-theme="qnote-dark"] .qj-tag-chip[data-tag-color="coral"] {
   background: rgba(239, 68, 68, 0.18);
   border-color: rgba(239, 68, 68, 0.34);
   color: #fca5a5;
 }
-:root[data-theme="craft-dark"] .qj-suiji-pill-dot-trigger:hover,
-:root[data-theme="craft-dark"] .qj-suiji-tag-level-dot-btn:hover {
+:root[data-theme="qnote-dark"] .qj-suiji-pill-dot-trigger:hover,
+:root[data-theme="qnote-dark"] .qj-suiji-tag-level-dot-btn:hover {
   background: rgba(255, 255, 255, 0.1);
 }
 
@@ -12924,7 +12924,7 @@ textarea {
   margin: 4px 2px;
 }
 
-/* ===== Craft-Style Block Drag Drop Indicator & wolai '+' Insert Handle ===== */
+/* ===== Modern Block Drag Drop Indicator & '+' Insert Handle ===== */
 .qj-block-handle {
   cursor: grab;
   touch-action: none;
@@ -13147,7 +13147,7 @@ body.qj-is-dragging-block * {
   }
 }
 
-/* ===== Focus Writing Mode (写作模式) & wolai Fullscreen Presentation Mode (展示模式) ===== */
+/* ===== Focus Writing Mode (写作模式) & Fullscreen Presentation Mode (展示模式) ===== */
 .app.is-writing-mode {
   grid-template-columns: 1fr;
 }
@@ -14870,11 +14870,11 @@ button.qj-tag-chip.active {
    —— 集中覆盖上面的历史规则，便于整体回滚与后续收敛到设计 token
    ========================================================================== */
 
-/* 强调色上的文字：craft-dark 的 --accent 是浅蓝，白字对比度仅约 2.4:1 */
+/* 强调色上的文字：qnote-dark 的 --accent 是浅蓝，白字对比度仅约 2.4:1 */
 :root {
   --on-accent: #ffffff;
 }
-:root[data-theme="craft-dark"] {
+:root[data-theme="qnote-dark"] {
   --on-accent: #10141c;
 }
 .qj-polish-apply,
@@ -14885,10 +14885,10 @@ button.qj-tag-chip.active {
 }
 
 /* 暗色主题 + 写作/演示模式：硬编码白底 + 浅色 --ink 会让整页文字不可读 */
-:root[data-theme="craft-dark"] .document.is-writing-mode,
-:root[data-theme="craft-dark"] .document.is-presentation-mode,
-:root[data-theme="craft-dark"] .document.is-writing-mode .paper-sheet,
-:root[data-theme="craft-dark"] .document.is-presentation-mode .paper-sheet {
+:root[data-theme="qnote-dark"] .document.is-writing-mode,
+:root[data-theme="qnote-dark"] .document.is-presentation-mode,
+:root[data-theme="qnote-dark"] .document.is-writing-mode .paper-sheet,
+:root[data-theme="qnote-dark"] .document.is-presentation-mode .paper-sheet {
   background: var(--card);
 }
 
@@ -14897,7 +14897,7 @@ button.qj-tag-chip.active {
 .qj-tag-picker-budget.full {
   color: var(--red-pen);
 }
-:root[data-theme="craft-dark"] .qj-search-result mark {
+:root[data-theme="qnote-dark"] .qj-search-result mark {
   background: rgba(96, 165, 250, 0.3);
   color: var(--ink);
 }
@@ -16956,7 +16956,7 @@ textarea,
   -webkit-backdrop-filter: blur(3px) saturate(112%);
   animation: qj-dialog-backdrop-in 0.16s ease-out;
 }
-:root[data-theme="craft-dark"] .qj-dialog-backdrop {
+:root[data-theme="qnote-dark"] .qj-dialog-backdrop {
   background: color-mix(in srgb, #04070d 52%, transparent);
 }
 @keyframes qj-dialog-backdrop-in {
@@ -16986,7 +16986,7 @@ textarea,
     inset 0 1px 0 rgba(255, 255, 255, 0.65);
   animation: qj-dialog-in 0.24s cubic-bezier(0.16, 1, 0.3, 1);
 }
-:root[data-theme="craft-dark"] .qj-dialog {
+:root[data-theme="qnote-dark"] .qj-dialog {
   box-shadow:
     0 1px 2px rgba(0, 0, 0, 0.4),
     0 18px 36px -12px rgba(0, 0, 0, 0.5),
@@ -17354,16 +17354,16 @@ textarea,
   border-color: var(--red-pen);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--red-pen) 12%, transparent);
 }
-:root[data-theme="craft-dark"] .qj-dialog-btn.is-primary {
+:root[data-theme="qnote-dark"] .qj-dialog-btn.is-primary {
   color: #0a1220;
   text-shadow: none;
 }
-:root[data-theme="craft-dark"] .qj-dialog-btn.is-primary:hover:not(:disabled) {
+:root[data-theme="qnote-dark"] .qj-dialog-btn.is-primary:hover:not(:disabled) {
   color: #060b14;
 }
 
 /* =========================================================
-   Craft-style Sidebar & Workspace Polish
+   Modern Sidebar & Workspace Polish
    ========================================================= */
 
 /* 内容卡片与侧栏贴合：去掉右侧内容页左侧的灰色空隙 */
@@ -17444,7 +17444,7 @@ textarea,
   background: color-mix(in srgb, var(--ink) 5%, transparent);
 }
 
-/* ---- 一级菜单：Craft 式竖向列表，中性选中态 ---- */
+/* ---- 一级菜单：现代式竖向列表，中性选中态 ---- */
 .sidebar .qj-primary-nav {
   margin: 0 0 8px;
   gap: 0;
@@ -18129,7 +18129,7 @@ body.qj-resizing .qj-sidebar-resizer::before {
   background: var(--accent);
 }
 
-/* ===== Daily Hub Main Pane (Craft-inspired, unified theme tokens) ===== */
+/* ===== Daily Hub Main Pane (Modern, unified theme tokens) ===== */
 .qj-daily-hub {
   height: 100%;
   overflow-y: auto;
@@ -18655,7 +18655,7 @@ body.qj-resizing .qj-sidebar-resizer::before {
 }
 
 
-/* ===== Typora-style Bottom-Left Library Operations Popover ===== */
+/* ===== Bottom-Left Library Operations Popover ===== */
 .qj-sidebar-footer-split {
   display: flex;
   align-items: center;
@@ -19421,7 +19421,7 @@ body.qj-resizing .qj-sidebar-resizer::before {
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
   pointer-events: none;
 }
-:root[data-theme="craft-dark"] .qj-outline-hover-tip {
+:root[data-theme="qnote-dark"] .qj-outline-hover-tip {
   background: var(--card);
   border-color: var(--border);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
@@ -19704,7 +19704,7 @@ body.qj-resizing .qj-sidebar-resizer::before {
   color: var(--accent-deep);
 }
 
-/* ===== Craft 锚定式父子统一目录树 ===== */
+/* ===== 锚定式父子统一目录树 ===== */
 .qj-doc-root-anchor {
   display: flex;
   align-items: center;
@@ -20665,26 +20665,26 @@ body.qj-resizing .qj-sidebar-resizer::before {
   background: rgba(225, 29, 72, 0.12);
   color: #be123c;
 }
-[data-theme="craft-dark"] .qj-tab-group-tab {
+[data-theme="qnote-dark"] .qj-tab-group-tab {
   background: rgba(var(--qj-tab-rgb), 0.11);
 }
-[data-theme="craft-dark"] .qj-tab-group-tab:hover {
+[data-theme="qnote-dark"] .qj-tab-group-tab:hover {
   background: rgba(var(--qj-tab-rgb), 0.17);
 }
-[data-theme="craft-dark"] .qj-tab-group-tab.is-active {
+[data-theme="qnote-dark"] .qj-tab-group-tab.is-active {
   background: color-mix(
     in srgb,
     rgb(var(--qj-tab-rgb)) 18%,
     var(--card, #1d2029)
   );
 }
-[data-theme="craft-dark"] .qj-tab-group-tab-count.is-done,
-[data-theme="craft-dark"] .qj-tab-group-tab-count[data-task-state="done"] {
+[data-theme="qnote-dark"] .qj-tab-group-tab-count.is-done,
+[data-theme="qnote-dark"] .qj-tab-group-tab-count[data-task-state="done"] {
   background: rgba(74, 222, 128, 0.16);
   color: #4ade80;
 }
-[data-theme="craft-dark"] .qj-tab-group-tab-count.is-todo,
-[data-theme="craft-dark"] .qj-tab-group-tab-count[data-task-state="todo"] {
+[data-theme="qnote-dark"] .qj-tab-group-tab-count.is-todo,
+[data-theme="qnote-dark"] .qj-tab-group-tab-count[data-task-state="todo"] {
   background: rgba(251, 113, 133, 0.18);
   color: #fda4af;
 }
@@ -21055,7 +21055,7 @@ body.qj-resizing .qj-sidebar-resizer::before {
   cursor: pointer;
 }
 
-/* 5. Mermaid Preview inside QingjiCodeBlock */
+/* 5. Mermaid Preview inside QNoteCodeBlock */
 .qj-mermaid-toggle {
   width: auto !important;
   padding: 0 8px !important;
@@ -21609,7 +21609,7 @@ body.qj-resizing .qj-sidebar-resizer::before {
 }
 
 
-/* ===== Craft-Style Editor & QA Typography System (Font Presets, Font Size, Text Color) ===== */
+/* ===== Modern Editor & QA Typography System (Font Presets, Font Size, Text Color) ===== */
 .paper .prose,
 .paper .prose .qa-block-content,
 .paper .prose .qa-question-preview,
@@ -21761,7 +21761,7 @@ body.qj-resizing .qj-sidebar-resizer::before {
   background: linear-gradient(135deg, #181a20 50%, #e5e7eb 50%) !important;
 }
 
-/* macOS Settings -> 编辑器排版: Craft-Style Font Preset Cards, Size & Color */
+/* macOS Settings -> 编辑器排版: Modern Font Preset Cards, Size & Color */
 .qj-font-preset-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
@@ -22410,28 +22410,28 @@ body.qj-resizing .qj-sidebar-resizer::before {
 }
 
 /* 暗色主题：降低明度、保留纸感 */
-:root[data-theme="craft-dark"] .qj-memory-tape {
+:root[data-theme="qnote-dark"] .qj-memory-tape {
   --tape-bg: #3a342a;
   --tape-border: #514736;
   --tape-ink: #d9c9a8;
   --tape-tint: rgba(239, 230, 214, 0.16);
 }
 
-:root[data-theme="craft-dark"] .qj-memory-tape[data-tape-color="gray"] {
+:root[data-theme="qnote-dark"] .qj-memory-tape[data-tape-color="gray"] {
   --tape-bg: #33383d;
   --tape-border: #464d54;
   --tape-ink: #c2c9d1;
   --tape-tint: rgba(227, 231, 235, 0.14);
 }
 
-:root[data-theme="craft-dark"] .qj-memory-tape[data-tape-color="sage"] {
+:root[data-theme="qnote-dark"] .qj-memory-tape[data-tape-color="sage"] {
   --tape-bg: #2f3a2b;
   --tape-border: #44523d;
   --tape-ink: #bcd0b1;
   --tape-tint: rgba(220, 232, 213, 0.14);
 }
 
-:root[data-theme="craft-dark"] .qj-memory-tape[data-tape-color="pink"] {
+:root[data-theme="qnote-dark"] .qj-memory-tape[data-tape-color="pink"] {
   --tape-bg: #3b2e33;
   --tape-border: #523d44;
   --tape-ink: #e4c2cb;
@@ -22439,9 +22439,9 @@ body.qj-resizing .qj-sidebar-resizer::before {
 }
 
 /* 暗色下减弱斜纹，避免“警示带”观感 */
-:root[data-theme="craft-dark"] .qj-memory-tape[data-memory-tape="cover"],
-:root[data-theme="craft-dark"] .qj-memory-tape[data-memory-tape="cloze"],
-:root[data-theme="craft-dark"] .qj-memory-tape[data-tape-peek="cloze"] {
+:root[data-theme="qnote-dark"] .qj-memory-tape[data-memory-tape="cover"],
+:root[data-theme="qnote-dark"] .qj-memory-tape[data-memory-tape="cloze"],
+:root[data-theme="qnote-dark"] .qj-memory-tape[data-tape-peek="cloze"] {
   background-image: repeating-linear-gradient(
     115deg,
     rgba(255, 255, 255, 0.09) 0 1px,
@@ -22449,7 +22449,7 @@ body.qj-resizing .qj-sidebar-resizer::before {
   );
 }
 
-:root[data-theme="craft-dark"] .qj-memory-tape[data-memory-tape="transparent"] {
+:root[data-theme="qnote-dark"] .qj-memory-tape[data-memory-tape="transparent"] {
   background-image: repeating-linear-gradient(
     -45deg,
     rgba(255, 255, 255, 0.12) 0 5px,
@@ -23422,18 +23422,18 @@ body.qj-resizing .qj-sidebar-resizer::before {
   background: #92400e;
 }
 
-:root[data-theme="craft-dark"] .qj-draft-banner {
+:root[data-theme="qnote-dark"] .qj-draft-banner {
   background: rgba(180, 83, 9, 0.18);
   border-color: rgba(251, 191, 36, 0.32);
   color: #fcd34d;
 }
 
-:root[data-theme="craft-dark"] .qj-draft-banner-btn {
+:root[data-theme="qnote-dark"] .qj-draft-banner-btn {
   border-color: rgba(251, 191, 36, 0.32);
   color: #fcd34d;
 }
 
-:root[data-theme="craft-dark"] .qj-draft-banner-btn.is-primary {
+:root[data-theme="qnote-dark"] .qj-draft-banner-btn.is-primary {
   background: #d97706;
   border-color: #d97706;
   color: #1f2937;
@@ -24628,7 +24628,7 @@ body.qj-resizing .qj-sidebar-resizer::before {
 }
 
 /* ==========================================================================
-   Craft 化视觉重构 —— 去卡片化 · 四级面阶 · 折叠块 · 分栏 · 语义色卡
+   轻量化视觉重构 —— 去卡片化 · 四级面阶 · 折叠块 · 分栏 · 语义色卡
    这一节统管「页面里的每一块」，让整页读起来是一张纸，而不是一叠灰盒子。
    ========================================================================== */
 
@@ -24643,7 +24643,7 @@ body.qj-resizing .qj-sidebar-resizer::before {
   border-bottom: 1px solid var(--hairline);
 }
 
-/* ---- 2. 折叠块：1:1 Craft 树状折叠列表 —— 实心小三角（有子项展开深色向下，收起/叶子浅色向右）、多级淡灰竖线 ---- */
+/* ---- 2. 折叠块：1:1 树状折叠列表 —— 实心小三角（有子项展开深色向下，收起/叶子浅色向右）、多级淡灰竖线 ---- */
 .qj-toggle-block {
   position: relative;
   display: block;
@@ -24686,7 +24686,7 @@ body.qj-resizing .qj-sidebar-resizer::before {
   transform: rotate(0deg);
   transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
-/* 仅「有子内容且已展开」时向下旋转并加深为深墨色，叶子节点与收起态保持浅色向右（与 Craft 1:1 一致） */
+/* 仅「有子内容且已展开」时向下旋转并加深为深墨色，叶子节点与收起态保持浅色向右（与 一致） */
 .qj-toggle-block[data-has-body="true"]:not(.is-collapsed) > .qj-toggle-arrow {
   color: var(--ink);
   opacity: 0.85;
@@ -24725,7 +24725,7 @@ body.qj-resizing .qj-sidebar-resizer::before {
 .qj-toggle-content > div > :last-child {
   margin-bottom: 0;
 }
-/* 正文与嵌套子折叠整体退一格，形成清晰的 Craft 多级树状缩进 */
+/* 正文与嵌套子折叠整体退一格，形成清晰的 多级树状缩进 */
 .qj-toggle-content > div > *:not(:first-child) {
   margin-left: 24px;
 }
@@ -25312,20 +25312,20 @@ body.qj-col-resizing {
   color: var(--ink-soft);
 }
 /* 暗色下也要压掉旧版按色相给的标签底色 */
-[data-theme="craft-dark"] .qj-tab-group-tab {
+[data-theme="qnote-dark"] .qj-tab-group-tab {
   background: transparent;
 }
-[data-theme="craft-dark"] .qj-tab-group-tab:hover,
-[data-theme="craft-dark"] .qj-tab-group-tab.is-active {
+[data-theme="qnote-dark"] .qj-tab-group-tab:hover,
+[data-theme="qnote-dark"] .qj-tab-group-tab.is-active {
   background: rgba(255, 255, 255, 0.06);
 }
-[data-theme="craft-dark"] .qj-tab-group-tab-count.is-done,
-[data-theme="craft-dark"] .qj-tab-group-tab-count[data-task-state="done"] {
+[data-theme="qnote-dark"] .qj-tab-group-tab-count.is-done,
+[data-theme="qnote-dark"] .qj-tab-group-tab-count[data-task-state="done"] {
   background: var(--success-tint);
   color: var(--success);
 }
-[data-theme="craft-dark"] .qj-tab-group-tab-count.is-todo,
-[data-theme="craft-dark"] .qj-tab-group-tab-count[data-task-state="todo"] {
+[data-theme="qnote-dark"] .qj-tab-group-tab-count.is-todo,
+[data-theme="qnote-dark"] .qj-tab-group-tab-count[data-task-state="todo"] {
   background: var(--surface-2);
   color: var(--ink-soft);
 }
@@ -25643,7 +25643,7 @@ body.qj-col-resizing {
   cursor: pointer;
 }
 
-/* 5. Mermaid Preview inside QingjiCodeBlock */
+/* 5. Mermaid Preview inside QNoteCodeBlock */
 .qj-mermaid-toggle {
   width: auto !important;
   padding: 0 8px !important;
@@ -26197,7 +26197,7 @@ body.qj-col-resizing {
 }
 
 
-/* ===== Craft-Style Editor & QA Typography System (Font Presets, Font Size, Text Color) ===== */
+/* ===== Modern Editor & QA Typography System (Font Presets, Font Size, Text Color) ===== */
 .paper .prose,
 .paper .prose .qa-block-content,
 .paper .prose .qa-question-preview,
@@ -26349,7 +26349,7 @@ body.qj-col-resizing {
   background: linear-gradient(135deg, #181a20 50%, #e5e7eb 50%) !important;
 }
 
-/* macOS Settings -> 编辑器排版: Craft-Style Font Preset Cards, Size & Color */
+/* macOS Settings -> 编辑器排版: Modern Font Preset Cards, Size & Color */
 .qj-font-preset-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
@@ -26998,28 +26998,28 @@ body.qj-col-resizing {
 }
 
 /* 暗色主题：降低明度、保留纸感 */
-:root[data-theme="craft-dark"] .qj-memory-tape {
+:root[data-theme="qnote-dark"] .qj-memory-tape {
   --tape-bg: #3a342a;
   --tape-border: #514736;
   --tape-ink: #d9c9a8;
   --tape-tint: rgba(239, 230, 214, 0.16);
 }
 
-:root[data-theme="craft-dark"] .qj-memory-tape[data-tape-color="gray"] {
+:root[data-theme="qnote-dark"] .qj-memory-tape[data-tape-color="gray"] {
   --tape-bg: #33383d;
   --tape-border: #464d54;
   --tape-ink: #c2c9d1;
   --tape-tint: rgba(227, 231, 235, 0.14);
 }
 
-:root[data-theme="craft-dark"] .qj-memory-tape[data-tape-color="sage"] {
+:root[data-theme="qnote-dark"] .qj-memory-tape[data-tape-color="sage"] {
   --tape-bg: #2f3a2b;
   --tape-border: #44523d;
   --tape-ink: #bcd0b1;
   --tape-tint: rgba(220, 232, 213, 0.14);
 }
 
-:root[data-theme="craft-dark"] .qj-memory-tape[data-tape-color="pink"] {
+:root[data-theme="qnote-dark"] .qj-memory-tape[data-tape-color="pink"] {
   --tape-bg: #3b2e33;
   --tape-border: #523d44;
   --tape-ink: #e4c2cb;
@@ -27027,9 +27027,9 @@ body.qj-col-resizing {
 }
 
 /* 暗色下减弱斜纹，避免“警示带”观感 */
-:root[data-theme="craft-dark"] .qj-memory-tape[data-memory-tape="cover"],
-:root[data-theme="craft-dark"] .qj-memory-tape[data-memory-tape="cloze"],
-:root[data-theme="craft-dark"] .qj-memory-tape[data-tape-peek="cloze"] {
+:root[data-theme="qnote-dark"] .qj-memory-tape[data-memory-tape="cover"],
+:root[data-theme="qnote-dark"] .qj-memory-tape[data-memory-tape="cloze"],
+:root[data-theme="qnote-dark"] .qj-memory-tape[data-tape-peek="cloze"] {
   background-image: repeating-linear-gradient(
     115deg,
     rgba(255, 255, 255, 0.09) 0 1px,
@@ -27037,7 +27037,7 @@ body.qj-col-resizing {
   );
 }
 
-:root[data-theme="craft-dark"] .qj-memory-tape[data-memory-tape="transparent"] {
+:root[data-theme="qnote-dark"] .qj-memory-tape[data-memory-tape="transparent"] {
   background-image: repeating-linear-gradient(
     -45deg,
     rgba(255, 255, 255, 0.12) 0 5px,
@@ -28010,18 +28010,18 @@ body.qj-col-resizing {
   background: #92400e;
 }
 
-:root[data-theme="craft-dark"] .qj-draft-banner {
+:root[data-theme="qnote-dark"] .qj-draft-banner {
   background: rgba(180, 83, 9, 0.18);
   border-color: rgba(251, 191, 36, 0.32);
   color: #fcd34d;
 }
 
-:root[data-theme="craft-dark"] .qj-draft-banner-btn {
+:root[data-theme="qnote-dark"] .qj-draft-banner-btn {
   border-color: rgba(251, 191, 36, 0.32);
   color: #fcd34d;
 }
 
-:root[data-theme="craft-dark"] .qj-draft-banner-btn.is-primary {
+:root[data-theme="qnote-dark"] .qj-draft-banner-btn.is-primary {
   background: #d97706;
   border-color: #d97706;
   color: #1f2937;
@@ -29215,7 +29215,7 @@ body.qj-col-resizing {
   min-width: 240px;
 }
 
-/* ---- 7. 步骤条（Craft 精致时间轴）/ 提示块 ---- */
+/* ---- 7. 步骤条（精致时间轴）/ 提示块 ---- */
 .qj-steps-group {
   margin: 18px 0;
   padding: 4px 0;
@@ -30756,7 +30756,7 @@ body.qj-col-resizing {
   transform: translateY(2px);
   transition: opacity 0.12s ease, transform 0.12s ease;
 }
-:root[data-theme="craft-dark"] .qj-toolbar-tooltip {
+:root[data-theme="qnote-dark"] .qj-toolbar-tooltip {
   background: var(--card);
   border-color: var(--border);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);

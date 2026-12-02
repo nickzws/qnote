@@ -1,4 +1,4 @@
-# 轻记 · 手机端待修清单（可直接发给 AI 的 Prompt）
+# QNote · 手机端待修清单（可直接发给 AI 的 Prompt）
 
 > 生成时间：2026-11-25
 > 基于：`http://127.0.0.1:1420/?android=1` 在 **真实 390×844 视口**（CDP 设备模拟）下的实测截图 + 源码核对
@@ -41,7 +41,7 @@ src/android/android.css 里 @media 查询数量 = 0
 ## Prompt 1 · 日历页在手机宽度下布局崩坏
 
 ```text
-项目：轻记（qingji），Tauri 2 + React 19 + TypeScript 的本地笔记应用。
+项目：QNote（qingji），Tauri 2 + React 19 + TypeScript 的本地笔记应用。
 代码位置 /Users/san/Documents/10-ai/qingji
 
 问题现象：
@@ -76,7 +76,7 @@ src/android/android.css 中针对日历的移动端覆盖规则为 0 条（全�
 ## Prompt 2 · 悬浮「+」按钮遮挡正文
 
 ```text
-项目：轻记（qingji），Tauri 2 + React 19 + TypeScript。
+项目：QNote（qingji），Tauri 2 + React 19 + TypeScript。
 代码位置 /Users/san/Documents/10-ai/qingji
 
 问题现象：
@@ -100,7 +100,7 @@ FAB 样式在 src/android/android.css 约 262 行（bottom: calc(22px + env(safe
 ## Prompt 3 · 顶部路径条被截断 + 「批量管理」按钮换行
 
 ```text
-项目：轻记（qingji）。代码位置 /Users/san/Documents/10-ai/qingji
+项目：QNote（qingji）。代码位置 /Users/san/Documents/10-ai/qingji
 
 问题现象（手机端「随记」tab 顶部）：
 1. 最左侧的路径标签显示为「随...」，被截断，用户看不出这是什么。
@@ -121,7 +121,7 @@ FAB 样式在 src/android/android.css 约 262 行（bottom: calc(22px + env(safe
 ## Prompt 4 · 待办页副标题换行、统计块挤压
 
 ```text
-项目：轻记（qingji）。代码位置 /Users/san/Documents/10-ai/qingji
+项目：QNote（qingji）。代码位置 /Users/san/Documents/10-ai/qingji
 
 问题现象（手机端「待办」tab）：
 1. 标题「任务」下方的说明文字「来自笔记中的待办事项」在窄列里被挤成两行，第二行只剩一个「项」字。
@@ -148,7 +148,7 @@ FAB 样式在 src/android/android.css 约 262 行（bottom: calc(22px + env(safe
 ## Prompt 5 · 笔记页标题重复出现两次
 
 ```text
-项目：轻记（qingji）。代码位置 /Users/san/Documents/10-ai/qingji
+项目：QNote（qingji）。代码位置 /Users/san/Documents/10-ai/qingji
 
 问题现象：
 手机端打开一篇笔记后（src/android/AndroidApp.tsx 约 466 行 and-note-shell），
@@ -170,7 +170,7 @@ FAB 样式在 src/android/android.css 约 262 行（bottom: calc(22px + env(safe
 ## Prompt 6 · 把内部实现细节从界面里清出去
 
 ```text
-项目：轻记（qingji）。代码位置 /Users/san/Documents/10-ai/qingji
+项目：QNote（qingji）。代码位置 /Users/san/Documents/10-ai/qingji
 
 问题现象：手机端多处把开发期信息直接暴露给用户
 1. 「待办」页顶部显示「android-preview · 本地文件夹」——android-preview 是调试标记。
@@ -195,7 +195,7 @@ FAB 样式在 src/android/android.css 约 262 行（bottom: calc(22px + env(safe
 ## Prompt 7 · 统一术语：随记 / 闪记 / 闪念
 
 ```text
-项目：轻记（qingji）。代码位置 /Users/san/Documents/10-ai/qingji
+项目：QNote（qingji）。代码位置 /Users/san/Documents/10-ai/qingji
 
 问题现象：同一个功能在不同地方有三个叫法
 - 桌面端侧栏叫「闪记」
@@ -218,7 +218,7 @@ FAB 样式在 src/android/android.css 约 262 行（bottom: calc(22px + env(safe
 ## Prompt 8 · 建立移动端布局底线（防止以后再次崩坏）
 
 ```text
-项目：轻记（qingji）。代码位置 /Users/san/Documents/10-ai/qingji
+项目：QNote（qingji）。代码位置 /Users/san/Documents/10-ai/qingji
 
 背景：
 手机端目前是「桌面组件 + android={true} 分支」的模式，src/android/android.css 全文 @media 查询数为 0。

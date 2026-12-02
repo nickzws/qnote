@@ -11,7 +11,7 @@ import { dismissSyncToast, useSyncStatus } from "../syncStatus";
 
 /**
  * 全局同步进度与完成浮出胶囊：
- * - macOS 桌面端：底部居中（Craft / Notion / Linear 风格），悬停暂停自动消失
+ * - macOS 桌面端：底部居中（主流应用风格），悬停暂停自动消失
  * - Android 手机端：顶部极细进度条 + 灵动岛式浮出胶囊，不遮挡底部操作与输入法
  */
 export function SyncFloatingToast({

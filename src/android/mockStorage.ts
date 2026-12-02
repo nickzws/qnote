@@ -174,7 +174,7 @@ function createSeedStore(): MockStore {
     ],
     files: {
       "开始使用.qn": simpleDoc(
-        "开始使用轻记",
+        "开始使用 QNote",
         "这是手机端预览库。文件里的每一篇笔记都是一个 .qn 文件，点开即可阅读，也可以在「文档」面板里查看目录、任务、附件与子页面。",
         undefined,
         [{ title: "周末散步路线", filename: "生活/周末散步路线.qn" }],

@@ -521,7 +521,7 @@ pub fn build_ics_event(
     let mut lines = vec![
         "BEGIN:VCALENDAR".to_string(),
         "VERSION:2.0".to_string(),
-        "PRODID:-//Qingji//CN".to_string(),
+        "PRODID:-//QNote//CN".to_string(),
         "CALSCALE:GREGORIAN".to_string(),
         "BEGIN:VEVENT".to_string(),
         format!("UID:{uid}"),
@@ -731,7 +731,7 @@ mod tests {
     fn test_unfold_ics_lines() {
         let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Qing\r\n ji//CN\r\nEND:VCALENDAR\r\n";
         let unfolded = unfold_ics_lines(ics);
-        assert!(unfolded.contains("PRODID:-//Qingji//CN"));
+        assert!(unfolded.contains("PRODID:-//QNote//CN"));
     }
 
     #[test]

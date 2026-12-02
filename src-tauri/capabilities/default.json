@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "轻记主窗口与独立悬浮窗权限",
+  "description": "QNote主窗口与独立悬浮窗权限",
   "windows": ["main", "float-*"],
   "permissions": [
     "core:default",

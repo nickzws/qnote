@@ -116,7 +116,7 @@ export function computeBlockDiff(
     }
   }
 
-  // 把相邻的一删一增合并成「modified」块，阅读体验对齐 Notion Diff
+  // 把相邻的一删一增合并成「modified」块，阅读体验对齐主流 Diff 视图
   const merged: DiffBlock[] = [];
   for (let k = 0; k < rawOps.length; k += 1) {
     const cur = rawOps[k];

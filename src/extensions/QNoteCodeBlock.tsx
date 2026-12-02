@@ -227,7 +227,7 @@ function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps) {
   );
 }
 
-export const QingjiCodeBlock = Node.create({
+export const QNoteCodeBlock = Node.create({
   name: "codeBlock",
   group: "block",
   content: "text*",
