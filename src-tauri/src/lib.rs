@@ -2791,10 +2791,10 @@ async fn trash_note(
 fn trash_file(root: &str, path: &str, expected_revision: &str) -> Result<(), String> {
     let file = existing_file(&root_path(root)?, path)?;
     if !is_note_ext(file.extension().and_then(|v| v.to_str()).unwrap_or("")) {
-        return Err("只能将笔记移入废纸篓".into());
+        return Err("只能删除笔记文件".into());
     }
     if file_revision(&file)? != expected_revision {
-        return Err("文件已被外部修改，未移入废纸篓。请先重新打开。".into());
+        return Err("文件已被外部修改，未删除。请先重新打开。".into());
     }
     #[cfg(target_os = "macos")]
     {
@@ -2806,8 +2806,26 @@ fn trash_file(root: &str, path: &str, expected_revision: &str) -> Result<(), Str
             .map_err(|e| format!("无法移入废纸篓：{e}"))?;
         Ok(())
     }
+    // Windows / Linux 没有可以稳定调用的系统废纸篓：直接从磁盘删除。
     #[cfg(not(target_os = "macos"))]
-    Err("此平台暂不支持移入废纸篓".into())
+    remove_file_permanently(&file).map_err(|e| format!("无法删除笔记：{e}"))
+}
+
+/// 直接删除文件。Windows 上只读属性会让删除失败，清掉属性后重试一次。
+#[cfg(not(target_os = "macos"))]
+fn remove_file_permanently(path: &std::path::Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            let mut permissions = fs::metadata(path)?.permissions();
+            if permissions.readonly() {
+                permissions.set_readonly(false);
+                fs::set_permissions(path, permissions)?;
+            }
+            fs::remove_file(path)
+        }
+        Err(error) => Err(error),
+    }
 }
 #[tauri::command]
 async fn trash_folder(root: String, path: String, lock: State<'_, FileLock>) -> Result<(), String> {
@@ -2850,8 +2868,8 @@ fn trash_folder_path(root: &str, path: &str) -> Result<(), String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = folder;
-        Err("此平台暂不支持移入废纸篓".into())
+        // 与 trash_file 保持一致：非 macOS 直接删除整个文件夹。
+        fs::remove_dir_all(&folder).map_err(|e| format!("无法删除文件夹：{e}"))
     }
 }
 #[tauri::command]
