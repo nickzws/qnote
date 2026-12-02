@@ -123,8 +123,72 @@ export const TaskItemDates = TaskItem.extend<TaskItemDatesOptions>({
       inner.dom.appendChild(chip);
       refreshChip(chip, currentNode);
 
+      // 用全新克隆替换 TipTap 内置 checkbox，彻底移除 TipTap 重复的 change 监听，
+      // 统一在单处按 ProseMirror 节点状态取反切换 checked，避免 WKWebView/嵌套节点下无法勾选
+      const checkboxWrapper = inner.dom.querySelector(
+        "label",
+      ) as HTMLLabelElement | null;
+      const rawCheckbox = inner.dom.querySelector(
+        'input[type="checkbox"]',
+      ) as HTMLInputElement | null;
+      let checkbox: HTMLInputElement | null = rawCheckbox;
+      if (rawCheckbox) {
+        const cloned = rawCheckbox.cloneNode(false) as HTMLInputElement;
+        cloned.checked = Boolean(currentNode.attrs?.checked);
+        rawCheckbox.replaceWith(cloned);
+        checkbox = cloned;
+      }
+      const clickTarget = checkboxWrapper ?? checkbox;
+      const onCheckboxMouseDown = (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      const onCheckboxClick = (event: Event) => {
+        event.stopPropagation();
+        const clickedInputDirectly = event.target === checkbox;
+        if (!clickedInputDirectly) {
+          // 点击 <label> 非 input 区域时阻止浏览器再次向 input 派发合成 click
+          event.preventDefault();
+        }
+        if (!props.editor.isEditable) {
+          if (checkbox) {
+            checkbox.checked = Boolean(currentNode.attrs?.checked);
+          }
+          return;
+        }
+        const pos =
+          typeof props.getPos === "function" ? props.getPos() : undefined;
+        if (typeof pos !== "number") return;
+        const freshNode = props.editor.state.doc.nodeAt(pos) ?? currentNode;
+        const nextChecked = !Boolean(freshNode.attrs?.checked);
+        if (checkbox) {
+          checkbox.checked = nextChecked;
+        }
+        if (inner.dom instanceof HTMLElement) {
+          inner.dom.dataset.checked = String(nextChecked);
+        }
+        props.editor.view.dispatch(
+          props.editor.state.tr.setNodeMarkup(pos, undefined, {
+            ...(freshNode.attrs ?? {}),
+            checked: nextChecked,
+          }),
+        );
+      };
+      if (clickTarget) {
+        clickTarget.addEventListener("mousedown", onCheckboxMouseDown);
+        clickTarget.addEventListener("click", onCheckboxClick);
+      }
+
       return {
         ...inner,
+        stopEvent: (event: Event) => {
+          const target = event.target as Node | null;
+          if (!target) return false;
+          if (checkboxWrapper && checkboxWrapper.contains(target)) return true;
+          if (checkbox && checkbox.contains(target)) return true;
+          if (chip.contains(target)) return true;
+          return false;
+        },
         update: (updatedNode: TaskNode, ...rest: unknown[]) => {
           const handled = inner.update?.(
             updatedNode as Parameters<NonNullable<typeof inner.update>>[0],
@@ -137,10 +201,17 @@ export const TaskItemDates = TaskItem.extend<TaskItemDatesOptions>({
           );
           if (handled === false) return false;
           currentNode = updatedNode;
+          if (checkbox) {
+            checkbox.checked = Boolean(currentNode.attrs?.checked);
+          }
           refreshChip(chip, currentNode);
           return true;
         },
         destroy: () => {
+          if (clickTarget) {
+            clickTarget.removeEventListener("mousedown", onCheckboxMouseDown);
+            clickTarget.removeEventListener("click", onCheckboxClick);
+          }
           chip.remove();
           inner.destroy?.();
         },

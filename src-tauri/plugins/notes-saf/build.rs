@@ -12,6 +12,7 @@ const COMMANDS: &[&str] = &[
     "list_assets",
     "read_asset_b64",
     "write_asset_b64",
+    "save_image_to_gallery",
 ];
 fn main() {
     tauri_plugin::Builder::new(COMMANDS)

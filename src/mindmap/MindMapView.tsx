@@ -425,7 +425,7 @@ export function MindMapView({
               type="button"
               className={layoutMode === "right" ? "active" : ""}
               onClick={() => onChangeLayout("right")}
-              title="向右展开逻辑图"
+              title="向右展开：全部节点从中心向右侧树状展开"
             >
               向右
             </button>
@@ -433,7 +433,7 @@ export function MindMapView({
               type="button"
               className={layoutMode === "both" ? "active" : ""}
               onClick={() => onChangeLayout("both")}
-              title="左右双向思维导图"
+              title="左右双向：子节点均匀分布在中心主题两侧"
             >
               双向
             </button>
@@ -445,7 +445,7 @@ export function MindMapView({
                 type="button"
                 className="qj-mm-tool-btn"
                 onClick={handleAddChild}
-                title="添加子节点 (Tab)"
+                title="添加子节点（Tab）：在当前选中节点下新增子分支"
               >
                 <GitBranch size={13} />
                 <span>子节点</span>
@@ -454,7 +454,7 @@ export function MindMapView({
                 type="button"
                 className="qj-mm-tool-btn"
                 onClick={handleAddSibling}
-                title="添加同级节点 (Enter)"
+                title="添加同级节点（Enter）：在当前节点旁新增平级节点"
               >
                 <Plus size={13} />
                 <span>同级</span>
@@ -463,7 +463,7 @@ export function MindMapView({
                 type="button"
                 className="qj-mm-tool-btn is-danger"
                 onClick={handleDeleteSelected}
-                title="删除节点 (Delete)"
+                title="删除节点（Delete）：移除当前选中节点及其子节点"
               >
                 <Trash2 size={13} />
               </button>
@@ -476,7 +476,7 @@ export function MindMapView({
             type="button"
             className="qj-mm-icon-btn"
             onClick={() => zoomBy(0.86)}
-            title="缩小"
+            title="缩小画布：查看更多思维导图全貌"
             aria-label="缩小"
           >
             <ZoomOut size={14} />
@@ -488,7 +488,7 @@ export function MindMapView({
             type="button"
             className="qj-mm-icon-btn"
             onClick={() => zoomBy(1.16)}
-            title="放大"
+            title="放大画布：近距离查看分支文字细节"
             aria-label="放大"
           >
             <ZoomIn size={14} />
@@ -497,7 +497,7 @@ export function MindMapView({
             type="button"
             className="qj-mm-icon-btn"
             onClick={fitView}
-            title="适配画布"
+            title="适配画布：自动缩放居中展示整张思维导图"
             aria-label="适配画布"
           >
             <Scan size={14} />
@@ -506,7 +506,11 @@ export function MindMapView({
             type="button"
             className="qj-mm-icon-btn"
             onClick={() => setFullscreen((v) => !v)}
-            title={fullscreen ? "退出全屏 (Esc)" : "全屏查看"}
+            title={
+              fullscreen
+                ? "退出全屏（Esc）：恢复内嵌视图"
+                : "全屏查看：放大到全屏专注梳理思维导图"
+            }
             aria-label={fullscreen ? "退出全屏" : "全屏查看"}
           >
             {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
@@ -518,7 +522,7 @@ export function MindMapView({
               setFullscreen(false);
               onSwitchToOutline();
             }}
-            title="切换回大纲笔记"
+            title="切换回大纲：把当前思维导图切回文本大纲视图"
           >
             <ListTree size={13} />
             <span>大纲</span>

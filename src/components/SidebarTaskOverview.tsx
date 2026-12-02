@@ -31,6 +31,7 @@ export function SidebarTaskOverview({
   disabled,
   onOpenNote,
   onOpenFullTasksView,
+  onSelectTask,
 }: {
   root: string;
   android: boolean;
@@ -40,6 +41,7 @@ export function SidebarTaskOverview({
   disabled: boolean;
   onOpenNote: (note: Note) => void;
   onOpenFullTasksView: () => void;
+  onSelectTask?: (item: LibraryTaskItem) => void;
 }) {
   const [activeDocExpanded, setActiveDocExpanded] = useState(true);
   const [unarchivedExpanded, setUnarchivedExpanded] = useState(true);
@@ -323,7 +325,10 @@ export function SidebarTaskOverview({
                       type="button"
                       className="qj-st-quick-task"
                       disabled={disabled}
-                      onClick={onOpenFullTasksView}
+                      title="跳转到该任务"
+                      onClick={() =>
+                        onSelectTask ? onSelectTask(t) : onOpenFullTasksView()
+                      }
                     >
                       <Square size={12} />
                       <span>{t.text || "空任务项"}</span>

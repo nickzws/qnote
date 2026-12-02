@@ -95,4 +95,36 @@ describe("TaskItemDates", () => {
     expect(chips[1].textContent).toContain("逾期 2 天");
     editor.destroy();
   });
+
+  it("toggles checked state deterministically when clicking checkbox or label", () => {
+    const editor = createEditor("1. qweqe\n\n- [ ] dsaddsadsa\n- [ ] sadsad\n");
+    const firstLabel = editor.view.dom.querySelector<HTMLLabelElement>(
+      'ul[data-type="taskList"] li > label',
+    );
+    const firstInput = firstLabel?.querySelector<HTMLInputElement>(
+      'input[type="checkbox"]',
+    );
+    expect(firstLabel).not.toBeNull();
+    expect(firstInput).not.toBeNull();
+    expect(firstInput!.checked).toBe(false);
+
+    firstInput!.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, cancelable: true }),
+    );
+    firstInput!.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+    expect(firstInput!.checked).toBe(true);
+    expect(editor.getMarkdown()).toContain("- [x] dsaddsadsa");
+
+    firstLabel!.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, cancelable: true }),
+    );
+    firstLabel!.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+    expect(firstInput!.checked).toBe(false);
+    expect(editor.getMarkdown()).toContain("- [ ] dsaddsadsa");
+    editor.destroy();
+  });
 });

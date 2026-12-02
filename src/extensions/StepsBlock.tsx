@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { Node, mergeAttributes } from "@tiptap/core";
 import {
   NodeViewContent,
@@ -6,6 +7,7 @@ import {
   type NodeViewProps,
 } from "@tiptap/react";
 import { Plus, Trash2 } from "lucide-react";
+import { defaultStepTitle, normalizeStepTitle } from "../stepTitle";
 
 function StepItemView({
   node,
@@ -15,7 +17,7 @@ function StepItemView({
   deleteNode,
 }: NodeViewProps) {
   const editable = editor.isEditable;
-  const title = String(node.attrs.title || "");
+  const rawTitle = String(node.attrs.title || "");
 
   let stepNumber = 1;
   let siblingCount = 1;
@@ -31,23 +33,58 @@ function StepItemView({
       }
     }
   }
+  // 历史数据里的「第一步」「步骤 3」就地归一成「步骤一」「步骤三」，之后标题就是普通可编辑文本
+  useEffect(() => {
+    if (!editable) return;
+    const normalized = normalizeStepTitle(rawTitle, stepNumber - 1);
+    if (normalized !== rawTitle) {
+      updateAttributes({ title: normalized });
+    }
+  }, [editable, rawTitle, stepNumber, updateAttributes]);
+
+  const isLast = stepNumber >= siblingCount;
+
+  const focusStepBody = () => {
+    if (!editable || typeof getPos !== "function") return;
+    const pos = getPos();
+    if (typeof pos !== "number") return;
+    requestAnimationFrame(() => {
+      editor.commands.focus(pos + 1, { scrollIntoView: true });
+    });
+  };
 
   return (
-    <NodeViewWrapper className="qj-step-item" data-step-item="">
+    <NodeViewWrapper
+      className="qj-step-item"
+      data-step-item=""
+      data-last={isLast ? "true" : undefined}
+    >
       <div className="qj-step-rail" contentEditable={false}>
         <span className="qj-step-num">{stepNumber}</span>
-        <span className="qj-step-line" aria-hidden="true" />
+        {!isLast && <span className="qj-step-line" aria-hidden="true" />}
       </div>
       <div className="qj-step-main">
         <div className="qj-step-head" contentEditable={false}>
           <input
             type="text"
             className="qj-step-title-input"
-            value={title}
+            value={rawTitle}
             readOnly={!editable}
-            placeholder={`步骤 ${stepNumber} 标题…`}
+            placeholder={defaultStepTitle(stepNumber - 1)}
             onMouseDown={(e) => e.stopPropagation()}
-            onKeyDown={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (
+                e.key === "Enter" &&
+                !e.nativeEvent.isComposing &&
+                !e.metaKey &&
+                !e.ctrlKey &&
+                !e.altKey
+              ) {
+                e.preventDefault();
+                focusStepBody();
+              }
+            }}
             onChange={(e) => updateAttributes({ title: e.target.value })}
           />
           {editable && siblingCount > 1 && (
@@ -81,7 +118,7 @@ function StepsGroupView({ node, editor, getPos }: NodeViewProps) {
     if (!stepType || !paraType) return;
     const insertPos = basePos + node.nodeSize - 1;
     const nextStep = stepType.create(
-      { title: `步骤 ${node.childCount + 1}` },
+      { title: defaultStepTitle(node.childCount) },
       [paraType.create()],
     );
     editor.view.dispatch(editor.state.tr.insert(insertPos, nextStep));
@@ -98,7 +135,9 @@ function StepsGroupView({ node, editor, getPos }: NodeViewProps) {
             onMouseDown={(e) => e.preventDefault()}
             onClick={addStep}
           >
-            <Plus size={13} />
+            <span className="qj-steps-add-icon" aria-hidden="true">
+              <Plus size={12} strokeWidth={2.4} />
+            </span>
             <span>添加步骤</span>
           </button>
         </div>
@@ -189,7 +228,10 @@ export const StepsGroup = Node.create({
     const items = Array.isArray(node.content) ? node.content : [];
     return items
       .map((item, i) => {
-        const title = String(item.attrs?.title || "").trim() || `步骤 ${i + 1}`;
+        const title = normalizeStepTitle(
+          String(item.attrs?.title || ""),
+          i,
+        );
         const body = helpers.renderChildren(item.content || []).trim();
         const indented = body
           ? body

@@ -107,6 +107,76 @@ describe("folderDirectory", () => {
     expect(summary.qaItems[0].answer).toBe("确定性、互异性、无序性。");
   });
 
+  it("extracts stepsGroup steps from .qn documents for the directory page", () => {
+    const note: Note = {
+      path: "工作/排查流程.qn",
+      name: "排查流程",
+      folder: "工作",
+      format: "qingji",
+    };
+    const raw = encodeDocument({
+      type: "doc",
+      content: [
+        {
+          type: "stepsGroup",
+          content: [
+            {
+              type: "stepItem",
+              attrs: { title: "确认复现" },
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "先在测试环境稳定复现。" }],
+                },
+              ],
+            },
+            {
+              type: "stepItem",
+              attrs: { title: "定位范围" },
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "对比最近一次提交。" }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const summary = extractNoteSummary(note, raw);
+    expect(summary.steps).toEqual([
+      { title: "确认复现", body: "先在测试环境稳定复现。" },
+      { title: "定位范围", body: "对比最近一次提交。" },
+    ]);
+  });
+
+  it("extracts steps from serialized Markdown stepsGroup", () => {
+    const note: Note = {
+      path: "工作/排查流程.md",
+      name: "排查流程",
+      folder: "工作",
+      format: "md",
+    };
+    const md = [
+      "# 排查流程",
+      "1. **确认复现**",
+      "",
+      "   先在测试环境稳定复现。",
+      "",
+      "2. **定位范围**",
+      "",
+      "   对比最近一次提交。",
+    ].join("\n");
+
+    const summary = extractNoteSummary(note, md);
+    expect(summary.steps).toEqual([
+      { title: "确认复现", body: "先在测试环境稳定复现。" },
+      { title: "定位范围", body: "对比最近一次提交。" },
+    ]);
+  });
+
   it("builds standard relative-link Markdown directory", () => {
     const notes: Note[] = [
       {
@@ -124,12 +194,57 @@ describe("folderDirectory", () => {
     ];
     const sorted = sortDirectoryNotes(notes);
     const md = buildDirectoryMarkdown("高一数学", [
-      { note: sorted[0], headings: [{ level: 2, text: "集合表示" }], qaItems: [] },
-      { note: sorted[1], headings: [], qaItems: [] },
+      {
+        note: sorted[0],
+        headings: [{ level: 2, text: "集合表示" }],
+        qaItems: [],
+        steps: [{ title: "第一步", body: "打开设置" }],
+      },
+      { note: sorted[1], headings: [], qaItems: [], steps: [] },
     ]);
     expect(md).toContain("# 高一数学 · 目录");
     expect(md).toContain("1. [第一章 集合](./%E7%AC%AC%E4%B8%80%E7%AB%A0%20%E9%9B%86%E5%90%88.md) `.md`");
     expect(md).toContain("     - 集合表示");
+    expect(md).toContain("     - 步骤：第一步");
     expect(md).toContain("2. [第二章 三角函数](./%E7%AC%AC%E4%BA%8C%E7%AB%A0%20%E4%B8%89%E8%A7%92%E5%87%BD%E6%95%B0.qn)");
+  });
+
+  it("includes QA items (1-1 / 2-2 format) and answer sub-headings in folder directory markdown", () => {
+    const note: Note = {
+      path: "问答/面试题.qn",
+      name: "面试题",
+      folder: "问答",
+      format: "qingji",
+    };
+    const md = buildDirectoryMarkdown("问答", [
+      {
+        note,
+        headings: [],
+        qaItems: [
+          {
+            id: "qa-1",
+            notePath: note.path,
+            noteName: note.name,
+            question: "1",
+            answer: "答案一",
+            answerFormat: "qingji",
+            answerHeadings: [{ level: 2, text: "核心原理" }],
+          },
+          {
+            id: "qa-2",
+            notePath: note.path,
+            noteName: note.name,
+            question: "2",
+            answer: "答案二",
+            answerFormat: "qingji",
+            answerHeadings: [],
+          },
+        ],
+        steps: [],
+      },
+    ]);
+    expect(md).toContain("   - 1-1");
+    expect(md).toContain("       - 核心原理");
+    expect(md).toContain("   - 2-2");
   });
 });

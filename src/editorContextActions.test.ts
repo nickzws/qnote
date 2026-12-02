@@ -43,21 +43,21 @@ describe("editorContextActions & 问答胶带同步", () => {
       "toggle-underline",
     ]);
 
-    actions.find((a) => a.id === "tape-cover")!.onSelect();
+    actions.find((a) => a.id === "tape-cover")!.onSelect?.();
     expect(countMemoryTapes(editor)).toBe(1);
 
     const actionsAfterTape = buildSelectionMarkContextActions(editor, {
       canHighlight: true,
     });
     expect(actionsAfterTape.some((a) => a.id === "tape-clear")).toBe(true);
-    actionsAfterTape.find((a) => a.id === "toggle-highlight")!.onSelect();
-    actionsAfterTape.find((a) => a.id === "toggle-underline")!.onSelect();
+    actionsAfterTape.find((a) => a.id === "toggle-highlight")!.onSelect?.();
+    actionsAfterTape.find((a) => a.id === "toggle-underline")!.onSelect?.();
     expect(countEditorHighlightAndUnderline(editor)).toEqual({
       highlightCount: 1,
       underlineCount: 1,
     });
 
-    actionsAfterTape.find((a) => a.id === "tape-clear")!.onSelect();
+    actionsAfterTape.find((a) => a.id === "tape-clear")!.onSelect?.();
     expect(countMemoryTapes(editor)).toBe(0);
     editor.destroy();
   });

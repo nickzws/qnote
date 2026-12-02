@@ -366,32 +366,52 @@ function trimBlockBoundary(
   return { node: block.copy(Fragment.fromArray(children)), changed: true };
 }
 
+const EMPTY_PARAGRAPH_CONTAINERS = new Set([
+  "doc",
+  "blockquote",
+  "callout",
+  "columnItem",
+  "tabPanel",
+  "stepItem",
+  "qaBlock",
+  "tableCell",
+  "tableHeader",
+  "toggleBlock",
+]);
+
 function collapseEmptyParagraphs(
   container: PMNode,
   ctx: Context,
 ): { node: PMNode; count: number } {
   const children: PMNode[] = [];
   container.forEach((child) => children.push(child));
+  // toggleBlock 首子节点为标题段落，不可当作多余空行删掉
+  const preserveFirst = container.type.name === "toggleBlock" && children.length > 0;
+  const fixedHead = preserveFirst ? [children[0]] : [];
+  const target = preserveFirst ? children.slice(1) : children;
+
   const kept: PMNode[] = [];
-  let removed = 0;
   let previousEmpty = false;
-  for (const child of children) {
+  for (const child of target) {
     if (isEmptyParagraph(child)) {
       previousEmpty = true;
       continue;
     }
-    if (previousEmpty && kept.length > 0) {
+    if (previousEmpty && (kept.length > 0 || preserveFirst)) {
       kept.push(createEmptyParagraph(ctx.schema));
     }
     previousEmpty = false;
     kept.push(child);
   }
-  removed = children.length - kept.length;
-  if (kept.length === 0) {
+  const removed = target.length - kept.length;
+  if (!preserveFirst && kept.length === 0) {
     kept.push(createEmptyParagraph(ctx.schema));
   }
   if (removed === 0) return { node: container, count: 0 };
-  return { node: container.copy(Fragment.fromArray(kept)), count: removed };
+  return {
+    node: container.copy(Fragment.fromArray([...fixedHead, ...kept])),
+    count: removed,
+  };
 }
 
 function addBlockSpacing(
@@ -847,7 +867,7 @@ function transformNode(
     }
   }
 
-  if (result.type.name === "doc" || result.type.name === "blockquote") {
+  if (EMPTY_PARAGRAPH_CONTAINERS.has(result.type.name)) {
     if (result.type.name === "doc" && ctx.enabled.has("headingLevels")) {
       const blocks: PMNode[] = [];
       let previous: number | null = null;

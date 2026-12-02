@@ -32,6 +32,7 @@ import {
   readPinnedNotePath,
   writePinnedNotePath,
 } from "./folderDirectoryCache";
+import { isDirectoryNote } from "./folderDirectoryNote";
 import { loadRecitationProgress } from "./recitation";
 import { listDirectory } from "./storage";
 import type { FavoriteEntry } from "./tags";
@@ -69,7 +70,7 @@ const AUTO_ADVANCE_LOOKAHEAD = 6;
 const SCROLL_TOP_OFFSET = 76;
 
 function emptyEntry(note: Note): DirectoryEntry {
-  return { note, headings: [], qaItems: [] };
+  return { note, headings: [], qaItems: [], steps: [] };
 }
 
 function findScrollContainer(node: HTMLElement | null): HTMLElement | null {
@@ -503,10 +504,11 @@ export function FolderDirectoryPane({
     return descending ? list.reverse() : list;
   }, [levelFolders, descending]);
 
-  const visibleNotes = useMemo(
-    () => (descending ? [...notes].reverse() : notes),
-    [notes, descending],
-  );
+  const visibleNotes = useMemo(() => {
+    // 「目录」是自动生成的文件夹目录笔记，别让它把自己列进去
+    const list = notes.filter((note) => !isDirectoryNote(note));
+    return descending ? list.reverse() : list;
+  }, [notes, descending]);
 
   notesRef.current = visibleNotes;
   summariesRef.current = summaries;
@@ -936,6 +938,9 @@ export function FolderDirectoryPane({
                       {entry && (
                         <span className="dir-card-stats">
                           {entry.headings.length} 个小节
+                          {entry.steps.length > 0
+                            ? ` · ${entry.steps.length} 个步骤`
+                            : ""}
                           {entry.qaItems.length > 0
                             ? ` · ${entry.qaItems.length} 个知识点`
                             : ""}
@@ -1006,7 +1011,11 @@ export function FolderDirectoryPane({
                           <Columns2 size={14} />
                         </button>
                       )}
-                      {!entry || entry.headings.length > 0 || entry.error ? (
+                      {!entry ||
+                      entry.headings.length > 0 ||
+                      entry.qaItems.length > 0 ||
+                      entry.steps.length > 0 ||
+                      entry.error ? (
                         <button
                           type="button"
                           className="dir-card-toggle"
@@ -1037,28 +1046,98 @@ export function FolderDirectoryPane({
                         <div className="dir-empty-headings">
                           正在读取本章目录…
                         </div>
-                      ) : entry.headings.length === 0 ? (
+                      ) : entry.headings.length === 0 &&
+                        entry.qaItems.length === 0 ? (
                         <div className="dir-empty-headings">
                           {entry.error
                             ? `目录读取失败：${entry.error}`
-                            : "暂无文内标题，点击上方标题打开正文"}
+                            : entry.steps.length > 0
+                              ? "暂无文内标题"
+                              : "暂无文内标题，点击上方标题打开正文"}
                         </div>
                       ) : (
-                        entry.headings.map((h, hIdx) => (
-                          <button
-                            key={`${note.path}-h-${hIdx}`}
-                            type="button"
-                            className={`dir-heading-item level-${h.level}`}
-                            onClick={() => onOpenNote(note, h.text)}
-                          >
-                            <span
-                              className={`dir-heading-bullet level-${h.level}`}
-                              aria-hidden="true"
-                            />
-                            <span>{renderInlineHeadingMarkdown(h.text)}</span>
-                          </button>
-                        ))
+                        <>
+                          {entry.headings.map((h, hIdx) => (
+                            <button
+                              key={`${note.path}-h-${hIdx}`}
+                              type="button"
+                              className={`dir-heading-item level-${h.level}`}
+                              onClick={() => onOpenNote(note, h.text)}
+                            >
+                              <span
+                                className={`dir-heading-bullet level-${h.level}`}
+                                aria-hidden="true"
+                              />
+                              <span>{renderInlineHeadingMarkdown(h.text)}</span>
+                            </button>
+                          ))}
+                          {entry.qaItems.map((qa, qaIdx) => (
+                            <div
+                              key={qa.id || `${note.path}-qa-${qaIdx}`}
+                              className="dir-qa-group"
+                            >
+                              <button
+                                type="button"
+                                className="dir-heading-item level-1 is-qa"
+                                title={qa.question}
+                                onClick={() => onOpenNote(note, qa.question)}
+                              >
+                                <span
+                                  className="dir-heading-bullet level-1"
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {qaIdx + 1}-
+                                  {renderInlineHeadingMarkdown(qa.question)}
+                                </span>
+                              </button>
+                              {qa.answerHeadings.map((ah, ahIdx) => {
+                                const subLevel = Math.min(3, ah.level + 1);
+                                return (
+                                  <button
+                                    key={`${qa.id}-ah-${ahIdx}`}
+                                    type="button"
+                                    className={`dir-heading-item level-${subLevel}`}
+                                    onClick={() => onOpenNote(note, ah.text)}
+                                  >
+                                    <span
+                                      className={`dir-heading-bullet level-${subLevel}`}
+                                      aria-hidden="true"
+                                    />
+                                    <span>
+                                      {renderInlineHeadingMarkdown(ah.text)}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ))}
+                        </>
                       )}
+                    </div>
+                  )}
+                  {isOpen && entry && entry.steps.length > 0 && (
+                    <div className="dir-headings dir-steps">
+                      <div className="dir-sub-label">本章步骤</div>
+                      {entry.steps.map((step, stepIdx) => (
+                        <button
+                          key={`${note.path}-s-${stepIdx}`}
+                          type="button"
+                          className="dir-step-item"
+                          title={step.body || "打开笔记查看步骤"}
+                          onClick={() => onOpenNote(note)}
+                        >
+                          <span className="dir-step-num">{stepIdx + 1}</span>
+                          <span className="dir-step-copy">
+                            <span className="dir-step-title">{step.title}</span>
+                            {step.body && (
+                              <span className="dir-step-body">
+                                {step.body.split("\n")[0]}
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                      ))}
                     </div>
                   )}
                 </section>

@@ -176,4 +176,147 @@ describe("碎碎念行内编辑器", () => {
     expect(editorDom.querySelector("mark")).not.toBeNull();
     expect(ref.current?.getMarkdown()).toContain("==重点==");
   });
+
+  it("提示块以 > [!NOTE] 落盘，重新载入仍是提示块而不是引用", async () => {
+    const ref = createRef<SuijiWysiwygHandle>();
+    const el = render(
+      <SuijiWysiwygEditor ref={ref} value="" onChange={() => {}} />,
+    );
+    const editorDom = el.querySelector<HTMLElement>(".tiptap")!;
+
+    await act(async () => {
+      ref.current?.setMarkdown("> [!WARNING]\n> 记得先备份");
+    });
+
+    expect(editorDom.querySelector("aside[data-callout]")).not.toBeNull();
+    const md = ref.current?.getMarkdown() || "";
+    expect(md).toContain("[!WARNING]");
+    expect(md).toContain("记得先备份");
+
+    // 再回灌一次，确认不会退化成普通引用
+    await act(async () => {
+      ref.current?.setMarkdown(md);
+    });
+    expect(editorDom.querySelector("aside[data-callout]")).not.toBeNull();
+    expect(editorDom.querySelector("blockquote")).toBeNull();
+  });
+
+  it("初始 value 里的提示块在打开详情页编辑态时就还原成提示块", async () => {
+    const ref = createRef<SuijiWysiwygHandle>();
+    const el = render(
+      <SuijiWysiwygEditor
+        ref={ref}
+        value={"> [!NOTE]\n> 这是一条已保存的提示块"}
+        onChange={() => {}}
+      />,
+    );
+
+    expect(el.querySelector("aside[data-callout]")).not.toBeNull();
+    expect(el.querySelector("blockquote")).toBeNull();
+    expect(ref.current?.getMarkdown()).toContain("[!NOTE]");
+  });
+
+  it("折叠块以 <details> 落盘，重新载入仍是折叠块", async () => {
+    const ref = createRef<SuijiWysiwygHandle>();
+    const el = render(
+      <SuijiWysiwygEditor ref={ref} value="" onChange={() => {}} />,
+    );
+    const editorDom = el.querySelector<HTMLElement>(".tiptap")!;
+
+    await act(async () => {
+      ref.current?.setMarkdown(
+        "<details>\n<summary>展开看细节</summary>\n\n里面的内容\n</details>",
+      );
+    });
+
+    expect(editorDom.querySelector("[data-toggle-block]")).not.toBeNull();
+    const md = ref.current?.getMarkdown() || "";
+    expect(md).toContain("<details>");
+    expect(md).toContain("展开看细节");
+
+    await act(async () => {
+      ref.current?.setMarkdown(md);
+    });
+    expect(editorDom.querySelector("[data-toggle-block]")).not.toBeNull();
+  });
+
+  it("文字颜色以 <span style> 落盘，重新载入仍是彩色文字", async () => {
+    const ref = createRef<SuijiWysiwygHandle>();
+    const el = render(
+      <SuijiWysiwygEditor ref={ref} value="" onChange={() => {}} />,
+    );
+    const editorDom = el.querySelector<HTMLElement>(".tiptap")!;
+
+    await act(async () => {
+      ref.current?.setMarkdown('<span style="color: #E60012">重要</span>');
+    });
+
+    const colored = editorDom.querySelector<HTMLElement>(
+      'span[style*="color"]',
+    );
+    expect(colored).not.toBeNull();
+    expect(colored?.textContent).toBe("重要");
+
+    const md = ref.current?.getMarkdown() || "";
+    expect(md).toContain("<span style=");
+    expect(md).toContain("color:");
+  });
+
+  it("详情页格式工具条可以加粗、插入提示块与折叠块", async () => {
+    const ref = createRef<SuijiWysiwygHandle>();
+    const el = render(
+      <SuijiWysiwygEditor ref={ref} value="" toolbar onChange={() => {}} />,
+    );
+    const bar = el.querySelector<HTMLElement>(".qj-suiji-format-bar");
+    expect(bar).not.toBeNull();
+
+    await act(async () => {
+      ref.current?.setMarkdown("正文");
+      ref.current?.focus({ scrollIntoView: false });
+    });
+
+    // 全选后点「加粗」
+    const editorDom = el.querySelector<HTMLElement>(".tiptap")!;
+    const boldBtn = Array.from(
+      bar!.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((btn) => btn.getAttribute("aria-label") === "加粗 ⌘B");
+    expect(boldBtn).toBeTruthy();
+    await act(async () => {
+      editorDom.focus();
+      const selection = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(editorDom);
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+      boldBtn!.click();
+    });
+    expect(ref.current?.getMarkdown()).toContain("**正文**");
+
+    // 插入提示块
+    const calloutBtn = Array.from(
+      bar!.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((btn) => btn.getAttribute("aria-label") === "提示块");
+    await act(async () => {
+      calloutBtn!.click();
+    });
+    const warningChip = Array.from(
+      bar!.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((btn) => btn.textContent?.includes("警告"));
+    await act(async () => {
+      warningChip!.click();
+    });
+    expect(el.querySelector("aside[data-callout]")).not.toBeNull();
+    expect(ref.current?.getMarkdown()).toContain("[!CAUTION]");
+
+    // 插入折叠块
+    const toggleBtn = Array.from(
+      bar!.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((btn) => btn.getAttribute("aria-label") === "折叠块");
+    await act(async () => {
+      toggleBtn!.click();
+    });
+    expect(el.querySelector("[data-toggle-block]")).not.toBeNull();
+    expect(ref.current?.getMarkdown()).toContain("<details>");
+  });
 });

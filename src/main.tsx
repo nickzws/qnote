@@ -11,6 +11,7 @@ import { createRoot } from "react-dom/client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
+import { isClipNotePath, remapClipTargetPath } from "./clipLinks";
 import {
   PASTE_IMAGE_MODE_KEY,
   readPasteImageMode,
@@ -43,6 +44,7 @@ import {
   Leaf,
   ListTree,
   MessageCircle,
+  MessageCircleQuestion,
   MessageSquare,
   Palette,
   PanelLeftClose,
@@ -54,6 +56,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Scissors,
   Search,
   Settings,
   Sparkles,
@@ -73,6 +76,10 @@ import {
   useTapeSettings,
 } from "./tapeSettings";
 import {
+  ANNOTATION_MODE_OPTIONS,
+  useAnnotationMode,
+} from "./annotations";
+import {
   decodeDocument,
   encodeDocument,
   NOTE_EXTENSION,
@@ -91,6 +98,8 @@ import {
   readNote,
 } from "./storage";
 import { exportLibraryAsMarkdown } from "./libraryExport";
+import { clearNoteDraft } from "./draftJournal";
+import { flushOpenNote, getOpenNote } from "./openNotesRegistry";
 import { resolveNoteLink } from "./links";
 import {
   computeRelativeSubpagePath,
@@ -99,6 +108,7 @@ import {
 } from "./subpages";
 import { readLastOpened } from "./lastOpened";
 import { guardedSelection } from "./guardedSelection";
+import { enqueueNoteIo, noteIoKey, pendingNoteIo } from "./noteSaveQueue";
 import {
   installDeepDragRegionSupport,
   toggleZoomOnDoubleClick,
@@ -108,12 +118,16 @@ import {
   type DocOutlineItem,
   type DocSubpageItem,
 } from "./components/DocumentPanel";
-import { extractOutlineFromRaw } from "./outlineExtract";
+import {
+  extractOutlineFromRaw,
+  extractSubpagesFromRaw,
+} from "./outlineExtract";
 import { SearchOverlay, type SearchScope } from "./components/SearchOverlay";
 import type { EditorDocBridge } from "./EditorPane";
 import { RightNotePane } from "./components/RightNotePane";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { GlobalHoverPreview } from "./components/GlobalHoverPreview";
+import { ToolbarTooltipOverlay } from "./components/ToolbarTooltipOverlay";
 import {
   SecuritySettingsSection,
   type VaultSecurityStatus,
@@ -139,10 +153,25 @@ import { CalendarTimeline } from "./components/CalendarTimeline";
 import { SyncSettings } from "./components/SyncSettings";
 import { CloudSyncPanel } from "./components/CloudSyncPanel";
 import { SyncFloatingToast } from "./components/SyncFloatingToast";
-import { isSyncConfigReady, loadWebDavConfig } from "./webdavSync";
+import { RecentFilesPopover } from "./components/RecentFilesPopover";
 import {
+  recordRecentFile,
+  removeRecentFile,
+  renameRecentFile,
+  seedRecentFilesFromNotes,
+} from "./recentFiles";
+import {
+  formatSyncClock,
+  isSyncConfigReady,
+  loadDirtyQueue,
+  loadWebDavConfig,
+} from "./webdavSync";
+import {
+  requestSmartWebDavSync,
   scheduleForegroundSyncCheck,
+  showSyncToast,
   startBackgroundWebDavSync,
+  useSyncStatus,
 } from "./syncStatus";
 import { ScheduleDialog } from "./components/ScheduleDialog";
 import { InputDialog } from "./components/InputDialog";
@@ -299,12 +328,13 @@ import {
 import { isAndroidWebPreview } from "./android/mockStorage";
 import { installContextMenuGuard } from "./contextMenuGuard";
 import "./style.css";
+import "./openArtifactDesktop.css";
 
 const editorStyleKey = "qingji.editor-style";
 const BODY_SEARCH_CONCURRENCY = 6;
 const showSuijiInFilesKey = "qingji.show-suiji-in-files";
 const swipeSwitchKey = "qingji.swipe-switch";
-const autoHideTabsBarKey = "qingji.auto-hide-tabs-bar";
+const autoHideTabsBarKey = "qingji.auto-hide-tabs-bar"; // 旧版本残留：功能已下线，仅用于清理历史偏好
 const pinnedTabsBarKey = "qingji.pinned-tabs-bar";
 const autoHideSidebarNavKey = "qingji.sidebar-nav-auto-hide";
 const pinnedSidebarNavKey = "qingji.sidebar-nav-pinned";
@@ -383,8 +413,8 @@ const SECTION_TITLES: Record<string, { title: string; desc: string }> = {
     desc: "调整阅读密度、目录位置与问答笔记的呈现方式。",
   },
   sync: {
-    title: "日历同步",
-    desc: "连接 CalDAV 服务器，与手机系统日历双向同步日程。",
+    title: "同步与备份",
+    desc: "配置 WebDAV / 坚果云笔记与闪念云同步，以及 CalDAV 日程双向同步。",
   },
   behavior: { title: "行为", desc: "决定侧栏、标签栏与手势如何响应你。" },
   shortcuts: { title: "快捷键", desc: "高频操作，一触即达。" },
@@ -580,6 +610,7 @@ export function App() {
   const [status, setStatus] = useState<SaveState>("已保存");
   const statusRef = useRef<SaveState>("已保存");
   const tapeSettings = useTapeSettings();
+  const [annotationMode, setAnnotationMode] = useAnnotationMode();
   const [editorStyle, setEditorStyle] = useState<EditorStyle>(
     readEditorStyle(localStorage.getItem(editorStyleKey)),
   );
@@ -699,113 +730,66 @@ export function App() {
       // Ignore storage errors
     }
   };
-  // 文件顶部标签栏自动隐藏：默认开启（默认收起，鼠标移到顶部才滑出）
-  const [autoHideTabsBar, setAutoHideTabsBar] = useState<boolean>(() => {
+  // 顶部标签栏显示控制：钉住 = 始终显示标签页；取消钉住 = 隐藏标签页（悬停顶部边缘可临时呼出），与左侧栏顶部导航互不影响
+  const [pinnedTabsBar, setPinnedTabsBar] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(autoHideTabsBarKey) !== "false";
+      return localStorage.getItem(pinnedTabsBarKey) !== "false";
     } catch {
       return true;
     }
   });
-  const autoHideTabsBarRef = useRef(autoHideTabsBar);
-  autoHideTabsBarRef.current = autoHideTabsBar;
-  // 盯住标签栏：一直展开，不再随鼠标移出收起
-  const [pinnedTabsBar, setPinnedTabsBar] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(pinnedTabsBarKey) === "true";
-    } catch {
-      return false;
-    }
-  });
   const pinnedTabsBarRef = useRef(pinnedTabsBar);
   pinnedTabsBarRef.current = pinnedTabsBar;
-  const [tabsBarShown, setTabsBarShown] = useState(false);
-  const tabsBarHideTimer = useRef<number | undefined>(undefined);
-  const revealTabsBar = useCallback(() => {
-    if (!autoHideTabsBarRef.current) return;
-    if (tabsBarHideTimer.current) {
-      window.clearTimeout(tabsBarHideTimer.current);
-      tabsBarHideTimer.current = undefined;
+  const [tabsBarPeek, setTabsBarPeek] = useState(false);
+  const tabsBarPeekTimer = useRef<number | undefined>(undefined);
+  const clearTabsBarPeekTimer = useCallback(() => {
+    if (tabsBarPeekTimer.current) {
+      window.clearTimeout(tabsBarPeekTimer.current);
+      tabsBarPeekTimer.current = undefined;
     }
-    setTabsBarShown(true);
   }, []);
+  const revealTabsBar = useCallback(() => {
+    clearTabsBarPeekTimer();
+    if (!pinnedTabsBarRef.current) setTabsBarPeek(true);
+  }, [clearTabsBarPeekTimer]);
   const hideTabsBarSoon = useCallback(() => {
-    if (!autoHideTabsBarRef.current) return;
     if (pinnedTabsBarRef.current) return;
-    if (tabsBarHideTimer.current) return;
-    tabsBarHideTimer.current = window.setTimeout(() => {
-      tabsBarHideTimer.current = undefined;
-      setTabsBarShown(false);
-    }, 300);
+    if (tabsBarPeekTimer.current) return;
+    tabsBarPeekTimer.current = window.setTimeout(() => {
+      tabsBarPeekTimer.current = undefined;
+      setTabsBarPeek(false);
+    }, 220);
   }, []);
   useEffect(
     () => () => {
-      if (tabsBarHideTimer.current) {
-        window.clearTimeout(tabsBarHideTimer.current);
-        tabsBarHideTimer.current = undefined;
+      if (tabsBarPeekTimer.current) {
+        window.clearTimeout(tabsBarPeekTimer.current);
+        tabsBarPeekTimer.current = undefined;
       }
     },
     [],
   );
-  const handleAutoHideTabsBarChange = (next: boolean) => {
-    setAutoHideTabsBar(next);
-    setTabsBarShown(false);
-    try {
-      localStorage.setItem(autoHideTabsBarKey, next ? "true" : "false");
-    } catch {
-      // Ignore storage errors
-    }
-  };
   useEffect(() => installDeepDragRegionSupport(), []);
 
   const handlePinTabsBar = (next: boolean) => {
+    clearTabsBarPeekTimer();
     setPinnedTabsBar(next);
+    pinnedTabsBarRef.current = next;
+    setTabsBarPeek(false);
     try {
       localStorage.setItem(pinnedTabsBarKey, next ? "true" : "false");
     } catch {
       // Ignore storage errors
     }
-    if (next) {
-      if (tabsBarHideTimer.current) {
-        window.clearTimeout(tabsBarHideTimer.current);
-        tabsBarHideTimer.current = undefined;
-      }
-      setTabsBarShown(true);
-    }
-    // 右上角唯一图钉同时联动固定/取消固定左侧导航
-    handlePinSidebarNav(next);
-    if (next) {
-      sidebarNavCollapsedRef.current = false;
-      setSidebarNavCollapsed(false);
-    }
-  };
-  const handleEditorColumnMouseMove = (
-    event: React.MouseEvent<HTMLDivElement>,
-  ) => {
-    if (!autoHideTabsBarRef.current) return;
-    if (pinnedTabsBarRef.current) return;
-    // Fast path: avoid forced layout reflow (getBoundingClientRect) when pointer is far from top
-    if (event.clientY > 140) {
-      if (tabsBarShown) hideTabsBarSoon();
-      return;
-    }
-    const rect = event.currentTarget.getBoundingClientRect();
-    // 隐藏时只有紧贴顶部（16px）才滑出；已显示时整个顶栏区域（标签栏 + 文件信息栏）都保持显示
-    const threshold = tabsBarShown ? 100 : 16;
-    if (event.clientY - rect.top <= threshold) {
-      revealTabsBar();
-    } else if (tabsBarShown) {
-      hideTabsBarSoon();
-    }
   };
   const [swipeHint, setSwipeHint] = useState<"prev" | "next" | "">("");
   const [swipeNotice, setSwipeNotice] = useState("");
-  // 侧栏顶部导航（库名 + 一级导航）自动收起：点击正文后收起，鼠标贴近顶部临时滑出
+  // 侧栏顶部导航（库名 + 一级导航）自动收起：默认关闭，点击正文不再让顶部「动一下」
   const [autoHideSidebarNav, setAutoHideSidebarNav] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(autoHideSidebarNavKey) !== "false";
+      return localStorage.getItem(autoHideSidebarNavKey) === "true";
     } catch {
-      return true;
+      return false;
     }
   });
   const autoHideSidebarNavRef = useRef(autoHideSidebarNav);
@@ -949,6 +933,7 @@ export function App() {
   const [qaDropboxOpen, setQaDropboxOpen] = useState(false);
   const [searchScope, setSearchScope] = useState<SearchScope>("all");
   const [error, setError] = useState("");
+  const desktopSyncStatus = useSyncStatus();
   const [vaultUnlockOpen, setVaultUnlockOpen] = useState(false);
   const [recoveryDrafts, setRecoveryDrafts] = useState<RecoveryDraft[]>([]);
 
@@ -1208,6 +1193,34 @@ export function App() {
   const [folderChildren, setFolderChildren] = useState<
     Record<string, { folders: string[]; notes: Note[] }>
   >({});
+  // 文件树拖拽：把文件 / 文件夹拖到别的文件夹里（指针事件驱动，60fps 丝滑且兼容 WKWebView）
+  const [treeDrag, setTreeDrag] = useState<{
+    kind: "folder" | "note";
+    path: string;
+    label: string;
+  } | null>(null);
+  const [treeDrop, setTreeDrop] = useState<{
+    key: string;
+    folder: string;
+    label: string;
+  } | null>(null);
+  const [treeDragPos, setTreeDragPos] = useState<{ x: number; y: number } | null>(
+    null,
+  );
+  const [treeMoving, setTreeMoving] = useState(false);
+  const [treeMovedPath, setTreeMovedPath] = useState<string | null>(null);
+  const treeDragRef = useRef<{
+    kind: "folder" | "note";
+    path: string;
+    label: string;
+  } | null>(null);
+  const treeDropRef = useRef<{
+    key: string;
+    folder: string;
+    label: string;
+  } | null>(null);
+  const suppressTreeClickRef = useRef(false);
+  const treeExpandTimerRef = useRef<number | undefined>(undefined);
   const [docBridge, setDocBridge] = useState<EditorDocBridge | null>(null);
   // Craft 锚定式父子目录：从父文档进入子页面时，左侧目录保持锚定在父文档
   const [anchorSnapshot, setAnchorSnapshot] = useState<{
@@ -1219,6 +1232,9 @@ export function App() {
   } | null>(null);
   const [subpageOutlineMap, setSubpageOutlineMap] = useState<
     Record<string, DocOutlineItem[]>
+  >({});
+  const [subpageChildrenMap, setSubpageChildrenMap] = useState<
+    Record<string, DocSubpageItem[]>
   >({});
   const subpageOutlineLoadingRef = useRef<Set<string>>(new Set());
   const anchorNote =
@@ -1250,22 +1266,79 @@ export function App() {
   const panelSubpageOutlines = useMemo(() => {
     const map: Record<string, DocOutlineItem[]> = {};
     if (!anchorNote) return map;
-    for (const sp of anchoredSubpages) {
-      if (activeSubpageFilename && sp.filename === activeSubpageFilename && docBridge) {
-        map[sp.filename] = docBridge.outline;
-        continue;
+    const seen = new Set<string>();
+    const collect = (items: DocSubpageItem[], baseFolder: string) => {
+      for (const sp of items) {
+        if (seen.has(sp.filename)) continue;
+        seen.add(sp.filename);
+        const resolved = resolveNoteLink(baseFolder, sp.filename);
+        if (selected && resolved?.path === selected.path && docBridge) {
+          map[sp.filename] = docBridge.outline;
+          collect(docBridge.subpages, selected.folder);
+          continue;
+        }
+        if (resolved && subpageOutlineMap[resolved.path]) {
+          map[sp.filename] = subpageOutlineMap[resolved.path];
+        }
+        if (resolved && subpageChildrenMap[resolved.path]) {
+          collect(subpageChildrenMap[resolved.path], resolved.folder);
+        }
       }
-      const resolved = resolveNoteLink(anchorNote.folder, sp.filename);
-      if (resolved && subpageOutlineMap[resolved.path]) {
-        map[sp.filename] = subpageOutlineMap[resolved.path];
-      }
+    };
+    collect(anchoredSubpages, anchorNote.folder);
+    if (!isViewingRoot && docBridge) {
+      collect(docBridge.subpages, selected?.folder ?? anchorNote.folder);
     }
     return map;
-  }, [anchorNote, anchoredSubpages, activeSubpageFilename, docBridge, subpageOutlineMap]);
+  }, [
+    anchorNote,
+    anchoredSubpages,
+    selected,
+    isViewingRoot,
+    docBridge,
+    subpageOutlineMap,
+    subpageChildrenMap,
+  ]);
+  const panelSubpageChildren = useMemo(() => {
+    const map: Record<string, DocSubpageItem[]> = {};
+    if (!anchorNote) return map;
+    const seen = new Set<string>();
+    const collect = (items: DocSubpageItem[], baseFolder: string) => {
+      for (const sp of items) {
+        if (seen.has(sp.filename)) continue;
+        seen.add(sp.filename);
+        const resolved = resolveNoteLink(baseFolder, sp.filename);
+        if (selected && resolved?.path === selected.path && docBridge) {
+          map[sp.filename] = docBridge.subpages;
+          collect(docBridge.subpages, selected.folder);
+          continue;
+        }
+        if (resolved && subpageChildrenMap[resolved.path]) {
+          map[sp.filename] = subpageChildrenMap[resolved.path];
+          collect(subpageChildrenMap[resolved.path], resolved.folder);
+        }
+      }
+    };
+    collect(anchoredSubpages, anchorNote.folder);
+    if (!isViewingRoot && docBridge) {
+      collect(docBridge.subpages, selected?.folder ?? anchorNote.folder);
+    }
+    return map;
+  }, [
+    anchorNote,
+    anchoredSubpages,
+    selected,
+    isViewingRoot,
+    docBridge,
+    subpageChildrenMap,
+  ]);
   const requestSubpageOutline = useCallback(
     (filename: string) => {
       if (!root || !anchorNote) return;
-      const target = resolveNoteLink(anchorNote.folder, filename);
+      const baseFolder = selected?.folder ?? anchorNote.folder;
+      const target =
+        resolveNoteLink(baseFolder, filename) ??
+        resolveNoteLink(anchorNote.folder, filename);
       if (!target) return;
       if (selected && target.path === selected.path) return;
       if (subpageOutlineLoadingRef.current.has(target.path)) return;
@@ -1273,7 +1346,9 @@ export function App() {
       void readNote(android === true, root, target.path)
         .then((d) => {
           const parsed = extractOutlineFromRaw(d.content, target.format);
+          const nested = extractSubpagesFromRaw(d.content, target.format);
           setSubpageOutlineMap((prev) => ({ ...prev, [target.path]: parsed }));
+          setSubpageChildrenMap((prev) => ({ ...prev, [target.path]: nested }));
         })
         .catch(() => {
           /* ignore */
@@ -1346,11 +1421,19 @@ export function App() {
         void refresh(root, folder);
       });
     };
+    const onSyncCompleted = (event: Event) => {
+      const detail = (event as CustomEvent<{ root?: string }>).detail;
+      if (!detail?.root || detail.root === root) {
+        void refresh(root, folder);
+      }
+    };
     document.addEventListener("visibilitychange", onForeground);
     window.addEventListener("focus", onFocus);
+    window.addEventListener("qingji-sync-completed", onSyncCompleted);
     return () => {
       document.removeEventListener("visibilitychange", onForeground);
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("qingji-sync-completed", onSyncCompleted);
     };
   }, [root, android, folder]);
   /** 恢复默认只重置偏好，笔记库路径、笔记内容、标签、最近打开都不动 */
@@ -1366,12 +1449,12 @@ export function App() {
     setQaDefaultCollapsed(true);
     setShowSuijiInFiles(false);
     setSwipeSwitchEnabled(true);
-    handleAutoHideTabsBarChange(true);
-    handleAutoHideSidebarNavChange(true);
-    setPinnedTabsBar(false);
+    handleAutoHideSidebarNavChange(false);
+    setPinnedTabsBar(true);
     setPinnedSidebarNav(false);
-    pinnedTabsBarRef.current = false;
+    pinnedTabsBarRef.current = true;
     pinnedSidebarNavRef.current = false;
+    setTabsBarPeek(false);
     setOutlinePlacement("sidebar");
     setOutlineColumnOpen(true);
     setOutlineColumnWidth(232);
@@ -1647,6 +1730,10 @@ export function App() {
   } | null>(null);
   // ⌘N 在任务 / 闪念模块里改为聚焦各自的快速新建入口
   const [taskComposerSignal, setTaskComposerSignal] = useState(0);
+  const [focusedTask, setFocusedTask] = useState<{
+    id: string;
+    seq: number;
+  } | null>(null);
   const [suijiComposerSignal, setSuijiComposerSignal] = useState<{
     seq: number;
     openTags?: boolean;
@@ -1918,14 +2005,20 @@ export function App() {
         const docked = event.payload.note;
         void (async () => {
           try {
-            const loaded = await readNote(false, root, docked.path);
-            if (!active) return;
-            if (selected && selected.path !== docked.path) {
-              setRightPaneNote({ note: docked, data: loaded });
-            } else {
-              setSelected(docked);
-              setData(loaded);
-              setViewMode("note");
+            // 如果主窗口或右侧分栏已经打开了这篇笔记，保持现状即可，无需重复重载
+            const alreadyInMain = selected?.path === docked.path;
+            const alreadyInRight =
+              rightPaneNoteRef.current?.note.path === docked.path;
+            if (!alreadyInMain && !alreadyInRight) {
+              const loaded = await readNote(false, root, docked.path);
+              if (!active) return;
+              if (selected && selected.path !== docked.path) {
+                setRightPaneNote({ note: docked, data: loaded });
+              } else {
+                setSelected(docked);
+                setData(loaded);
+                setViewMode("note");
+              }
             }
             const win = getCurrentWindow();
             await win.unminimize().catch(() => {});
@@ -2281,44 +2374,82 @@ export function App() {
       }
     }
 
-    let noteData: Data;
-    let newlyCreated = false;
-    try {
-      noteData = await invoke<Data>("read_note", { root, path: targetPath });
-    } catch {
-      await invoke<string>("create_note", {
-        root,
-        folder: targetFolder,
-        name: baseName,
-        format: "qingji",
-      });
-      noteData = await invoke<Data>("read_note", { root, path: targetPath });
-      newlyCreated = true;
-    }
-
-    const { content, addedCount, skippedCount, totalQaCount } =
-      appendQABlocksToQingjiDoc(noteData.content, entries);
-
-    if (addedCount > 0) {
-      const nextRevision = await invoke<string>("save_note", {
-        root,
-        path: targetPath,
-        content,
-        expectedRevision: noteData.revision,
-      });
-      primeNoteCache(root, targetPath, { content, revision: nextRevision });
-      invalidateLibraryCache(root);
-      void emitNoteSaved(root, targetPath, nextRevision);
-      if (selected && selected.path === targetPath) {
-        setData({ content, revision: nextRevision });
-        setReloadGeneration((g) => g + 1);
+    // 目标笔记若正开着（主编辑区或右侧分栏），先把未落盘的输入写盘，
+    // 再串行进入 noteIoKey 队列执行读改写，彻底杜绝与编辑器异步保存并发冲突导致「未保存草稿」
+    await flushOpenNote(root, targetPath);
+    const outcome = await enqueueNoteIo(noteIoKey(root, targetPath), async () => {
+      let noteData: Data;
+      let newlyCreated = false;
+      try {
+        noteData = await invoke<Data>("read_note", { root, path: targetPath });
+      } catch {
+        await invoke<string>("create_note", {
+          root,
+          folder: targetFolder,
+          name: baseName,
+          format: "qingji",
+        });
+        noteData = await invoke<Data>("read_note", { root, path: targetPath });
+        newlyCreated = true;
       }
-      if (newlyCreated) {
-        await refresh(root, folder);
-      }
-    }
 
-    return { addedCount, skippedCount, targetPath, totalQaCount };
+      const { content, addedCount, skippedCount, totalQaCount } =
+        appendQABlocksToQingjiDoc(noteData.content, entries);
+
+      if (addedCount > 0) {
+        // 投递问答前在后台记录一条「投递前」历史里程碑
+        void invoke("record_note_history_version", {
+          root,
+          path: targetPath,
+          content: noteData.content,
+          trigger: "pre_qa",
+          label: "投递问答前",
+        }).catch(() => {});
+        const nextRevision = await invoke<string>("save_note", {
+          root,
+          path: targetPath,
+          content,
+          expectedRevision: noteData.revision,
+        });
+        primeNoteCache(root, targetPath, { content, revision: nextRevision });
+        invalidateLibraryCache(root);
+        void emitNoteSaved(root, targetPath, nextRevision);
+        const hadOpenEditor = Boolean(getOpenNote(root, targetPath));
+        // 先通知当前挂载的编辑器实例原地追加刷新内容并同步修订号
+        window.dispatchEvent(
+          new CustomEvent("qingji:local-note-saved", {
+            detail: {
+              root,
+              path: targetPath,
+              content,
+              revision: nextRevision,
+              replaceFromExternal: true,
+            },
+          }),
+        );
+        clearNoteDraft(root, targetPath);
+        if (!hadOpenEditor) {
+          if (selected && selected.path === targetPath) {
+            setData({ content, revision: nextRevision });
+          }
+          if (rightPaneNoteRef.current?.note.path === targetPath) {
+            setRightPaneNote((prev) =>
+              prev && prev.note.path === targetPath
+                ? { ...prev, data: { content, revision: nextRevision } }
+                : prev,
+            );
+          }
+        }
+        queueMicrotask(() => clearNoteDraft(root, targetPath));
+        if (newlyCreated) {
+          await refresh(root, folder);
+        }
+      }
+
+      return { addedCount, skippedCount, targetPath, totalQaCount };
+    });
+
+    return outcome;
   };
 
   const openOrCreateDailyNote = async (
@@ -2930,6 +3061,22 @@ export function App() {
         JSON.stringify({ root, path: selected.path }),
       );
   }, [root, selected, data, android]);
+  // 让悬浮窗知道主窗口此刻是不是正停在同一篇笔记上（决定「收回」时直接关还是跳转）
+  useEffect(() => {
+    if (android !== false) return;
+    try {
+      if (viewMode === "note" && root && selected) {
+        localStorage.setItem(
+          "qingji.main-current-note",
+          `${root}::${selected.path}`,
+        );
+      } else {
+        localStorage.removeItem("qingji.main-current-note");
+      }
+    } catch {
+      /* ignore */
+    }
+  }, [root, selected, android, viewMode]);
   useEffect(() => {
     if (!isTauri() || android !== false) return;
     let dispose: undefined | (() => void);
@@ -2987,6 +3134,7 @@ export function App() {
     },
     [root, loadFolderChildren],
   );
+
   useEffect(() => {
     if (!folderContextMenu && !noteContextMenu && !tabContextMenu) return;
     const onPointerDown = (e: MouseEvent) => {
@@ -3051,6 +3199,7 @@ export function App() {
         const listing = await listDirectory(android === true, path, "");
         if (request !== listingRequest.current) return;
         setNotes(listing.notes);
+        seedRecentFilesFromNotes(path, listing.notes);
         setFolders(listing.folders);
         setError("");
         const dirsToRefresh = new Set<string>(
@@ -3185,7 +3334,10 @@ export function App() {
     setBusy(true);
     try {
       const result = await guardedSelection(
-        () => readNote(android === true, root, note.path),
+        async () => {
+          await pendingNoteIo(noteIoKey(root, note.path)).catch(() => {});
+          return readNote(android === true, root, note.path);
+        },
         () => request === selectionRequest.current,
         () => statusRef.current === "已保存",
       );
@@ -3210,6 +3362,242 @@ export function App() {
       setBusy(false);
     }
   };
+  // ===== 文件树拖拽移动 =====
+  const treeDragEnabled = status === "已保存" && !busy && !treeMoving;
+
+  const clearTreeDrag = useCallback(() => {
+    treeDragRef.current = null;
+    treeDropRef.current = null;
+    setTreeDrag(null);
+    setTreeDrop(null);
+    setTreeDragPos(null);
+    document.body.classList.remove("qj-tree-dragging");
+    if (treeExpandTimerRef.current) {
+      window.clearTimeout(treeExpandTimerRef.current);
+      treeExpandTimerRef.current = undefined;
+    }
+  }, []);
+
+  const canDropTreeItem = useCallback(
+    (
+      drag: { kind: "folder" | "note"; path: string },
+      targetFolder: string,
+    ): boolean => {
+      const lastSlash = drag.path.lastIndexOf("/");
+      const currentParent = lastSlash >= 0 ? drag.path.slice(0, lastSlash) : "";
+      if (targetFolder === currentParent) return false;
+      if (
+        drag.kind === "folder" &&
+        (targetFolder === drag.path ||
+          targetFolder.startsWith(`${drag.path}/`))
+      ) {
+        return false;
+      }
+      return true;
+    },
+    [],
+  );
+
+  // 悬停在文件夹上 0.65 秒自动展开，方便继续往更深处拖
+  const scheduleTreeAutoExpand = useCallback(
+    (folderPath: string) => {
+      if (treeExpandTimerRef.current) {
+        window.clearTimeout(treeExpandTimerRef.current);
+        treeExpandTimerRef.current = undefined;
+      }
+      if (expandedFoldersRef.current[folderPath]) return;
+      treeExpandTimerRef.current = window.setTimeout(() => {
+        treeExpandTimerRef.current = undefined;
+        const nextMap = {
+          ...expandedFoldersRef.current,
+          [folderPath]: true,
+        };
+        expandedFoldersRef.current = nextMap;
+        setExpandedFolders(nextMap);
+        if (root) void loadFolderChildren(root, folderPath);
+      }, 650);
+    },
+    [root, loadFolderChildren],
+  );
+
+  const moveTreeEntry = useCallback(
+    async (targetFolder: string) => {
+      const drag = treeDragRef.current;
+      clearTreeDrag();
+      if (!drag || !root) return;
+      // 不能拖进自己或自己的子目录
+      if (
+        drag.kind === "folder" &&
+        (targetFolder === drag.path ||
+          targetFolder.startsWith(`${drag.path}/`))
+      ) {
+        return;
+      }
+      setTreeMoving(true);
+      try {
+        const newPath = await invoke<string>("move_entry", {
+          root,
+          path: drag.path,
+          targetFolder,
+        });
+        remapClipTargetPath(root, drag.path, newPath);
+        // 打开中的笔记跟着搬家，避免保存时又写回旧位置
+        if (
+          selected &&
+          (selected.path === drag.path ||
+            selected.path.startsWith(`${drag.path}/`))
+        ) {
+          const suffix = selected.path.slice(drag.path.length);
+          const nextPath = `${newPath}${suffix}`;
+          await select({
+            ...selected,
+            path: nextPath,
+            folder: nextPath.split("/").slice(0, -1).join("/"),
+          });
+        }
+        // 当前浏览的文件夹跟着搬家
+        const nextFolder =
+          folder &&
+          (folder === drag.path || folder.startsWith(`${drag.path}/`))
+            ? `${newPath}${folder.slice(drag.path.length)}`
+            : folder;
+        if (nextFolder !== folder) setFolder(nextFolder);
+        // 展开目标文件夹，让搬过去的条目一眼可见
+        if (targetFolder) {
+          const nextMap = {
+            ...expandedFoldersRef.current,
+            [targetFolder]: true,
+          };
+          expandedFoldersRef.current = nextMap;
+          setExpandedFolders(nextMap);
+          if (root) void loadFolderChildren(root, targetFolder);
+        }
+        await refresh(root, nextFolder);
+        setTreeMovedPath(newPath);
+        window.setTimeout(
+          () =>
+            setTreeMovedPath((prev) => (prev === newPath ? null : prev)),
+          1400,
+        );
+      } catch (error) {
+        setError(errorText(error));
+      } finally {
+        setTreeMoving(false);
+      }
+    },
+    [
+      clearTreeDrag,
+      root,
+      selected,
+      select,
+      folder,
+      setFolder,
+      refresh,
+      loadFolderChildren,
+      setError,
+    ],
+  );
+
+  const beginTreePointerDrag = useCallback(
+    (
+      event: React.PointerEvent<HTMLElement>,
+      kind: "folder" | "note",
+      path: string,
+      label: string,
+    ) => {
+      if (!treeDragEnabled || android !== false || event.button !== 0) return;
+      const startX = event.clientX;
+      const startY = event.clientY;
+      let active = false;
+      const payload = { kind, path, label };
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("keydown", onKeyDown);
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        if (!active) {
+          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
+          active = true;
+          treeDragRef.current = payload;
+          setTreeDrag(payload);
+          document.body.classList.add("qj-tree-dragging");
+        }
+        setTreeDragPos({ x: ev.clientX, y: ev.clientY });
+
+        const hit = document
+          .elementFromPoint(ev.clientX, ev.clientY)
+          ?.closest<HTMLElement>("[data-tree-drop-folder]");
+        if (!hit) {
+          if (treeDropRef.current) {
+            treeDropRef.current = null;
+            setTreeDrop(null);
+          }
+          return;
+        }
+        const targetFolder = hit.getAttribute("data-tree-drop-folder") ?? "";
+        const targetKey = hit.getAttribute("data-tree-drop-key") ?? "";
+        const targetLabel =
+          hit.getAttribute("data-tree-drop-label") || "根目录";
+        if (!canDropTreeItem(payload, targetFolder)) {
+          if (treeDropRef.current) {
+            treeDropRef.current = null;
+            setTreeDrop(null);
+          }
+          return;
+        }
+        if (treeDropRef.current?.key !== targetKey) {
+          const nextDrop = {
+            key: targetKey,
+            folder: targetFolder,
+            label: targetLabel,
+          };
+          treeDropRef.current = nextDrop;
+          setTreeDrop(nextDrop);
+          if (targetFolder) scheduleTreeAutoExpand(targetFolder);
+        }
+      };
+
+      const finish = (shouldDrop: boolean) => {
+        cleanup();
+        if (active) {
+          suppressTreeClickRef.current = true;
+          window.setTimeout(() => {
+            suppressTreeClickRef.current = false;
+          }, 0);
+        }
+        const target = shouldDrop ? treeDropRef.current : null;
+        if (target) {
+          void moveTreeEntry(target.folder);
+        } else if (active) {
+          clearTreeDrag();
+        }
+      };
+
+      const onUp = () => finish(true);
+      const onCancel = () => finish(false);
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === "Escape") finish(false);
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("keydown", onKeyDown);
+    },
+    [
+      treeDragEnabled,
+      android,
+      canDropTreeItem,
+      scheduleTreeAutoExpand,
+      moveTreeEntry,
+      clearTreeDrag,
+    ],
+  );
+
   const focusModeRef = useRef(false);
   focusModeRef.current = writingMode || presentationMode;
 
@@ -3589,6 +3977,7 @@ export function App() {
   const reload = async () => {
     if (!selected) return false;
     try {
+      await pendingNoteIo(noteIoKey(root, selected.path)).catch(() => {});
       const d = await readNote(android === true, root, selected.path);
       if (selected.format === "qingji") decodeDocument(d.content);
       setInitialScrollTop(documentScrollRef.current?.scrollTop || 0);
@@ -3768,6 +4157,7 @@ export function App() {
         path: renamingFolder,
         name: newName,
       });
+      remapClipTargetPath(root, renamingFolder, newPath);
       setPageReturnStack((stack) =>
         stack.map((entry) => {
           const note = entry.note;
@@ -3901,6 +4291,7 @@ export function App() {
         name,
         expectedRevision: currentData.revision,
       });
+      remapClipTargetPath(root, target.path, nextPath);
       const filename = nextPath.split("/").pop() || nextPath;
       const nextName = noteNameFromFilename(filename);
       renameNoteMeta(root, target.path, nextPath, nextName);
@@ -4152,13 +4543,27 @@ export function App() {
                   className={
                     "note tree-folder-btn " +
                     (isActiveFolder ? "active " : "") +
-                    (isPinnedFolder ? "is-pinned" : "")
+                    (isPinnedFolder ? "is-pinned " : "") +
+                    (treeDrag?.kind === "folder" && treeDrag.path === f
+                      ? "is-dragging "
+                      : "") +
+                    (treeDrop?.key === `folder:${f}` ? "is-drop-target " : "") +
+                    (treeMovedPath === f ? "is-just-moved " : "")
                   }
                   data-hover-full={name}
+                  data-tree-drop-folder={f}
+                  data-tree-drop-key={`folder:${f}`}
+                  data-tree-drop-label={name}
                   style={{ paddingLeft: indentPx }}
+                  onPointerDown={(e) =>
+                    beginTreePointerDrag(e, "folder", f, name)
+                  }
                   aria-expanded={isEmptyFolder ? undefined : isOpen}
                   disabled={status !== "已保存" || busy}
-                  onClick={() => toggleFolderExpand(f)}
+                  onClick={() => {
+                    if (suppressTreeClickRef.current) return;
+                    toggleFolderExpand(f);
+                  }}
                   onContextMenu={(e) => {
                     if (android !== false || status !== "已保存" || busy)
                       return;
@@ -4181,7 +4586,7 @@ export function App() {
                   {isSuijiPath(f) ? (
                     <Sparkles size={15} className="tree-suiji-icon" />
                   ) : isDialogPath(f) ? (
-                    <MessageSquare size={15} className="tree-dialog-icon" />
+                    <MessageCircleQuestion size={15} className="tree-dialog-icon" />
                   ) : isOpen ? (
                     <FolderOpen size={15} />
                   ) : (
@@ -4342,11 +4747,19 @@ export function App() {
                   type="button"
                   className={
                     "note tree-note-btn " +
-                    (selected?.path === n.path ? "active" : "")
+                    (selected?.path === n.path ? "active " : "") +
+                    (treeDrag?.kind === "note" && treeDrag.path === n.path
+                      ? "is-dragging "
+                      : "") +
+                    (treeMovedPath === n.path ? "is-just-moved " : "")
                   }
                   style={{ paddingLeft: indentPx + (depth > 0 ? 14 : 0) }}
                   data-hover-full={n.name}
+                  onPointerDown={(e) =>
+                    beginTreePointerDrag(e, "note", n.path, n.name)
+                  }
                   onClick={() => {
+                    if (suppressTreeClickRef.current) return;
                     setPendingHeading(undefined);
                     if (n.folder !== folder) setFolder(n.folder);
                     void select(n).then((opened) => {
@@ -4369,11 +4782,13 @@ export function App() {
                   {isSuijiPath(n.path) ? (
                     <Sparkles size={15} className="tree-suiji-icon" />
                   ) : isDialogPath(n.path) ? (
-                    <MessageCircle
-                      size={14}
-                      strokeWidth={1.75}
+                    <MessageCircleQuestion
+                      size={15}
+                      strokeWidth={1.85}
                       className="tree-dialog-icon"
                     />
+                  ) : isClipNotePath(root, n.path) ? (
+                    <Scissors size={14} className="tree-clip-icon" />
                   ) : (
                     <FileText size={15} />
                   )}
@@ -4432,42 +4847,23 @@ export function App() {
     setPendingHeading(undefined);
     openModuleTab(origin);
   };
-  // 模块页与笔记共用的标签栏（有任意钉住的标签时，始终保持可见以便清晰展示钉住状态）
-  const hasPinnedTab = unifiedTabs.some((t) =>
-    pinnedTabKeys.includes(tabKey(t)),
-  );
-  const tabsBarAutoHide = autoHideTabsBar && !pinnedTabsBar && !hasPinnedTab;
   // 侧栏顶部导航是否收起（固定或设置关闭时不收起）
   const sidebarNavHidden = !pinnedSidebarNav && sidebarNavCollapsed;
-  // 标签栏可见时与内容页贴合成一个整体，去掉中间的灰色空隙
-  const tabsBarAttached = !tabsBarAutoHide || tabsBarShown || !!tabContextMenu;
+  // 标签栏显示态：钉住常驻时在流内占位，取消钉住后不显示（悬停顶部边缘时浮层呼出）
+  const tabsBarVisible = pinnedTabsBar || tabsBarPeek;
+  const tabsBarAttached = pinnedTabsBar;
   const renderTabsBar = () => (
     <div
       className={
         "qj-tabs-bar" +
-        (tabsBarAutoHide ? " qj-tabs-bar-autohide" : "") +
-        (tabsBarAutoHide && (tabsBarShown || tabContextMenu) ? " is-shown" : "")
+        (!pinnedTabsBar && tabsBarPeek ? " is-peek" : "")
       }
       role="tablist"
       aria-label="已打开内容切换"
       data-tauri-drag-region="deep"
       onDoubleClick={toggleZoomOnDoubleClick}
-      onMouseEnter={tabsBarAutoHide ? revealTabsBar : undefined}
-      onMouseLeave={tabsBarAutoHide ? hideTabsBarSoon : undefined}
-      onFocusCapture={tabsBarAutoHide ? revealTabsBar : undefined}
-      onBlurCapture={
-        tabsBarAutoHide
-          ? (event) => {
-              if (
-                !event.currentTarget.contains(
-                  event.relatedTarget as Node | null,
-                )
-              ) {
-                hideTabsBarSoon();
-              }
-            }
-          : undefined
-      }
+      onMouseEnter={!pinnedTabsBar ? revealTabsBar : undefined}
+      onMouseLeave={!pinnedTabsBar ? hideTabsBarSoon : undefined}
     >
       {sidebarCollapsed && !isOriginDetail && pinnedTabsBar && (
         <SidebarExpandButton onClick={() => setSidebarCollapsed(false)} />
@@ -4559,7 +4955,7 @@ export function App() {
                 setNoteContextMenu(null);
                 setTabContextMenu({
                   tab: item,
-                  ...clampMenuPosition(e.clientX, e.clientY, 196, 185),
+                  ...clampMenuPosition(e.clientX, e.clientY, 196, 250),
                 });
               }}
             >
@@ -4588,23 +4984,12 @@ export function App() {
               >
                 {!pinned &&
                   (isDialogPath(tab.path) ? (
-                    <MessageCircle size={12} strokeWidth={1.75} />
+                    <MessageCircleQuestion size={12} strokeWidth={1.85} className="tree-dialog-icon" />
                   ) : (
                     <FileText size={12} />
                   ))}
                 <span className="qj-tab-label">{tab.name}</span>
               </button>
-              {!isActive && !pinned && (
-                <button
-                  type="button"
-                  className="qj-tab-split"
-                  title="在右侧打开"
-                  aria-label={`在右侧打开 ${tab.name}`}
-                  onClick={() => void openInRightPane(tab)}
-                >
-                  <Columns2 size={12} />
-                </button>
-              )}
               {!pinned && (
                 <button
                   type="button"
@@ -4639,8 +5024,12 @@ export function App() {
       <button
         type="button"
         className={"qj-tabs-pin" + (pinnedTabsBar ? " is-pinned" : "")}
-        title={pinnedTabsBar ? "取消固定顶部栏与导航" : "固定顶部栏与导航"}
-        aria-label={pinnedTabsBar ? "取消固定顶部栏与导航" : "固定顶部栏与导航"}
+        title={
+          pinnedTabsBar
+            ? "隐藏标签页：取消钉住并隐藏顶部标签栏（鼠标移到顶部边缘可临时呼出）"
+            : "显示并钉住标签页：让顶部标签栏始终保持显示"
+        }
+        aria-label={pinnedTabsBar ? "隐藏标签页" : "显示并钉住标签页"}
         aria-pressed={pinnedTabsBar}
         onClick={() => handlePinTabsBar(!pinnedTabsBar)}
       >
@@ -4720,7 +5109,7 @@ export function App() {
               <button
                 type="button"
                 className="qj-brand-collapse-btn"
-                title="收起左侧栏（⌘\）"
+                title="收起左侧栏（⌘\\）：隐藏文件导航，获得更宽专注阅读空间"
                 aria-label="收起左侧栏"
                 onClick={() => setSidebarCollapsed(true)}
               >
@@ -4742,7 +5131,7 @@ export function App() {
               <button
                 type="button"
                 className="qj-brand-search"
-                title="搜索笔记与闪念（⌘ K）"
+                title="全局搜索（⌘K）：按关键词检索全部笔记标题、正文与闪念"
                 aria-label="搜索笔记与闪念"
                 onClick={() => {
                   setQuery("");
@@ -4776,12 +5165,18 @@ export function App() {
                 }}
               >
                 <div className="qj-library-row">
+                  <span
+                    className="qj-library-badge"
+                    aria-hidden="true"
+                    title={root || undefined}
+                  >
+                    <BookOpen size={12} strokeWidth={2.2} />
+                  </span>
                   <button
                     className="library"
                     disabled={status !== "已保存" || android === null || busy}
                     onClick={() => void pickRoot()}
                   >
-                    <FolderOpen size={17} />
                     <span>
                       {root
                         ? android
@@ -4800,6 +5195,7 @@ export function App() {
                     type="button"
                     role="tab"
                     aria-selected={sidebarTab === "files"}
+                    title="文件库：按文件夹浏览与管理所有笔记"
                     className={sidebarTab === "files" ? "active" : ""}
                     disabled={status !== "已保存" || busy}
                     onClick={() => {
@@ -4817,6 +5213,7 @@ export function App() {
                     type="button"
                     role="tab"
                     aria-selected={sidebarTab === "suiji"}
+                    title="闪念随记：像发动态一样随手记录零散灵感"
                     className={sidebarTab === "suiji" ? "active" : ""}
                     disabled={status !== "已保存" || busy}
                     onClick={() => openModuleTab("suiji")}
@@ -4828,6 +5225,7 @@ export function App() {
                     type="button"
                     role="tab"
                     aria-selected={sidebarTab === "tasks"}
+                    title="全局任务：汇总全库各笔记与闪念中的待办事项"
                     className={sidebarTab === "tasks" ? "active" : ""}
                     disabled={status !== "已保存" || busy}
                     onClick={() => openModuleTab("tasks")}
@@ -4839,6 +5237,7 @@ export function App() {
                     type="button"
                     role="tab"
                     aria-selected={sidebarTab === "calendar"}
+                    title="学习与日程日历：按日期回看每日新建笔记、任务和记录热力"
                     className={sidebarTab === "calendar" ? "active" : ""}
                     disabled={status !== "已保存" || busy}
                     onClick={() => openModuleTab("calendar")}
@@ -4850,6 +5249,7 @@ export function App() {
                     type="button"
                     role="tab"
                     aria-selected={sidebarTab === "tags"}
+                    title="标签视图：按自定义标签聚合筛选相关笔记与闪念"
                     className={sidebarTab === "tags" ? "active" : ""}
                     disabled={status !== "已保存" || busy}
                     onClick={() => openModuleTab("tags")}
@@ -4983,6 +5383,11 @@ export function App() {
                   onOpenFullTasksView={() => {
                     openModuleTab("tasks");
                   }}
+                  onSelectTask={(task) => {
+                    if (openModuleTab("tasks")) {
+                      setFocusedTask({ id: task.id, seq: Date.now() });
+                    }
+                  }}
                 />
               ) : sidebarTab === "files" &&
                 outlinePlacement === "sidebar" &&
@@ -5003,7 +5408,10 @@ export function App() {
                   rootNoteName={anchorNote?.name}
                   isViewingRoot={isViewingRoot}
                   activeSubpageFilename={activeSubpageFilename}
+                  currentOutline={docBridge.outline}
+                  currentSubpages={docBridge.subpages}
                   subpageOutlines={panelSubpageOutlines}
+                  subpageChildrenMap={panelSubpageChildren}
                   onRequestSubpageOutline={requestSubpageOutline}
                   onReturnToRoot={(heading) =>
                     void returnToRootFromOutline(heading)
@@ -5090,10 +5498,16 @@ export function App() {
                       <button
                         type="button"
                         className={
-                          "note " + (viewMode === "home" ? "active" : "")
+                          "note tree-root-btn " +
+                          (viewMode === "home" ? "active " : "") +
+                          (treeDrop?.key === "root" ? "is-drop-target " : "")
                         }
                         disabled={status !== "已保存" || busy}
+                        data-tree-drop-folder=""
+                        data-tree-drop-key="root"
+                        data-tree-drop-label="根目录"
                         onClick={() => {
+                          if (suppressTreeClickRef.current) return;
                           selectionRequest.current++;
                           setDetailOrigin(null);
                           setFolder("");
@@ -5162,13 +5576,98 @@ export function App() {
                   onRemoveRecentRoot={handleRemoveRecentRoot}
                 />
               )}
+              {root && (
+                <RecentFilesPopover
+                  root={root}
+                  activePath={selected?.path}
+                  disabled={status !== "已保存" || busy}
+                  onSelectFile={(entry) =>
+                    void select({
+                      path: entry.path,
+                      name: entry.name,
+                      folder: entry.folder,
+                      format: entry.format,
+                    })
+                  }
+                />
+              )}
+              {root && (() => {
+                const cfg = loadWebDavConfig(root);
+                if (!cfg.connected) return null;
+                void desktopSyncStatus.dirtyVersion;
+                const dirtyCount = loadDirtyQueue(root).length;
+                const isSyncing = Boolean(desktopSyncStatus.activeTask);
+                const scheduledAt = desktopSyncStatus.scheduledSyncAt;
+                const isQueued = !isSyncing && scheduledAt !== null;
+                const waitSec = scheduledAt
+                  ? Math.max(1, Math.ceil((scheduledAt - Date.now()) / 1000))
+                  : 0;
+                const stateClass = isSyncing
+                  ? "is-syncing"
+                  : dirtyCount > 0
+                    ? isQueued
+                      ? "is-dirty is-queued"
+                      : "is-dirty"
+                    : isQueued
+                      ? "is-queued"
+                      : "is-synced";
+                const stateTitle = isSyncing
+                  ? "正在后台双向同步…"
+                  : isQueued
+                    ? `已进入防限流队列，约 ${waitSec} 秒后自动同步`
+                    : dirtyCount > 0
+                      ? `有 ${dirtyCount} 项修改等待同步，点击立即同步`
+                      : `云同步已是最新（${cfg.lastSyncAt ? formatSyncClock(cfg.lastSyncAt) : "已连接"}），点击检查云端更新`;
+                return (
+                  <button
+                    type="button"
+                    className="qj-sidebar-sync-indicator"
+                    title={stateTitle}
+                    aria-label={stateTitle}
+                    onClick={() => {
+                      if (!isSyncConfigReady(cfg)) {
+                        setSettingsSection("sync");
+                        openModuleTab("settings");
+                        return;
+                      }
+                      void requestSmartWebDavSync({
+                        android: false,
+                        root,
+                        config: cfg,
+                        mode: "sync",
+                        silent: false,
+                        onSynced: () => {
+                          void refresh(root, folder);
+                        },
+                      })
+                        .then((res) => {
+                          if (res.status === "deferred" && res.waitMs) {
+                            const sec = Math.max(1, Math.ceil(res.waitMs / 1000));
+                            showSyncToast({
+                              channel: "webdav",
+                              kind: "ok",
+                              title: "已加入防限流队列",
+                              detail: `为避免坚果云频繁请求限流，将在 ${sec} 秒后自动同步`,
+                              durationMs: 3200,
+                            });
+                          }
+                        })
+                        .catch(() => {
+                          /* 错误已由全局浮出通知提示，状态点保持黄色 */
+                        });
+                    }}
+                  >
+                    <span className={`qj-desktop-sync-dot ${stateClass}`} />
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 className={
                   "qj-sidebar-settings-icon" +
                   (viewMode === "settings" ? " active" : "")
                 }
-                title="偏好设置（⌘ ,）"
+                title="偏好设置（⌘,）：调整主题外观、排版风格、同步与快捷方式"
                 aria-label="打开设置"
                 onClick={() => openModuleTab("settings")}
               >
@@ -5216,7 +5715,10 @@ export function App() {
                 rootNoteName={anchorNote?.name}
                 isViewingRoot={isViewingRoot}
                 activeSubpageFilename={activeSubpageFilename}
+                currentOutline={docBridge.outline}
+                currentSubpages={docBridge.subpages}
                 subpageOutlines={panelSubpageOutlines}
+                subpageChildrenMap={panelSubpageChildren}
                 onRequestSubpageOutline={requestSubpageOutline}
                 onReturnToRoot={(heading) =>
                   void returnToRootFromOutline(heading)
@@ -5266,15 +5768,29 @@ export function App() {
       <div
         className={
           "qj-main-column" +
-          (tabsBarAutoHide ? " has-autohide-tabs" : "") +
-          (tabsBarAttached ? " has-tabs-visible" : "")
+          (tabsBarAttached && unifiedTabs.length > 0 ? " has-tabs-visible" : "")
         }
         ref={editorColumnRef}
         data-tauri-drag-region="deep"
-        onMouseMove={autoHideTabsBar ? handleEditorColumnMouseMove : undefined}
-        onMouseLeave={autoHideTabsBar ? hideTabsBarSoon : undefined}
       >
-        {!isFocusFullscreen && unifiedTabs.length > 0 && renderTabsBar()}
+        {!isFocusFullscreen && unifiedTabs.length > 0 && !pinnedTabsBar && (
+          <div
+            className="qj-tabs-hotzone"
+            onMouseEnter={revealTabsBar}
+            onMouseLeave={hideTabsBarSoon}
+          >
+            <button
+              type="button"
+              title="显示顶部标签栏：悬停或点击临时呼出标签页"
+              aria-label="显示顶部标签栏"
+              onClick={revealTabsBar}
+            />
+          </div>
+        )}
+        {!isFocusFullscreen &&
+          unifiedTabs.length > 0 &&
+          tabsBarVisible &&
+          renderTabsBar()}
         <RecoveryBanner
           drafts={recoveryDrafts}
           onRestore={(draft) => {
@@ -5433,6 +5949,7 @@ export function App() {
                 sidebarCollapsed={sidebarCollapsed && !isOriginDetail}
                 onToggleSidebar={() => setSidebarCollapsed(false)}
                 composerSignal={taskComposerSignal}
+                focusedTask={focusedTask}
                 onOpenNote={(note: Note, targetHeading?: string) => {
                   setPendingHeading(targetHeading);
                   void select(note, 0, "tasks").then((opened) => {
@@ -5547,8 +6064,8 @@ export function App() {
                       },
                       {
                         id: "sync",
-                        label: "日历同步",
-                        desc: "CalDAV / 手机日程",
+                        label: "同步与备份",
+                        desc: "WebDAV 笔记与 CalDAV 日程",
                         icon: RefreshCw,
                       },
                       {
@@ -5993,6 +6510,48 @@ export function App() {
                       <section className="qj-settings-section">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
+                            <MessageSquare size={15} />
+                          </span>
+                          <div>
+                            <h3>文档备注</h3>
+                            <p>
+                              为选中文字、整段或图片添加旁注；默认使用简约课本序号，可随时切换为红框引线审阅模式。
+                            </p>
+                          </div>
+                        </div>
+                        <div
+                          className="qj-segmented"
+                          role="radiogroup"
+                          aria-label="文档备注显示模式"
+                        >
+                          {ANNOTATION_MODE_OPTIONS.map((option) => {
+                            const active = annotationMode === option.value;
+                            return (
+                              <button
+                                key={option.value}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                className={
+                                  "qj-segmented-option " +
+                                  (active ? "active" : "")
+                                }
+                                onClick={() => setAnnotationMode(option.value)}
+                              >
+                                <span className="qj-segmented-label">
+                                  {option.label}
+                                </span>
+                                <span className="qj-segmented-desc">
+                                  {option.desc}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </section>
+                      <section className="qj-settings-section">
+                        <div className="qj-settings-section-head">
+                          <span className="qj-settings-icon">
                             <StickyNote size={15} />
                           </span>
                           <div>
@@ -6065,6 +6624,64 @@ export function App() {
                               </button>
                             );
                           })}
+                        </div>
+                        <div className="qj-settings-subhead">高亮与划线默认遮盖</div>
+                        <div className="qj-settings-mask-rows">
+                          {(
+                            [
+                              {
+                                key: "highlightMask" as const,
+                                label: "高亮文字",
+                              },
+                              {
+                                key: "underlineMask" as const,
+                                label: "划线文字",
+                              },
+                            ] as const
+                          ).map((row) => (
+                            <div key={row.key} className="qj-settings-mask-row">
+                              <span className="qj-settings-mask-label">
+                                {row.label}
+                              </span>
+                              <div
+                                className="qj-segmented"
+                                role="radiogroup"
+                                aria-label={`${row.label}默认遮盖`}
+                              >
+                                {(
+                                  [
+                                    { value: "transparent", label: "全透明" },
+                                    { value: "cloze", label: "部分遮盖" },
+                                    { value: "cover", label: "全遮" },
+                                  ] as const
+                                ).map((opt) => {
+                                  const active =
+                                    tapeSettings[row.key] === opt.value;
+                                  return (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={active}
+                                      className={
+                                        "qj-segmented-option " +
+                                        (active ? "active" : "")
+                                      }
+                                      onClick={() =>
+                                        saveTapeSettings({
+                                          [row.key]: opt.value,
+                                        })
+                                      }
+                                    >
+                                      <span className="qj-segmented-label">
+                                        {opt.label}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
                         </div>
                         <p className="qj-settings-note">
                           左键单击永远只做一次状态切换；换色、换态与撕掉，用右键（手机长按）调出快捷气泡。
@@ -6208,7 +6825,7 @@ export function App() {
                       <section className="qj-settings-section">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
-                            <MessageSquare size={15} />
+                            <MessageCircleQuestion size={15} />
                           </span>
                           <div>
                             <h3>问答笔记</h3>
@@ -6478,30 +7095,30 @@ export function App() {
                       <section className="qj-settings-section">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
-                            <PanelTop size={15} />
+                            <Pin size={15} />
                           </span>
                           <div>
-                            <h3>文件顶栏自动隐藏</h3>
+                            <h3>顶部标签栏显示</h3>
                             <p>
-                              默认收起文件上方的标签栏，鼠标上滑到顶部时才显示。
+                              与标签栏右上角「钉住」图标同步；取消后不显示标签页，鼠标移到顶部边缘可临时呼出。
                             </p>
                           </div>
                         </div>
                         <label
                           className="qj-settings-switch-row"
-                          htmlFor="auto-hide-tabs-bar"
+                          htmlFor="pinned-tabs-bar-setting"
                         >
                           <span className="qj-settings-switch-copy">
-                            <strong>默认隐藏文件顶部标签栏</strong>
-                            <span>关闭后标签栏始终显示在文件顶部。</span>
+                            <strong>常驻显示顶部标签页</strong>
+                            <span>关闭后可腾出顶部高度专注阅读与写作。</span>
                           </span>
                           <span className="qj-switch">
                             <input
-                              id="auto-hide-tabs-bar"
+                              id="pinned-tabs-bar-setting"
                               type="checkbox"
-                              checked={autoHideTabsBar}
+                              checked={pinnedTabsBar}
                               onChange={(e) =>
-                                handleAutoHideTabsBarChange(e.target.checked)
+                                handlePinTabsBar(e.target.checked)
                               }
                             />
                             <span
@@ -6521,7 +7138,7 @@ export function App() {
                           <div>
                             <h3>侧栏导航自动收起</h3>
                             <p>
-                              点击正文后收起库名与一级导航，把高度让给文件树和目录。
+                              默认关闭；开启后点击正文会收起库名与一级导航，把高度让给文件树和目录。
                             </p>
                           </div>
                         </div>
@@ -6608,7 +7225,7 @@ export function App() {
                           <div>
                             <h3>版本与笔记库</h3>
                             <p>
-                              笔记只保存在你自己的设备里，无需账号，也不会上传到云端。
+                              笔记优先保存在你自己的设备里，无需注册官方账号；如需多端互通，可按需连接你自己的 WebDAV / 坚果云或 S3 私有云。
                             </p>
                           </div>
                         </div>
@@ -6956,6 +7573,7 @@ export function App() {
                     onDeleted={() => {
                       localStorage.removeItem("qingji.last-open");
                       removeNoteMeta(root, selected.path);
+                      removeRecentFile(root, selected.path);
                       setOpenTabs((prev) =>
                         prev.filter((t) => t.path !== selected.path),
                       );
@@ -6996,6 +7614,12 @@ export function App() {
                         renamed.path,
                         noteNameFromFilename(filename),
                       );
+                      renameRecentFile(root, selected.path, {
+                        path: renamed.path,
+                        name: noteNameFromFilename(filename),
+                        folder: selected.folder,
+                        format: selected.format,
+                      });
                       setInitialScrollTop(
                         documentScrollRef.current?.scrollTop || 0,
                       );
@@ -7102,6 +7726,7 @@ export function App() {
             }}
             onDeleted={() => {
               removeNoteMeta(root, rightPaneNote.note.path);
+              removeRecentFile(root, rightPaneNote.note.path);
               setRightPaneNote(null);
               void refresh(root, folder);
             }}
@@ -7234,10 +7859,20 @@ export function App() {
             </p>
             {folderError && <p role="alert">{folderError}</p>}
             <div className="dialog-actions">
-              <button disabled={busy} onClick={() => setTrashingFolder(null)}>
+              <button
+                type="button"
+                className="qj-dialog-btn is-ghost"
+                disabled={busy}
+                onClick={() => setTrashingFolder(null)}
+              >
                 取消
               </button>
-              <button disabled={busy} onClick={() => void trashFolder()}>
+              <button
+                type="button"
+                className="qj-dialog-btn is-danger"
+                disabled={busy}
+                onClick={() => void trashFolder()}
+              >
                 {busy ? "正在移动…" : "移入废纸篓"}
               </button>
             </div>
@@ -7269,10 +7904,20 @@ export function App() {
             )}
             {folderError && <p role="alert">{folderError}</p>}
             <div className="dialog-actions">
-              <button disabled={busy} onClick={() => setTrashingNote(null)}>
+              <button
+                type="button"
+                className="qj-dialog-btn is-ghost"
+                disabled={busy}
+                onClick={() => setTrashingNote(null)}
+              >
                 取消
               </button>
-              <button disabled={busy} onClick={() => void trashNoteFromTree()}>
+              <button
+                type="button"
+                className="qj-dialog-btn is-danger"
+                disabled={busy}
+                onClick={() => void trashNoteFromTree()}
+              >
                 {busy ? "正在移动…" : "移入废纸篓"}
               </button>
             </div>
@@ -7345,7 +7990,7 @@ export function App() {
         <InputDialog
           icon={
             newNoteKind === "qa" ? (
-              <MessageSquare size={18} strokeWidth={1.9} />
+              <MessageCircleQuestion size={18} strokeWidth={1.9} />
             ) : (
               <FileText size={18} strokeWidth={1.9} />
             )
@@ -7458,8 +8103,26 @@ export function App() {
               openCreateDialog(target, "qa");
             }}
           >
-            <MessageSquare size={14} />
+            <MessageCircleQuestion size={14} className="tree-dialog-icon" />
             <span>新建问答</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            title="在这个文件夹里再建一个子文件夹"
+            aria-label={`在文件夹 ${folderContextMenu.folder.split("/").pop() || folderContextMenu.folder} 中新建文件夹`}
+            onClick={() => {
+              const target = folderContextMenu.folder;
+              setFolderContextMenu(null);
+              selectionRequest.current++;
+              setCreationError("");
+              setNewName("");
+              setCreateFolderTarget(target);
+              setCreatingFolder(true);
+            }}
+          >
+            <FolderPlus size={14} />
+            <span>新建文件夹</span>
           </button>
           <button
             type="button"
@@ -7615,7 +8278,7 @@ export function App() {
             </button>
           )}
           <div className="qj-menu-sep" role="separator" />
-          {android === false && (
+          {android === false && !isClipNotePath(root, noteContextMenu.note.path) && (
             <button
               type="button"
               role="menuitem"
@@ -7686,6 +8349,40 @@ export function App() {
                 {targetPinned ? <PinOff size={14} /> : <Pin size={14} />}
                 <span>{targetPinned ? "取消钉住" : "钉住标签页"}</span>
               </button>
+              {tabContextMenu.tab.kind === "note" && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  title="在右侧双栏打开此笔记"
+                  onClick={() => {
+                    const target = tabContextMenu.tab;
+                    setTabContextMenu(null);
+                    if (target.kind === "note") {
+                      void openInRightPane(target.note, { forceSplit: true });
+                    }
+                  }}
+                >
+                  <Columns2 size={14} />
+                  <span>双栏显示</span>
+                </button>
+              )}
+              {tabContextMenu.tab.kind === "note" && android !== true && root && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  title="在独立悬浮窗口中打开此笔记"
+                  onClick={() => {
+                    const target = tabContextMenu.tab;
+                    setTabContextMenu(null);
+                    if (target.kind === "note") {
+                      void openFloatingNoteWindow(root, target.note);
+                    }
+                  }}
+                >
+                  <PictureInPicture2 size={14} />
+                  <span>悬浮显示</span>
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -7839,6 +8536,29 @@ export function App() {
       )}
       <SyncFloatingToast android={false} />
       <GlobalHoverPreview />
+      {treeDrag && treeDragPos && (
+        <div
+          className={
+            "qj-tree-drag-ghost" + (treeDrop ? " has-target" : "")
+          }
+          style={{
+            transform: `translate3d(${treeDragPos.x + 14}px, ${treeDragPos.y + 12}px, 0)`,
+          }}
+          aria-hidden="true"
+        >
+          {treeDrag.kind === "folder" ? (
+            <Folder size={14} />
+          ) : (
+            <FileText size={14} />
+          )}
+          <span className="qj-tree-drag-ghost-name">{treeDrag.label}</span>
+          {treeDrop && (
+            <span className="qj-tree-drag-ghost-target">
+              移入「{treeDrop.label}」
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -7849,6 +8569,7 @@ if (rootElement) {
   createRoot(rootElement).render(
     <React.StrictMode>
       <ErrorBoundary fallbackTitle="轻记遇到未预期异常">
+        <ToolbarTooltipOverlay />
         {floatingParams ? (
           <Suspense fallback={<main className="empty">正在打开…</main>}>
             <FloatingNoteWindow

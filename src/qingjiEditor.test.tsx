@@ -157,15 +157,32 @@ describe("轻记编辑器增强能力", () => {
     const formatBtn = Array.from(host.querySelectorAll("button")).find(
       (b) => b.textContent === "格式",
     )!;
+    // 格式面板改成停靠式后，执行动作会自动收起（除非钉住），
+    // 所以每一步都可能要先重新打开面板再找按钮
+    const pickFormatBtn = async (label: string) => {
+      const find = () =>
+        Array.from(document.querySelectorAll("button")).find(
+          (b) => b.textContent === label,
+        );
+      let btn = find();
+      if (!btn) {
+        // 等停靠面板「执行动作后自动收起」的计时器跑完，再重新打开面板
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 90));
+        });
+        await act(async () => formatBtn.click());
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 90));
+        });
+        btn = find();
+      }
+      return btn!;
+    };
     await act(async () => formatBtn.click());
-    const narrowBtn = Array.from(document.querySelectorAll("button")).find(
-      (b) => b.textContent === "窄",
-    )!;
+    const narrowBtn = await pickFormatBtn("窄");
     await act(async () => narrowBtn.click());
     expect(host.querySelector(".paper-narrow")).not.toBeNull();
-    const wideBtn = Array.from(document.querySelectorAll("button")).find(
-      (b) => b.textContent === "宽",
-    )!;
+    const wideBtn = await pickFormatBtn("宽");
     await act(async () => wideBtn.click());
     expect(host.querySelector(".paper-wide")).not.toBeNull();
 
@@ -174,17 +191,13 @@ describe("轻记编辑器增强能力", () => {
     expect(
       host.querySelector(".paper")?.getAttribute("data-editor-style"),
     ).toBe("default");
-    const feishuBtn = Array.from(document.querySelectorAll("button")).find(
-      (b) => b.textContent === "飞书",
-    )!;
+    const feishuBtn = await pickFormatBtn("飞书");
     await act(async () => feishuBtn.click());
     expect(host.querySelector(".paper-style-feishu")).not.toBeNull();
     expect(
       host.querySelector(".paper")?.getAttribute("data-editor-style"),
     ).toBe("feishu");
-    const defaultStyleBtn = Array.from(document.querySelectorAll("button")).find(
-      (b) => b.textContent === "默认",
-    )!;
+    const defaultStyleBtn = await pickFormatBtn("默认");
     await act(async () => defaultStyleBtn.click());
     expect(host.querySelector(".paper-style-feishu")).toBeNull();
 

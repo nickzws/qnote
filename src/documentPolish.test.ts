@@ -246,4 +246,25 @@ describe("polishDocument", () => {
     expect(values).toEqual(["待办一", "待办二", "已完成"]);
     expect(result.counts.sortTasks).toBeGreaterThan(0);
   });
+
+  it("清理单元格及容器内多余空段落", () => {
+    const cell = schema.nodes.tableCell.create(null, [
+      p(),
+      p(text("内容")),
+      p(),
+      p(),
+    ]);
+    const table = schema.nodes.table.create(null, [
+      schema.nodes.tableRow.create(null, [cell]),
+    ]);
+    const result = polishDocument(
+      doc(table),
+      schema,
+      options(["emptyParagraphs"]),
+    );
+    const cleanedCell = result.doc.child(0).child(0).child(0);
+    expect(cleanedCell.childCount).toBe(1);
+    expect(cleanedCell.textContent).toBe("内容");
+    expect(result.counts.emptyParagraphs).toBe(3);
+  });
 });

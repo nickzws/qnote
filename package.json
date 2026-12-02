@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "beta": "tauri dev --config src-tauri/tauri.beta.conf.json",
+    "beta": "node scripts/beta-dev.mjs",
     "build": "tsc -b && vite build",
     "test": "vitest run",
     "check:mobile": "node scripts/check-mobile.mjs",

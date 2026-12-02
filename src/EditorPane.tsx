@@ -19,7 +19,12 @@ import Code from "@tiptap/extension-code";
 import { Markdown } from "@tiptap/markdown";
 import { TaskList } from "@tiptap/extension-list";
 import { createTable, TableKit } from "@tiptap/extension-table";
-import { decodeDocument, encodeDocument, preservesOriginal } from "./model";
+import {
+  decodeDocument,
+  encodeDocument,
+  isSameDocumentContent,
+  preservesOriginal,
+} from "./model";
 import type { Data, Note, SaveState } from "./types";
 import { noteImage } from "./NoteImage";
 import { Callout } from "./Callout";
@@ -59,21 +64,51 @@ import { TextSelection } from "@tiptap/pm/state";
 import {
   loadPolishSettings,
   polishDocument,
+  savePolishSettings,
   type PolishCounts,
   type PolishRuleId,
 } from "./documentPolish";
 import { DocumentPolishDialog } from "./components/DocumentPolishDialog";
+import { ClipMark } from "./clipMark";
+import {
+  ClipComposePanel,
+  type ClipComposeHandle,
+} from "./components/ClipComposePanel";
+import {
+  getClipLinkRecord,
+  removeClipTarget,
+  setClipActiveTarget,
+} from "./clipLinks";
 import {
   isNoteSaveConflict,
+  listNoteHistory,
   listNoteSnapshots,
   primeNoteCache,
   readNote,
+  readNoteHistoryVersion,
   readNoteSnapshot,
+  recordNoteHistoryVersion,
   recordNoteSnapshot,
   writeAndroidNote,
+  type NoteHistoryEntry,
   type NoteSnapshot,
 } from "./storage";
-import { enqueueNoteIo, noteIoKey } from "./noteSaveQueue";
+import {
+  computeBlockDiff,
+  extractReadableBlocks,
+  groupHistoryByDay,
+  historyTriggerLabel,
+} from "./historyDiff";
+import { HistoryVisualPreview } from "./components/HistoryVisualPreview";
+import { enqueueNoteIo, noteIoKey, pendingNoteIo } from "./noteSaveQueue";
+import { enqueueNoteSync } from "./syncStatus";
+import { recordRecentFile } from "./recentFiles";
+import {
+  REVIEW_SCOPE_LABEL,
+  buildReviewDigestDoc,
+  clearReviewMarksInEditor,
+  type ReviewMarkScope,
+} from "./reviewDigest";
 import {
   clearNoteDraft,
   loadNoteDraft,
@@ -83,6 +118,7 @@ import {
 } from "./draftJournal";
 import { buildConflictPath } from "./webdavSync";
 import { registerOpenNote } from "./openNotesRegistry";
+import { SlashTrigger } from "./extensions/SlashTrigger";
 import { ConflictMergeDialog } from "./components/ConflictMergeDialog";
 import { scrollElementToTop } from "./scrollToTop";
 import { invalidateTaskIndex } from "./libraryViews";
@@ -136,10 +172,24 @@ import {
   Underline as UnderlineIcon,
   Unlock,
   Wand2,
+  MessageSquareText,
   X,
 } from "lucide-react";
 import { Highlight } from "./extensions/Highlight";
 import { Underline, flashUnderlineRange } from "./extensions/Underline";
+import { AnnotationMark, BlockAnnotation } from "./extensions/Annotation";
+import {
+  collectOrderedAnnotationAnchors,
+  createAnnotationId,
+  formatCircledNumber,
+  pickNextAnnotationColor,
+  useAnnotationMode,
+  type AnnotationColor,
+  type NoteAnnotation,
+  type OrderedAnnotationAnchor,
+} from "./annotations";
+import { MarginNotesPane } from "./components/MarginNotesPane";
+import { MarginNotesConnectors } from "./components/MarginNotesConnectors";
 import {
   MemoryTape,
   convertHighlightsAndBoldToTape,
@@ -166,7 +216,11 @@ import {
   replaceImageSrcInEditor,
   type PasteFeedbackPayload,
 } from "./markdownPaste";
-import { QingjiCodeBlock } from "./extensions/QingjiCodeBlock";
+import {
+  QingjiCodeBlock,
+  loadPageDefaultCodeLang,
+  savePageDefaultCodeLang,
+} from "./extensions/QingjiCodeBlock";
 import { CodeHighlight } from "./extensions/CodeHighlight";
 import { ToggleBlock } from "./extensions/ToggleBlock";
 import { TabGroup, TabPanel } from "./extensions/TabGroup";
@@ -284,28 +338,12 @@ export type EditorDocBridge = {
 };
 
 function snapshotPreviewText(content: string, format: string): string {
-  if (format !== "qingji") return content.slice(0, 6000);
-  try {
-    const parsed = JSON.parse(content) as {
-      content?: Array<Record<string, unknown>>;
-    };
-    const parts: string[] = [];
-    const walk = (node: unknown) => {
-      if (!node || typeof node !== "object") return;
-      const item = node as {
-        type?: string;
-        text?: string;
-        content?: unknown[];
-      };
-      if (item.type === "text" && item.text) parts.push(item.text);
-      if (Array.isArray(item.content)) item.content.forEach(walk);
-    };
-    (parsed.content || []).forEach(walk);
-    const text = parts.join(" ").replace(/\s+/g, " ").trim();
-    return text.slice(0, 6000) || "（空文档）";
-  } catch {
-    return content.slice(0, 6000);
+  if (format !== "qingji") return content.slice(0, 12000);
+  const blocks = extractReadableBlocks(content, "qingji");
+  if (blocks.length > 0) {
+    return blocks.join("\n\n").slice(0, 12000);
   }
+  return "（空文档）";
 }
 
 export default function EditorPane({
@@ -426,6 +464,12 @@ export default function EditorPane({
       ? color
       : "#2B332C";
   });
+  const [pageDefaultCodeLang, setPageDefaultCodeLang] = useState(() =>
+    loadPageDefaultCodeLang(note.path),
+  );
+  useEffect(() => {
+    setPageDefaultCodeLang(loadPageDefaultCodeLang(note.path));
+  }, [note.path]);
   const [contentWidth, setContentWidth] = useState<ContentWidth>(() => {
     const saved =
       typeof localStorage !== "undefined" &&
@@ -558,8 +602,13 @@ export default function EditorPane({
   const [draftPrompt, setDraftPrompt] = useState<NoteDraft | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [conflictOpen, setConflictOpen] = useState(false);
-  const [historyItems, setHistoryItems] = useState<NoteSnapshot[]>([]);
+  const [historyItems, setHistoryItems] = useState<NoteHistoryEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyViewMode, setHistoryViewMode] = useState<"diff" | "preview">(
+    "preview",
+  );
+  const [historyOnlyMilestones, setHistoryOnlyMilestones] = useState(false);
+  const [milestoneLabel, setMilestoneLabel] = useState("");
   const [historyPreview, setHistoryPreview] = useState<{
     id: string;
     content: string;
@@ -604,6 +653,7 @@ export default function EditorPane({
   const saved = useRef(initial.content);
   const revision = useRef(initial.revision);
   const saving = useRef(false);
+  const inFlightSaveValue = useRef<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -666,6 +716,70 @@ export default function EditorPane({
   } | null>(null);
   const insertMenuRef = useRef<HTMLDivElement>(null);
   const [formatOpen, setFormatOpen] = useState(false);
+  const [formatPinned, setFormatPinned] = useState(false);
+  const noteBarRef = useRef<HTMLElement>(null);
+  const noteBarActionsRef = useRef<HTMLDivElement>(null);
+  const [noteBarCompact, setNoteBarCompact] = useState(false);
+  const [noteBarTight, setNoteBarTight] = useState(false);
+  // 顶栏右侧按钮多、窗口窄时，文字会被挤成一列（格式 / 整理 / 问答对照…）。
+  // 这里不再用固定断点，而是量一次「显示文字」时的自然宽度，
+  // 只有宽度真的不够才切到纯图标模式。
+  useLayoutEffect(() => {
+    const bar = noteBarRef.current;
+    const actions = noteBarActionsRef.current;
+    if (!bar || !actions) return;
+
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const styles = getComputedStyle(bar);
+      const padX =
+        (parseFloat(styles.paddingLeft) || 0) +
+        (parseFloat(styles.paddingRight) || 0);
+      const barGap = parseFloat(styles.columnGap || styles.gap || "0") || 0;
+      // 位置区（目录按钮 + 面包屑 + 保存状态）至少要给标题留出的宽度
+      const locationMin = Math.round(
+        Math.min(200, Math.max(150, bar.clientWidth * 0.18)),
+      );
+      const available = bar.clientWidth - padX - barGap - locationMin;
+
+      // 临时挂上 is-measuring：强制按「显示文字」排布，量完立刻摘掉，
+      // 整个过程在同一个 layout 阶段内完成，不会闪烁。
+      bar.classList.add("is-measuring");
+      const needed = actions.getBoundingClientRect().width;
+      bar.classList.remove("is-measuring");
+
+      const shouldCompact = available > 0 && needed > available - 6;
+      setNoteBarCompact((prev) => (prev === shouldCompact ? prev : shouldCompact));
+      const shouldTight = bar.clientWidth > 0 && bar.clientWidth < 640;
+      setNoteBarTight((prev) => (prev === shouldTight ? prev : shouldTight));
+    };
+
+    const schedule = () => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(measure);
+    };
+
+    measure();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(schedule);
+      ro.observe(bar);
+    }
+    window.addEventListener("resize", schedule);
+    // 按钮会随「是否有胶带 / 问答 / 剪摘模式」增减，增删后重新量一次
+    let mo: MutationObserver | null = null;
+    if (typeof MutationObserver !== "undefined") {
+      mo = new MutationObserver(schedule);
+      mo.observe(actions, { childList: true, subtree: true });
+    }
+    return () => {
+      ro?.disconnect();
+      mo?.disconnect();
+      window.removeEventListener("resize", schedule);
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, [writingMode]);
   const [insertQuery, setInsertQuery] = useState("");
   const [insertIndex, setInsertIndex] = useState(0);
   const [insertSubGroup, setInsertSubGroup] = useState<string | null>(null);
@@ -729,13 +843,54 @@ export default function EditorPane({
     const el = scrollHostRef.current;
     if (el) el.scrollTop = 0;
   }, [highlightOnly, underlineOnly, tapeOnly]);
-  // 三种"抽取视图"模式互斥
+  const [clipSession, setClipSession] = useState<{
+    sessionId: number;
+    targetPath: string;
+    targetTitle: string;
+    initialRevision: string;
+    initialContent: string;
+    count: number;
+    persisted: boolean;
+  } | null>(null);
+  const clipSessionRef = useRef(clipSession);
+  clipSessionRef.current = clipSession;
+  const clipSessionSeqRef = useRef(0);
+  const clipMaterializePromiseRef = useRef<Promise<{
+    path: string;
+    revision: string;
+  } | null> | null>(null);
+  const [clipStarting, setClipStarting] = useState(false);
+  const clipPanelRef = useRef<ClipComposeHandle | null>(null);
+  const [clipBlockGrips, setClipBlockGrips] = useState<
+    Array<{ pos: number; top: number; left: number; clipped: boolean }>
+  >([]);
+  const [clippedBlockPositions, setClippedBlockPositions] = useState<
+    Set<number>
+  >(() => new Set());
+  const [clipSelectionBar, setClipSelectionBar] = useState<{
+    from: number;
+    to: number;
+    top: number;
+    left: number;
+    clipped: boolean;
+  } | null>(null);
+  const clipMode = clipSession !== null;
+
+  // 切换笔记时退出上一篇的剪摘会话
+  useEffect(() => {
+    setClipSession(null);
+    setClipSelectionBar(null);
+    setClippedBlockPositions(new Set());
+  }, [root, note.path]);
+
+  // 四种分栏/抽取视图互斥
   const setHighlightViewModeExclusive = useCallback(
     (next: "full" | "split" | "only") => {
       setHighlightViewMode(next);
       if (next !== "full") {
         setUnderlineViewMode("full");
         setTapeViewMode("full");
+        setClipSession(null);
       }
     },
     [],
@@ -746,6 +901,7 @@ export default function EditorPane({
       if (next !== "full") {
         setHighlightViewMode("full");
         setTapeViewMode("full");
+        setClipSession(null);
       }
     },
     [],
@@ -756,6 +912,7 @@ export default function EditorPane({
       if (next !== "full") {
         setHighlightViewMode("full");
         setUnderlineViewMode("full");
+        setClipSession(null);
       }
     },
     [],
@@ -944,11 +1101,11 @@ export default function EditorPane({
     setQaCompareJumpTarget(null);
   }, [note.path]);
   useEffect(() => {
-    onHighlightSplitChange?.((highlightSplit || qaCompareOpen) && !source);
+    onHighlightSplitChange?.((highlightSplit || qaCompareOpen || clipMode) && !source);
     return () => {
       onHighlightSplitChange?.(false);
     };
-  }, [highlightSplit, qaCompareOpen, source, onHighlightSplitChange]);
+  }, [highlightSplit, qaCompareOpen, clipMode, source, onHighlightSplitChange]);
   const highlightViewRef = useRef<HTMLDivElement>(null);
   const [pageDialog, setPageDialog] = useState(false);
   const [pageItems, setPageItems] = useState([{ name: "", preview: "" }]);
@@ -1044,13 +1201,12 @@ export default function EditorPane({
       ],
     },
     {
-      type: "group",
-      id: "pages",
-      label: "页面",
-      items: [
-        { kind: "subpage", label: "子页面", keywords: "subpage" },
-        { kind: "page", label: "页面", keywords: "page 卡片" },
-      ],
+      type: "leaf",
+      item: {
+        kind: "subpage",
+        label: "子页面",
+        keywords: "subpage page 页面 卡片 嵌套",
+      },
     },
   ];
   const insertFlatItems: Array<InsertLeafItem & { groupLabel?: string }> =
@@ -1081,14 +1237,14 @@ export default function EditorPane({
       ) {
         setOutlineOpen(false);
         setFileMenuOpen(false);
-        setFormatOpen(false);
+        if (!formatPinned) setFormatOpen(false);
       }
     };
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setOutlineOpen(false);
         setFileMenuOpen(false);
-        setFormatOpen(false);
+        if (!formatPinned) setFormatOpen(false);
       }
     };
     document.addEventListener("pointerdown", closeOutside);
@@ -1097,7 +1253,7 @@ export default function EditorPane({
       document.removeEventListener("pointerdown", closeOutside);
       document.removeEventListener("keydown", closeOnEscape);
     };
-  }, [outlineOpen, fileMenuOpen, formatOpen]);
+  }, [outlineOpen, fileMenuOpen, formatOpen, formatPinned]);
 
   useEffect(() => {
     return () => {
@@ -1129,8 +1285,9 @@ export default function EditorPane({
       return;
     }
     saving.current = true;
-    setSaveState("正在保存");
     const value = latest.current;
+    inFlightSaveValue.current = value;
+    setSaveState("正在保存");
     let settledOk = false;
     try {
       await enqueueNoteIo(noteIoKey(root, note.path), async () => {
@@ -1161,15 +1318,53 @@ export default function EditorPane({
             setError("检测到其他设备的修改，已将对方版本保存为冲突副本");
           }
         } else {
-          const next = await invoke<string>("save_note", {
-            root,
-            path: note.path,
-            content: value,
-            expectedRevision: revision.current,
-          });
-          revision.current = next;
-          primeNoteCache(root, note.path, { content: value, revision: next });
-          void emitNoteSaved(root, note.path, next);
+          try {
+            const next = await invoke<string>("save_note", {
+              root,
+              path: note.path,
+              content: value,
+              expectedRevision: revision.current,
+            });
+            revision.current = next;
+            primeNoteCache(root, note.path, { content: value, revision: next });
+            void emitNoteSaved(root, note.path, next);
+          } catch (saveErr) {
+            const msg = errorText(saveErr);
+            const isExternalConflict =
+              msg.includes("外部修改") || msg.includes("保存期间被修改");
+            if (!isExternalConflict) throw saveErr;
+            let reconciled = false;
+            try {
+              const disk = await readNote(false, root, note.path);
+              if (disk.content === value) {
+                // 磁盘内容已与本次待保存内容完全一致（重复落盘 / 无实质改动），静默同步 revision
+                revision.current = disk.revision;
+                primeNoteCache(root, note.path, {
+                  content: value,
+                  revision: disk.revision,
+                });
+                reconciled = true;
+              } else if (disk.content === saved.current) {
+                // 磁盘正文仍等于上次已保存内容，说明仅 revision/元信息变化，用最新 revision 静默重试
+                const next = await invoke<string>("save_note", {
+                  root,
+                  path: note.path,
+                  content: value,
+                  expectedRevision: disk.revision,
+                });
+                revision.current = next;
+                primeNoteCache(root, note.path, {
+                  content: value,
+                  revision: next,
+                });
+                void emitNoteSaved(root, note.path, next);
+                reconciled = true;
+              }
+            } catch {
+              // read_note 不可用或读盘失败时，保留原始冲突错误并交由顶部横幅处理
+            }
+            if (!reconciled) throw saveErr;
+          }
         }
       });
       saved.current = value;
@@ -1181,6 +1376,13 @@ export default function EditorPane({
         });
       }
       invalidateTaskIndex(root);
+      recordRecentFile(root, {
+        path: note.path,
+        name: note.name,
+        folder: note.folder,
+        format: note.format,
+      });
+      enqueueNoteSync(android === true, root, note.path);
       if (latest.current === value) clearNoteDraft(root, note.path);
       setSaveState(
         latest.current === value && !snapshotRef.current?.hasPending()
@@ -1188,12 +1390,15 @@ export default function EditorPane({
           : "等待保存",
       );
     } catch (e) {
+      if (fileOperationRef.current) return;
       setError(errorText(e));
       setSaveState("保存失败");
       // 落盘失败时兜底：把内容留在本地草稿里，下次打开还能恢复
       saveNoteDraft(root, note.path, value, revision.current);
     } finally {
       saving.current = false;
+      inFlightSaveValue.current = null;
+      if (fileOperationRef.current) return;
       if (
         snapshotRef.current?.hasPending() ||
         (latest.current !== saved.current && value !== latest.current)
@@ -1229,6 +1434,10 @@ export default function EditorPane({
       }, 700);
       if (draftTimer.current) clearTimeout(draftTimer.current);
       draftTimer.current = setTimeout(() => {
+        if (isSameDocumentContent(value, saved.current)) {
+          clearNoteDraft(root, note.path);
+          return;
+        }
         saveNoteDraft(root, note.path, value, revision.current);
       }, 400);
     },
@@ -1237,12 +1446,96 @@ export default function EditorPane({
   const queueRef = useRef(queue);
   queueRef.current = queue;
 
-  // 告诉同步器：这篇笔记正开着，未落盘时不要被自动覆盖
+  // 告诉同步器：这篇笔记正开着，未落盘时不要被自动覆盖；并同步同一应用内其他视图的保存修订号
   useEffect(() => {
-    return registerOpenNote(root, note.path, {
-      isDirty: () => latest.current !== saved.current,
-      flush: () => save(),
+    const unregister = registerOpenNote(root, note.path, {
+      isDirty: () =>
+        Boolean(snapshotRef.current?.hasPending()) ||
+        latest.current !== saved.current,
+      flush: async () => {
+        snapshotRef.current?.flush();
+        clearTimeout(timer.current);
+        if (draftTimer.current) {
+          clearTimeout(draftTimer.current);
+          draftTimer.current = undefined;
+        }
+        await pendingNoteIo(noteIoKey(root, note.path));
+        await save();
+      },
     });
+    if (typeof window === "undefined") return unregister;
+    const onLocalNoteSaved = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          root?: string;
+          path?: string;
+          content?: string;
+          revision?: string;
+          replaceFromExternal?: boolean;
+        }>
+      ).detail;
+      if (!detail || detail.root !== root || detail.path !== note.path) return;
+      if (detail.replaceFromExternal && typeof detail.content === "string") {
+        // 外部（如投递问答）已完成读改写落盘：同步本地基准与修订号，并原地刷新当前编辑器内容
+        fileOperationRef.current = true;
+        snapshotRef.current?.cancel();
+        clearTimeout(timer.current);
+        if (draftTimer.current) {
+          clearTimeout(draftTimer.current);
+          draftTimer.current = undefined;
+        }
+        saved.current = detail.content;
+        latest.current = detail.content;
+        if (typeof detail.revision === "string" && detail.revision) {
+          revision.current = detail.revision;
+        }
+        if (note.format === "md") {
+          setText(detail.content);
+        }
+        clearNoteDraft(root, note.path);
+        setDraftPrompt(null);
+        const activeEditor = editorInstanceRef.current;
+        if (activeEditor && !activeEditor.isDestroyed) {
+          try {
+            if (note.format === "qingji") {
+              const decoded = decodeDocument(detail.content);
+              documentRef.current = decoded;
+              activeEditor.commands.setContent(decoded.content, {
+                emitUpdate: false,
+              });
+            } else {
+              activeEditor.commands.setContent(detail.content, {
+                emitUpdate: false,
+              });
+            }
+          } catch {
+            /* ignore parse fallback */
+          }
+        }
+        queueMicrotask(() => {
+          fileOperationRef.current = false;
+        });
+        setSaveState("已保存");
+        setError("");
+        return;
+      }
+      if (
+        typeof detail.revision === "string" &&
+        detail.revision &&
+        (detail.content === saved.current || detail.content === latest.current)
+      ) {
+        revision.current = detail.revision;
+        primeNoteCache(root, note.path, {
+          content: detail.content,
+          revision: detail.revision,
+        });
+      }
+    };
+    window.addEventListener("qingji:local-note-saved", onLocalNoteSaved);
+    return () => {
+      window.removeEventListener("qingji:local-note-saved", onLocalNoteSaved);
+      unregister();
+    };
   }, [root, note.path, save]);
 
   const onImmediateSaveRef = useRef(onImmediateSave);
@@ -1255,11 +1548,13 @@ export default function EditorPane({
       snapshotRef.current?.flush();
       clearTimeout(timer.current);
       if (latest.current === saved.current) return;
+      if (saving.current && inFlightSaveValue.current === latest.current) return;
       const value = latest.current;
       onImmediateSaveRef.current?.(value);
       // 先把草稿同步落进 localStorage：即使下面的异步写没跑完，下次打开也能恢复
       saveNoteDraft(root, note.path, value, revision.current);
       void enqueueNoteIo(noteIoKey(root, note.path), async () => {
+        if (latest.current === saved.current) return;
         try {
           if (android) {
             const res = await writeAndroidNote(
@@ -1280,6 +1575,7 @@ export default function EditorPane({
             primeNoteCache(root, note.path, { content: value, revision: next });
           }
           saved.current = value;
+          enqueueNoteSync(android === true, root, note.path);
           if (latest.current === value) clearNoteDraft(root, note.path);
         } catch (e) {
           // 退出时的写入失败不静默：保留草稿，下次打开提示恢复
@@ -1397,11 +1693,15 @@ export default function EditorPane({
           revision.current !== baseRevision
         )
           return;
-        setExternalNotice(
-          next.revision === baseRevision
-            ? ""
-            : "此笔记已在外部更新。重新读取后可查看最新内容。",
-        );
+        if (next.revision === baseRevision) {
+          setExternalNotice("");
+        } else if (next.content === saved.current) {
+          revision.current = next.revision;
+          primeNoteCache(root, note.path, next);
+          setExternalNotice("");
+        } else {
+          setExternalNotice("此笔记已在外部更新。重新读取后可查看最新内容。");
+        }
       } catch {
         if (
           active &&
@@ -1487,6 +1787,36 @@ export default function EditorPane({
     () => extractNoteSummary(note, initial.content).qaItems.length > 0,
     [note.path, note.format, initial.content],
   );
+  const openInsertMenuAtPos = useCallback(
+    (view: { coordsAtPos: (pos: number) => { top: number; bottom: number; left: number } }, pos: number) => {
+      setFormatOpen(false);
+      try {
+        const cursor = view.coordsAtPos(pos);
+        const menuW = 244;
+        const menuH = 380;
+        const spaceBelow = window.innerHeight - cursor.bottom;
+        const rawTop =
+          spaceBelow >= menuH + 16
+            ? cursor.bottom + 6
+            : Math.max(12, cursor.top - menuH - 6);
+        const top = Math.max(
+          12,
+          Math.min(window.innerHeight - menuH - 12, rawTop),
+        );
+        const left = Math.max(
+          16,
+          Math.min(window.innerWidth - menuW - 16, cursor.left),
+        );
+        setInsertCoords({ top, left });
+      } catch {
+        setInsertCoords(null);
+      }
+      setInsertMenu(true);
+      setInsertQuery("");
+      setInsertIndex(0);
+    },
+    [],
+  );
   const editor = useEditor(
     {
       extensions: [
@@ -1506,6 +1836,8 @@ export default function EditorPane({
               Highlight,
               Underline,
               MemoryTape,
+              AnnotationMark,
+              BlockAnnotation,
               InlineCode,
               BlockStyle,
               QingjiCodeBlock,
@@ -1519,6 +1851,8 @@ export default function EditorPane({
                 Highlight,
                 Underline,
                 MemoryTape,
+                AnnotationMark,
+                BlockAnnotation,
                 InlineCode,
                 QingjiCodeBlock,
                 formulaExtension,
@@ -1526,6 +1860,7 @@ export default function EditorPane({
               ]
             : [formulaExtension, formulaBlockExtension]),
         Markdown,
+        ClipMark,
         DocumentSearch,
         CodeHighlight,
         TaskList,
@@ -1556,6 +1891,11 @@ export default function EditorPane({
         LeadingEmptyBlock,
         TodoProgressBar,
         ImageGrid,
+        SlashTrigger.configure({
+          enabled: () =>
+            !readOnly && !editLockedRef.current && !sourceStateRef.current,
+          onTrigger: (view, pos) => openInsertMenuAtPos(view, pos),
+        }),
         noteImage(root, note.path, android || readOnly),
         ...pageCards(
           root,
@@ -1794,6 +2134,37 @@ export default function EditorPane({
             },
           });
         },
+        handleTextInput(view, from, _to, text) {
+          // 兜底中文输入法：macOS 拼音等 IME 下按 "/" 可能不带标准 keydown.key === "/"，
+          // 在文本提交瞬间拦截空行上的 "/" 或 "／" 并唤起插入菜单；前面已有文字时放行。
+          if (
+            !readOnly &&
+            !editLockedRef.current &&
+            !sourceStateRef.current &&
+            (text === "/" || text === "／")
+          ) {
+            const $from = view.state.doc.resolve(from);
+            const parent = $from.parent;
+            const beforeText = parent.textBetween(
+              0,
+              $from.parentOffset,
+              undefined,
+              "\ufffc",
+            );
+            const cleanBefore = beforeText
+              .replace(/[\u200b\ufeff]/g, "")
+              .trim();
+            if (
+              (parent.type.name === "paragraph" ||
+                parent.type.name === "heading") &&
+              cleanBefore === ""
+            ) {
+              openInsertMenuAtPos(view, from);
+              return true;
+            }
+          }
+          return false;
+        },
         handleKeyDown(view, event) {
           if (
             (event.metaKey || event.ctrlKey) &&
@@ -1834,9 +2205,11 @@ export default function EditorPane({
             undefined,
             "\ufffc",
           );
+          const cleanBefore = beforeText.replace(/[\u200b\ufeff]/g, "").trim();
           const atSlashPosition =
-            parent.type.name === "paragraph" &&
-            !/https?:\/\/\S*$/i.test(beforeText);
+            (parent.type.name === "paragraph" ||
+              parent.type.name === "heading") &&
+            cleanBefore === "";
           if (
             !readOnly &&
             !editLockedRef.current &&
@@ -1849,12 +2222,16 @@ export default function EditorPane({
             try {
               const cursor = view.coordsAtPos(view.state.selection.from);
               const menuW = 244;
-              const menuH = 300;
+              const menuH = 380;
               const spaceBelow = window.innerHeight - cursor.bottom;
-              const top =
+              const rawTop =
                 spaceBelow >= menuH + 16
                   ? cursor.bottom + 6
-                  : Math.max(16, cursor.top - menuH - 6);
+                  : Math.max(12, cursor.top - menuH - 6);
+              const top = Math.max(
+                12,
+                Math.min(window.innerHeight - menuH - 12, rawTop),
+              );
               const left = Math.max(
                 16,
                 Math.min(window.innerWidth - menuW - 16, cursor.left),
@@ -1875,18 +2252,35 @@ export default function EditorPane({
     [note.path],
   );
   editorInstanceRef.current = editor;
+  useEffect(() => {
+    if (!editor) return;
+    const storage = (
+      editor.storage as unknown as Record<string, Record<string, unknown>>
+    ).codeBlock;
+    if (storage) {
+      storage.defaultLanguage = pageDefaultCodeLang;
+      storage.onSetPageDefaultLanguage = (lang: string) => {
+        savePageDefaultCodeLang(note.path, lang);
+        setPageDefaultCodeLang(lang);
+      };
+    }
+  }, [editor, note.path, pageDefaultCodeLang]);
   // 打开笔记时检查上次是否留下未保存草稿（进程被杀、SAF 写入失败等）
   useEffect(() => {
     if (!root || !note.path) return;
     pruneNoteDrafts();
     const draft = loadNoteDraft(root, note.path);
     if (!draft) return;
-    const sameBase =
-      !draft.baseRevision || draft.baseRevision === initial.revision;
-    if (sameBase && draft.content !== initial.content) {
+    const sameBase = initial.revision
+      ? draft.baseRevision === initial.revision
+      : !draft.baseRevision;
+    const hasRealChanges = !isSameDocumentContent(
+      draft.content,
+      initial.content,
+    );
+    if (sameBase && hasRealChanges) {
       setDraftPrompt(draft);
-    } else if (!sameBase) {
-      // 文件已经被别的端更新过，旧草稿不再自动提示，避免误覆盖
+    } else if (!sameBase || !hasRealChanges) {
       clearNoteDraft(root, note.path);
     }
   }, [root, note.path, initial.revision, initial.content]);
@@ -1896,7 +2290,7 @@ export default function EditorPane({
     try {
       const parsed =
         note.format === "qingji"
-          ? JSON.parse(draftPrompt.content)
+          ? decodeDocument(draftPrompt.content).content
           : draftPrompt.content;
       editor.commands.setContent(parsed, { emitUpdate: true });
       queueRef.current(draftPrompt.content);
@@ -1915,11 +2309,35 @@ export default function EditorPane({
     setHistoryOpen(true);
     setHistoryLoading(true);
     try {
-      const items = await listNoteSnapshots(root, note.path);
+      let items: NoteHistoryEntry[] = [];
+      try {
+        items = await listNoteHistory(root, note.path);
+      } catch {
+        const legacy: NoteSnapshot[] = await listNoteSnapshots(root, note.path);
+        items = legacy.map((s) => ({
+          id: `legacy:${s.id}`,
+          createdAtMs: s.createdAtMs,
+          kind: "keyframe",
+          trigger: "auto",
+          label: "",
+          pinned: false,
+          sha256: "",
+          wordCount: 0,
+          deltaChars: 0,
+          bytes: s.bytes,
+        }));
+      }
       setHistoryItems(items);
       if (items.length > 0) {
-        const content = await readNoteSnapshot(root, note.path, items[0].id);
-        setHistoryPreview({ id: items[0].id, content });
+        const firstId = items[0].id;
+        const content = firstId.startsWith("legacy:")
+          ? await readNoteSnapshot(
+              root,
+              note.path,
+              firstId.slice("legacy:".length),
+            )
+          : await readNoteHistoryVersion(root, note.path, firstId);
+        setHistoryPreview({ id: firstId, content });
       } else {
         setHistoryPreview(null);
       }
@@ -1933,7 +2351,9 @@ export default function EditorPane({
   const previewSnapshot = useCallback(
     async (id: string) => {
       try {
-        const content = await readNoteSnapshot(root, note.path, id);
+        const content = id.startsWith("legacy:")
+          ? await readNoteSnapshot(root, note.path, id.slice("legacy:".length))
+          : await readNoteHistoryVersion(root, note.path, id);
         setHistoryPreview({ id, content });
       } catch (e) {
         setError(errorText(e));
@@ -1942,12 +2362,43 @@ export default function EditorPane({
     [root, note.path],
   );
 
-  const restoreHistory = useCallback(() => {
+  const saveMilestone = useCallback(async () => {
+    if (android) return;
+    try {
+      const created = await recordNoteHistoryVersion(
+        root,
+        note.path,
+        latest.current,
+        "manual",
+        milestoneLabel.trim() || "手动里程碑",
+      );
+      setMilestoneLabel("");
+      const refreshed = await listNoteHistory(root, note.path);
+      setHistoryItems(refreshed);
+      if (created) {
+        setHistoryPreview({ id: created.id, content: latest.current });
+      }
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }, [android, root, note.path, milestoneLabel]);
+
+  const restoreHistory = useCallback(async () => {
     if (!historyPreview || !editor) return;
     try {
+      // Notion 安全恢复铁律：恢复前先把当前最新内容存成一条「恢复前」版本，绝不丢内容
+      if (!android) {
+        await recordNoteHistoryVersion(
+          root,
+          note.path,
+          latest.current,
+          "pre_restore",
+          "恢复前自动备份",
+        ).catch(() => {});
+      }
       const parsed =
         note.format === "qingji"
-          ? JSON.parse(historyPreview.content)
+          ? decodeDocument(historyPreview.content).content
           : historyPreview.content;
       editor.commands.setContent(parsed, { emitUpdate: true });
       queueRef.current(historyPreview.content);
@@ -1957,7 +2408,7 @@ export default function EditorPane({
     } catch {
       setError("该历史版本无法解析");
     }
-  }, [historyPreview, editor, note.format, root, note.path]);
+  }, [historyPreview, editor, note.format, root, note.path, android]);
   const isInTable = useEditorState({
     editor,
     selector: ({ editor: current }) => current?.isActive("table") ?? false,
@@ -2682,9 +3133,15 @@ export default function EditorPane({
     runPolishPreview(next);
   };
 
-  const toggleAllPolishRules = () => {
-    const allIds = POLISH_RULES.map((rule) => rule.id);
-    const next = polishRules.length === allIds.length ? [] : allIds;
+  const toggleAllPolishRules = (targetIds?: PolishRuleId[]) => {
+    const scope =
+      targetIds && targetIds.length > 0
+        ? targetIds
+        : POLISH_RULES.map((rule) => rule.id);
+    const everySelected = scope.every((id) => polishRules.includes(id));
+    const next = everySelected
+      ? polishRules.filter((id) => !scope.includes(id))
+      : Array.from(new Set([...polishRules, ...scope]));
     runPolishPreview(next);
   };
 
@@ -2734,10 +3191,18 @@ export default function EditorPane({
 
   const applyPolish = () => {
     if (!editor || editor.isDestroyed || !polishPreview) return;
+    if (polishRules.length === 0) return;
+    const settings = loadPolishSettings();
+    savePolishSettings({ ...settings, rules: polishRules });
     const { state, view } = editor;
+    const appliedCount = polishRules.reduce(
+      (sum, rule) => sum + (polishPreview.counts[rule] || 0),
+      0,
+    );
     if (polishPreview.doc.eq(state.doc)) {
       setPolishOpen(false);
       setPolishPreview(null);
+      setExportMessage("已应用所选整理规则（当前文档暂无需要修改的内容）");
       return;
     }
     const position = state.selection.from;
@@ -2752,7 +3217,7 @@ export default function EditorPane({
     view.dispatch(tr);
     setPolishOpen(false);
     setPolishPreview(null);
-    setPolishRules([]);
+    setExportMessage(`已完成文档格式整理（共 ${appliedCount} 处）`);
   };
   const convertCardToLink = useCallback(
     (cardPos: number, title: string, filename: string) => {
@@ -3033,6 +3498,34 @@ export default function EditorPane({
 
   const insertBlock = (kind: string) => {
     if (!editor) return;
+    // 清理输入法或斜杠菜单在光标前残留的 "/"（或 "/关键词"），避免选择正文或块后 "/" 未消失
+    {
+      const { $from } = editor.state.selection;
+      if ($from.parent.isTextblock) {
+        const beforeText = $from.parent.textBetween(
+          0,
+          $from.parentOffset,
+          undefined,
+          "\ufffc",
+        );
+        const query = insertQuery.trim();
+        let deleteLen = 0;
+        if (query) {
+          const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const m = beforeText.match(new RegExp(`[/／]${escaped}$`, "i"));
+          if (m) deleteLen = m[0].length;
+        }
+        if (deleteLen === 0) {
+          const m = beforeText.match(/[/／]$/);
+          if (m) deleteLen = m[0].length;
+        }
+        if (deleteLen > 0) {
+          editor.view.dispatch(
+            editor.state.tr.delete($from.pos - deleteLen, $from.pos),
+          );
+        }
+      }
+    }
     const chain = editor.chain().focus();
     if (kind === "subpage") {
       setInsertMenu(false);
@@ -3063,7 +3556,8 @@ export default function EditorPane({
       setFormulaOpen(true);
       return;
     }
-    if (kind === "heading1") chain.setHeading({ level: 1 }).run();
+    if (kind === "paragraph") chain.setParagraph().run();
+    else if (kind === "heading1") chain.setHeading({ level: 1 }).run();
     else if (kind === "heading2") chain.setHeading({ level: 2 }).run();
     else if (kind === "heading3") chain.setHeading({ level: 3 }).run();
     else if (kind === "heading4") chain.setHeading({ level: 4 }).run();
@@ -3079,7 +3573,8 @@ export default function EditorPane({
         attrs: { title: `${note.name} · 任务进度`, scope: "document" },
       });
     else if (kind === "quote") chain.toggleBlockquote().run();
-    else if (kind === "code") chain.toggleCodeBlock().run();
+    else if (kind === "code")
+      chain.toggleCodeBlock({ language: pageDefaultCodeLang }).run();
     else if (kind === "divider") chain.setHorizontalRule().run();
     else if (kind === "table") insertTable();
     else if (kind === "toggle")
@@ -3218,6 +3713,750 @@ export default function EditorPane({
     setTapeSummary(tp);
     setTapeCount(tp.totalCount);
   }, [editor]);
+
+  const exportReviewDigestNote = useCallback(
+    async (scope: ReviewMarkScope) => {
+      if (!editor || editor.isDestroyed) return;
+      const { doc: digestDoc, count } = buildReviewDigestDoc(
+        editor.state.doc,
+        note.name,
+        scope,
+      );
+      if (count === 0) {
+        setExportMessage("当前笔记没有可提炼的对应标记内容。");
+        return;
+      }
+      const label = REVIEW_SCOPE_LABEL[scope];
+      const baseTitle = `${note.name} - ${label}`;
+      const encoded = encodeDocument(digestDoc);
+      for (let i = 0; i <= 50; i++) {
+        const candidateName = i === 0 ? baseTitle : `${baseTitle} ${i + 1}`;
+        try {
+          let createdPath = "";
+          if (android) {
+            const rel = note.folder
+              ? `${note.folder}/${candidateName}.qn`
+              : `${candidateName}.qn`;
+            await writeAndroidNote(root, rel, encoded);
+            createdPath = rel;
+          } else {
+            createdPath = await invoke<string>("create_note", {
+              root,
+              folder: note.folder,
+              name: candidateName,
+              format: "qingji",
+            });
+            const created = await readNote(false, root, createdPath);
+            await invoke<string>("save_note", {
+              root,
+              path: createdPath,
+              content: encoded,
+              expectedRevision: created.revision,
+            });
+            enqueueNoteSync(false, root, createdPath);
+          }
+          await onLibraryChanged();
+          setExportMessage(`已生成《${candidateName}》（共 ${count} 处）`);
+          const filename = createdPath.split("/").pop() || `${candidateName}.qn`;
+          openPageRef.current(filename);
+          return;
+        } catch (err) {
+          const msg = String(err);
+          if (msg.includes("已存在") || msg.includes("AlreadyExists")) {
+            continue;
+          }
+          setExportMessage(`提炼成文失败：${errorText(err)}`);
+          return;
+        }
+      }
+    },
+    [editor, note.name, note.folder, android, root, onLibraryChanged],
+  );
+
+  const clipTitleFromPath = useCallback((p: string): string => {
+    const file = p.split("/").pop() || p;
+    return file.replace(/\.(qn|md)$/i, "");
+  }, []);
+
+  const ensureClipNotePersisted = useCallback(async (): Promise<{
+    path: string;
+    revision: string;
+  } | null> => {
+    const cur = clipSessionRef.current;
+    if (cur?.persisted) {
+      return { path: cur.targetPath, revision: cur.initialRevision };
+    }
+    if (clipMaterializePromiseRef.current) {
+      return clipMaterializePromiseRef.current;
+    }
+    const task = (async () => {
+      try {
+        const baseTitle = `${note.name} - 剪摘`;
+        const initialEncoded = encodeDocument({
+          type: "doc",
+          content: [{ type: "paragraph" }],
+        });
+        for (let i = 0; i <= 50; i++) {
+          const candidateName = i === 0 ? baseTitle : `${baseTitle} ${i + 1}`;
+          try {
+            let createdPath = "";
+            let createdRevision = "";
+            if (android) {
+              const rel = note.folder
+                ? `${note.folder}/${candidateName}.qn`
+                : `${candidateName}.qn`;
+              await writeAndroidNote(root, rel, initialEncoded);
+              createdPath = rel;
+            } else {
+              createdPath = await invoke<string>("create_note", {
+                root,
+                folder: note.folder,
+                name: candidateName,
+                format: "qingji",
+              });
+              const created = await readNote(false, root, createdPath);
+              createdRevision = await invoke<string>("save_note", {
+                root,
+                path: createdPath,
+                content: initialEncoded,
+                expectedRevision: created.revision,
+              });
+              primeNoteCache(root, createdPath, {
+                content: initialEncoded,
+                revision: createdRevision,
+              });
+              enqueueNoteSync(false, root, createdPath);
+            }
+            await onLibraryChanged();
+            setClipActiveTarget(root, note.path, createdPath);
+            setClipSession((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    targetPath: createdPath,
+                    targetTitle: candidateName,
+                    initialRevision: createdRevision,
+                    persisted: true,
+                  }
+                : prev,
+            );
+            return { path: createdPath, revision: createdRevision };
+          } catch (err) {
+            const msg = String(err);
+            if (msg.includes("已存在") || msg.includes("AlreadyExists")) {
+              continue;
+            }
+            setExportMessage(`生成剪摘笔记失败：${errorText(err)}`);
+            return null;
+          }
+        }
+        return null;
+      } finally {
+        clipMaterializePromiseRef.current = null;
+      }
+    })();
+    clipMaterializePromiseRef.current = task;
+    return task;
+  }, [note.name, note.folder, note.path, android, root, onLibraryChanged]);
+
+  const handleSaveClipAsFormalNote = useCallback(
+    async (encodedContent: string) => {
+      const baseTitle = `${note.name} - 成文`;
+      for (let i = 0; i <= 50; i++) {
+        const candidateName = i === 0 ? baseTitle : `${baseTitle} ${i + 1}`;
+        try {
+          let createdPath = "";
+          if (android) {
+            const rel = note.folder
+              ? `${note.folder}/${candidateName}.qn`
+              : `${candidateName}.qn`;
+            await writeAndroidNote(root, rel, encodedContent);
+            createdPath = rel;
+          } else {
+            createdPath = await invoke<string>("create_note", {
+              root,
+              folder: note.folder,
+              name: candidateName,
+              format: "qingji",
+            });
+            const created = await readNote(false, root, createdPath);
+            const nextRev = await invoke<string>("save_note", {
+              root,
+              path: createdPath,
+              content: encodedContent,
+              expectedRevision: created.revision,
+            });
+            primeNoteCache(root, createdPath, {
+              content: encodedContent,
+              revision: nextRev,
+            });
+            enqueueNoteSync(false, root, createdPath);
+          }
+          await onLibraryChanged();
+          setExportMessage(`已另存为正式笔记「${candidateName}」`);
+          return;
+        } catch (err) {
+          const msg = String(err);
+          if (msg.includes("已存在") || msg.includes("AlreadyExists")) {
+            continue;
+          }
+          setExportMessage(`另存为正式笔记失败：${errorText(err)}`);
+          return;
+        }
+      }
+    },
+    [note.name, note.folder, android, root, onLibraryChanged],
+  );
+
+  const handleClearAllClipsFromSource = useCallback(() => {
+    if (!editor || editor.isDestroyed) return;
+    const clipMarkType = editor.schema.marks.clipMark;
+    if (!clipMarkType) return;
+    const wasEditable = editor.isEditable;
+    if (!wasEditable) editor.setEditable(true, false);
+    try {
+      const tr = editor.state.tr;
+      let changed = false;
+      editor.state.doc.descendants((node, pos) => {
+        if (!node.isText) return;
+        if (node.marks.some((m) => m.type === clipMarkType)) {
+          tr.removeMark(pos, pos + node.nodeSize, clipMarkType);
+          changed = true;
+        }
+      });
+      if (changed) {
+        editor.view.dispatch(tr);
+      }
+      setClipSession((prev) => (prev ? { ...prev, count: 0 } : prev));
+    } finally {
+      if (!wasEditable) editor.setEditable(false, false);
+    }
+  }, [editor]);
+
+  const toggleClipComposeMode = useCallback(async () => {
+    if (clipSession) {
+      await clipPanelRef.current?.flushSave();
+      setClipSession(null);
+      return;
+    }
+    if (clipStarting) return;
+    setClipStarting(true);
+    try {
+      setHighlightViewMode("full");
+      setUnderlineViewMode("full");
+      setTapeViewMode("full");
+      setQaCompareOpen(false);
+      const baseTitle = `${note.name} - 剪摘`;
+      const primaryPath = note.folder
+        ? `${note.folder}/${baseTitle}.qn`
+        : `${baseTitle}.qn`;
+      const rec = getClipLinkRecord(root, note.path);
+      const candidates = Array.from(
+        new Set(
+          [rec.activeTarget, ...rec.targets, primaryPath].filter(
+            (p): p is string => Boolean(p),
+          ),
+        ),
+      );
+      for (const candidate of candidates) {
+        try {
+          const existing = await readNote(android, root, candidate);
+          setClipActiveTarget(root, note.path, candidate);
+          setClipSession({
+            sessionId: ++clipSessionSeqRef.current,
+            targetPath: candidate,
+            targetTitle: clipTitleFromPath(candidate),
+            initialRevision: existing.revision,
+            initialContent: existing.content,
+            count: 0,
+            persisted: true,
+          });
+          return;
+        } catch {
+          removeClipTarget(root, note.path, candidate);
+        }
+      }
+      // 尚未存在剪摘文件时先以“待剪摘草稿态”打开面板：未选文字/未输入内容直接退出，绝不生成空文件
+      setClipSession({
+        sessionId: ++clipSessionSeqRef.current,
+        targetPath: primaryPath,
+        targetTitle: baseTitle,
+        initialRevision: "",
+        initialContent: encodeDocument({
+          type: "doc",
+          content: [{ type: "paragraph" }],
+        }),
+        count: 0,
+        persisted: false,
+      });
+    } finally {
+      setClipStarting(false);
+    }
+  }, [
+    clipSession,
+    clipStarting,
+    note.name,
+    note.folder,
+    note.path,
+    android,
+    root,
+    clipTitleFromPath,
+  ]);
+
+  const applyClipMarkToRange = useCallback(
+    (from: number, to: number, remove = false) => {
+      if (!editor || editor.isDestroyed || from >= to) return;
+      const wasEditable = editor.isEditable;
+      if (!wasEditable) {
+        editor.setEditable(true, false);
+      }
+      try {
+        const chain = editor.chain().setTextSelection({ from, to });
+        if (remove) {
+          chain.unsetMark("clipMark");
+        } else {
+          chain.setMark("clipMark", { clipped: true });
+        }
+        chain.setTextSelection(to).run();
+      } finally {
+        if (!wasEditable) {
+          editor.setEditable(false, false);
+        }
+      }
+    },
+    [editor],
+  );
+
+  const rangeIsClipped = useCallback(
+    (from: number, to: number): boolean => {
+      if (!editor || editor.isDestroyed || from >= to) return false;
+      let hasText = false;
+      let allClipped = true;
+      editor.state.doc.nodesBetween(from, to, (node) => {
+        if (!node.isText || !node.text?.trim()) return true;
+        hasText = true;
+        if (!node.marks.some((m) => m.type.name === "clipMark")) {
+          allClipped = false;
+          return false;
+        }
+        return true;
+      });
+      return hasText && allClipped;
+    },
+    [editor],
+  );
+
+  // 进入剪摘成文模式后，在左侧所有顶层块旁默认显示 9 点图标，方便一键点击选中/二次点击取消
+  const refreshClipBlockGrips = useCallback(() => {
+    if (
+      !clipMode ||
+      !editor ||
+      editor.isDestroyed ||
+      !editorContainerRef.current
+    ) {
+      setClipBlockGrips([]);
+      return;
+    }
+    const hostEl = editorContainerRef.current;
+    const pmEl = hostEl.querySelector(".ProseMirror");
+    if (!pmEl) {
+      setClipBlockGrips([]);
+      return;
+    }
+    const hostRect = hostEl.getBoundingClientRect();
+    const pmRect = pmEl.getBoundingClientRect();
+    const gripLeft = Math.round(pmRect.left - hostRect.left - 28);
+    const grips: Array<{
+      pos: number;
+      top: number;
+      left: number;
+      clipped: boolean;
+    }> = [];
+
+    editor.state.doc.forEach((node, offset) => {
+      if (
+        node.type.name === "paragraph" &&
+        node.content.size === 0 &&
+        editor.state.doc.childCount > 1
+      ) {
+        return;
+      }
+      const dom = editor.view.nodeDOM(offset);
+      if (!(dom instanceof HTMLElement)) return;
+      let hasClipMark = clippedBlockPositions.has(offset);
+      if (!hasClipMark) {
+        node.descendants((desc) => {
+          if (desc.marks.some((m) => m.type.name === "clipMark")) {
+            hasClipMark = true;
+            return false;
+          }
+          return true;
+        });
+      }
+      const rect = dom.getBoundingClientRect();
+      grips.push({
+        pos: offset,
+        top: Math.round(rect.top - hostRect.top + 3),
+        left: gripLeft,
+        clipped: hasClipMark,
+      });
+    });
+
+    setClipBlockGrips(grips);
+  }, [clipMode, editor, clippedBlockPositions]);
+
+  useEffect(() => {
+    if (!clipMode || !editor || editor.isDestroyed) {
+      setClipBlockGrips([]);
+      setClipSelectionBar(null);
+      return;
+    }
+    const raf = requestAnimationFrame(refreshClipBlockGrips);
+    const settleTimer1 = window.setTimeout(refreshClipBlockGrips, 60);
+    const settleTimer2 = window.setTimeout(refreshClipBlockGrips, 220);
+    const pmEl = editorContainerRef.current?.querySelector(".ProseMirror");
+    const ro =
+      typeof ResizeObserver !== "undefined" && pmEl
+        ? new ResizeObserver(refreshClipBlockGrips)
+        : null;
+    if (ro && pmEl) ro.observe(pmEl);
+    const onResize = () => refreshClipBlockGrips();
+    editor.on("update", refreshClipBlockGrips);
+    window.addEventListener("resize", onResize);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(settleTimer1);
+      window.clearTimeout(settleTimer2);
+      ro?.disconnect();
+      editor.off("update", refreshClipBlockGrips);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [clipMode, editor, refreshClipBlockGrips]);
+
+  const extractSelectionClipNodes = useCallback(
+    (from: number, to: number): JSONContent[] => {
+      if (!editor || editor.isDestroyed || from >= to) return [];
+      const slice = editor.state.doc.slice(from, to);
+      const blocks: JSONContent[] = [];
+      let inlineAcc: JSONContent[] = [];
+      const flushInline = () => {
+        if (inlineAcc.length > 0) {
+          blocks.push({ type: "paragraph", content: inlineAcc });
+          inlineAcc = [];
+        }
+      };
+      slice.content.forEach((child) => {
+        if (child.isInline) {
+          inlineAcc.push(child.toJSON());
+        } else {
+          flushInline();
+          blocks.push(child.toJSON());
+        }
+      });
+      flushInline();
+      return blocks;
+    },
+    [editor],
+  );
+
+  const collectClipNeighborAnchors = useCallback(
+    (anchorPos: number): { beforeTexts: string[]; afterTexts: string[] } => {
+      if (!editor || editor.isDestroyed) {
+        return { beforeTexts: [], afterTexts: [] };
+      }
+      const beforeTexts: string[] = [];
+      const afterTexts: string[] = [];
+      editor.state.doc.descendants((node, pos) => {
+        if (!node.isTextblock) return true;
+        if (pos === anchorPos) return false;
+        let clipped = "";
+        node.content.forEach((child) => {
+          if (
+            child.isText &&
+            child.marks.some((m) => m.type.name === "clipMark")
+          ) {
+            clipped += child.text || "";
+          }
+        });
+        const clean = clipped.trim();
+        if (clean) {
+          if (pos < anchorPos) beforeTexts.push(clean);
+          else afterTexts.push(clean);
+        }
+        return false;
+      });
+      beforeTexts.reverse();
+      return { beforeTexts, afterTexts };
+    },
+    [editor],
+  );
+
+  const performClipOnRange = useCallback(
+    (from: number, to: number, action: "clip" | "unclip") => {
+      if (!clipMode || !editor || editor.isDestroyed || from >= to) return;
+      const $from = editor.state.doc.resolve(from);
+      const $to = editor.state.doc.resolve(to);
+      const sameTextblock =
+        $from.sameParent($to) && $from.parent.isTextblock && $from.depth >= 1;
+      const blockPos = sameTextblock ? $from.before($from.depth) : null;
+
+      if (action === "unclip") {
+        applyClipMarkToRange(from, to, true);
+        if (blockPos !== null) {
+          const updatedBlock = editor.state.doc.nodeAt(blockPos);
+          const clippedInline: JSONContent[] = [];
+          if (updatedBlock) {
+            updatedBlock.content.forEach((child) => {
+              if (!child.isInline) return;
+              if (!child.marks.some((m) => m.type.name === "clipMark")) return;
+              const json = child.toJSON();
+              if (Array.isArray(json.marks)) {
+                json.marks = json.marks.filter(
+                  (m: { type?: string }) => m.type !== "clipMark",
+                );
+                if (json.marks.length === 0) delete json.marks;
+              }
+              clippedInline.push(json);
+            });
+          }
+          if (clippedInline.length > 0) {
+            clipPanelRef.current?.appendNodes(
+              [{ type: "paragraph", content: clippedInline }],
+              { sourceBlockId: `block:${blockPos}` },
+            );
+          } else {
+            const removed = clipPanelRef.current?.removeBySourceBlockId(
+              `block:${blockPos}`,
+            );
+            if (removed) {
+              setClipSession((prev) =>
+                prev ? { ...prev, count: Math.max(0, prev.count - 1) } : prev,
+              );
+            }
+          }
+          setClippedBlockPositions((prev) => {
+            const next = new Set(prev);
+            next.delete(blockPos);
+            return next;
+          });
+        }
+        return;
+      }
+
+      if (sameTextblock && blockPos !== null) {
+        applyClipMarkToRange(from, to, false);
+        const updatedBlock = editor.state.doc.nodeAt(blockPos);
+        const clippedInline: JSONContent[] = [];
+        if (updatedBlock) {
+          updatedBlock.content.forEach((child) => {
+            if (!child.isInline) return;
+            const hasClip = child.marks.some(
+              (m) => m.type.name === "clipMark",
+            );
+            if (!hasClip) return;
+            const json = child.toJSON();
+            if (Array.isArray(json.marks)) {
+              json.marks = json.marks.filter(
+                (m: { type?: string }) => m.type !== "clipMark",
+              );
+              if (json.marks.length === 0) delete json.marks;
+            }
+            clippedInline.push(json);
+          });
+        }
+        const nodes: JSONContent[] =
+          clippedInline.length > 0
+            ? [{ type: "paragraph", content: clippedInline }]
+            : extractSelectionClipNodes(from, to);
+        const neighbors = collectClipNeighborAnchors(blockPos);
+        clipPanelRef.current?.appendNodes(nodes, {
+          sourceBlockId: `block:${blockPos}`,
+          beforeTexts: neighbors.beforeTexts,
+          afterTexts: neighbors.afterTexts,
+        });
+      } else {
+        const nodes = extractSelectionClipNodes(from, to);
+        if (nodes.length === 0) return;
+        const neighbors = collectClipNeighborAnchors(from);
+        clipPanelRef.current?.appendNodes(nodes, {
+          beforeTexts: neighbors.beforeTexts,
+          afterTexts: neighbors.afterTexts,
+        });
+        applyClipMarkToRange(from, to, false);
+      }
+      setClipSession((prev) =>
+        prev ? { ...prev, count: prev.count + 1 } : prev,
+      );
+    },
+    [
+      clipMode,
+      editor,
+      applyClipMarkToRange,
+      extractSelectionClipNodes,
+      collectClipNeighborAnchors,
+    ],
+  );
+
+  const handleClipSelectionMouseUp = useCallback(
+    (e: React.MouseEvent) => {
+      if (!clipMode || !editor || editor.isDestroyed || e.altKey) return;
+      requestAnimationFrame(() => {
+        if (!editor || editor.isDestroyed) return;
+        const { from, to } = editor.state.selection;
+        if (from === to) {
+          setClipSelectionBar(null);
+          return;
+        }
+        const text = editor.state.doc.textBetween(from, to, "\n").trim();
+        if (!text) {
+          setClipSelectionBar(null);
+          return;
+        }
+        const alreadyClipped = rangeIsClipped(from, to);
+        // 首次划选直接剪摘，二次划选同一段已剪摘文字直接取消剪摘；同时弹出快捷浮条可随时切换
+        performClipOnRange(from, to, alreadyClipped ? "unclip" : "clip");
+        try {
+          if (editorContainerRef.current) {
+            const hostRect = editorContainerRef.current.getBoundingClientRect();
+            const startCoord = editor.view.coordsAtPos(from);
+            const endCoord = editor.view.coordsAtPos(to);
+            const top = Math.max(-36, startCoord.top - hostRect.top - 38);
+            const midX = (startCoord.left + endCoord.right) / 2 - hostRect.left;
+            const left = Math.max(
+              0,
+              Math.min(Math.max(64, hostRect.width - 68), midX - 30),
+            );
+            setClipSelectionBar({
+              from,
+              to,
+              top,
+              left,
+              clipped: !alreadyClipped,
+            });
+          }
+        } catch {
+          setClipSelectionBar(null);
+        }
+      });
+    },
+    [clipMode, editor, rangeIsClipped, performClipOnRange],
+  );
+
+  const toggleClipBlockAtPos = useCallback(
+    async (pos: number) => {
+      if (!clipMode || !editor || editor.isDestroyed) return;
+      const node = editor.state.doc.nodeAt(pos);
+      if (!node) return;
+      const sourceBlockId = `block:${pos}`;
+      let isAlreadyClipped = clippedBlockPositions.has(pos);
+      if (!isAlreadyClipped) {
+        node.descendants((desc) => {
+          if (desc.marks.some((m) => m.type.name === "clipMark")) {
+            isAlreadyClipped = true;
+            return false;
+          }
+          return true;
+        });
+      }
+
+      if (isAlreadyClipped) {
+        if (node.isTextblock || node.content.size > 0) {
+          applyClipMarkToRange(pos, pos + node.nodeSize, true);
+        }
+        clipPanelRef.current?.removeBySourceBlockId(sourceBlockId);
+        setClippedBlockPositions((prev) => {
+          const next = new Set(prev);
+          next.delete(pos);
+          return next;
+        });
+        setClipSession((prev) =>
+          prev ? { ...prev, count: Math.max(0, prev.count - 1) } : prev,
+        );
+        return;
+      }
+
+      const nodesToAppend: JSONContent[] = [];
+      if (node.type.name === "pageCard") {
+        const filename = String(node.attrs?.filename || "");
+        const title = String(node.attrs?.title || filename || "子页面");
+        const subNote = filename
+          ? resolveNoteLink(note.folder, filename)
+          : null;
+        const subPath = subNote?.path || "";
+        if (subPath) {
+          try {
+            const subData = await readNote(android, root, subPath);
+            nodesToAppend.push({
+              type: "heading",
+              attrs: { level: 3 },
+              content: [{ type: "text", text: title }],
+            });
+            if (subPath.endsWith(".qn")) {
+              const decoded = decodeDocument(subData.content);
+              const subChildren =
+                (decoded.doc as JSONContent | undefined)?.content ?? [];
+              for (const c of subChildren) {
+                if (c) nodesToAppend.push(c);
+              }
+            } else {
+              for (const line of subData.content.split(/\r?\n/)) {
+                if (line.trim()) {
+                  nodesToAppend.push({
+                    type: "paragraph",
+                    content: [{ type: "text", text: line }],
+                  });
+                }
+              }
+            }
+          } catch {
+            nodesToAppend.push(node.toJSON());
+          }
+        } else {
+          nodesToAppend.push(node.toJSON());
+        }
+      } else {
+        nodesToAppend.push(node.toJSON());
+      }
+      if (nodesToAppend.length > 0) {
+        const neighbors = collectClipNeighborAnchors(pos);
+        clipPanelRef.current?.appendNodes(nodesToAppend, {
+          sourceBlockId,
+          beforeTexts: neighbors.beforeTexts,
+          afterTexts: neighbors.afterTexts,
+        });
+        if (node.isTextblock || node.content.size > 0) {
+          applyClipMarkToRange(pos, pos + node.nodeSize, false);
+        }
+        setClippedBlockPositions((prev) => new Set(prev).add(pos));
+        setClipSession((prev) =>
+          prev ? { ...prev, count: prev.count + 1 } : prev,
+        );
+      }
+    },
+    [
+      clipMode,
+      editor,
+      clippedBlockPositions,
+      note.folder,
+      android,
+      root,
+      applyClipMarkToRange,
+    ],
+  );
+
+  const handleClearReviewMarks = useCallback(
+    (scope: ReviewMarkScope) => {
+      if (!editor || editor.isDestroyed) return;
+      const cleared = clearReviewMarksInEditor(editor, scope);
+      syncReviewSummariesNow();
+      if (cleared > 0) {
+        setExportMessage(`已清除 ${cleared} 处标记（按 ⌘Z 可立即撤回）`);
+      } else {
+        setExportMessage("当前笔记没有可清除的对应标记。");
+      }
+    },
+    [editor, syncReviewSummariesNow],
+  );
 
   const locateAndFlashReviewBlock = useCallback(
     (from: number, to?: number) => {
@@ -4058,6 +5297,534 @@ export default function EditorPane({
   }, [editor, highlightWhileLocked]);
 
   // 在编辑器右键菜单中挂载选区标注（胶带 / 高亮 / 下划线）与 Craft 风格「合并块 / 拆开块」入口
+  const [annotationMode, setAnnotationMode] = useAnnotationMode();
+  const [annotations, setAnnotations] = useState<
+    Record<string, NoteAnnotation>
+  >(() =>
+    documentRef.current?.annotations &&
+    typeof documentRef.current.annotations === "object"
+      ? { ...documentRef.current.annotations }
+      : {},
+  );
+  const [annotationAnchors, setAnnotationAnchors] = useState<
+    OrderedAnnotationAnchor[]
+  >([]);
+  const [annotationsOpen, setAnnotationsOpen] = useState(false);
+  const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(
+    null,
+  );
+  const [hoveredAnnotationId, setHoveredAnnotationId] = useState<string | null>(
+    null,
+  );
+  const [autoFocusAnnotationId, setAutoFocusAnnotationId] = useState<
+    string | null
+  >(null);
+  const [flashAnnotation, setFlashAnnotation] = useState<{
+    id: string;
+    seq: number;
+  } | null>(null);
+  const [compactAnnoHover, setCompactAnnoHover] = useState<{
+    id: string;
+    index: number;
+    text: string;
+    top: number;
+    left: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const rawMap =
+      documentRef.current?.annotations &&
+      typeof documentRef.current.annotations === "object"
+        ? { ...documentRef.current.annotations }
+        : {};
+    setAnnotations(rawMap);
+    setActiveAnnotationId(null);
+    setHoveredAnnotationId(null);
+    setAutoFocusAnnotationId(null);
+    setCompactAnnoHover(null);
+  }, [note.path]);
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || note.format !== "qingji") {
+      setAnnotationAnchors([]);
+      return;
+    }
+    const storage = (
+      editor.storage as unknown as Record<
+        string,
+        { annotations?: Record<string, NoteAnnotation> }
+      >
+    ).blockAnnotation;
+    if (storage) {
+      storage.annotations = annotations;
+    }
+    const refreshAnchors = () => {
+      if (editor.isDestroyed) return;
+      const latestMap = storage?.annotations ?? annotations;
+      setAnnotationAnchors(
+        collectOrderedAnnotationAnchors(editor.state.doc, latestMap),
+      );
+    };
+    refreshAnchors();
+    // 通知 ProseMirror 装饰器按最新 createdAt 顺序与颜色重绘 ①②③ 角标
+    editor.view.dispatch(
+      editor.state.tr.setMeta("annotationMetaUpdated", true),
+    );
+    editor.on("update", refreshAnchors);
+    return () => {
+      editor.off("update", refreshAnchors);
+    };
+  }, [annotations, editor, note.format]);
+
+  useEffect(() => {
+    if (
+      !mobileMode &&
+      annotationMode === "standard" &&
+      annotationAnchors.length > 0
+    ) {
+      setAnnotationsOpen(true);
+    }
+  }, [annotationMode, annotationAnchors.length, mobileMode]);
+
+  const persistAnnotations = useCallback(
+    (nextMap: Record<string, NoteAnnotation>) => {
+      setAnnotations(nextMap);
+      if (documentRef.current) {
+        documentRef.current = {
+          ...documentRef.current,
+          annotations:
+            Object.keys(nextMap).length > 0 ? nextMap : undefined,
+        };
+      }
+      if (editor && !editor.isDestroyed && note.format === "qingji") {
+        queueRef.current(
+          encodeDocument(editor.getJSON(), documentRef.current),
+        );
+      }
+    },
+    [editor, note.format],
+  );
+
+  const handleAddInlineAnnotation = useCallback(() => {
+    if (!editor || editor.isDestroyed || note.format !== "qingji") return;
+    const { from, to } = editor.state.selection;
+    if (to <= from) return;
+    const quote = editor.state.doc.textBetween(from, to, " ").trim().slice(0, 60);
+    const id = createAnnotationId();
+    const now = Date.now();
+    const color = pickNextAnnotationColor(annotationAnchors.length);
+    editor.chain().focus().setAnnotation(id, color).run();
+    const nextMap: Record<string, NoteAnnotation> = {
+      ...annotations,
+      [id]: {
+        id,
+        text: "",
+        quote,
+        targetKind: "inline",
+        color,
+        createdAt: now,
+        updatedAt: now,
+      },
+    };
+    persistAnnotations(nextMap);
+    setAnnotationsOpen(true);
+    setActiveAnnotationId(id);
+    setAutoFocusAnnotationId(id);
+  }, [annotationAnchors.length, annotations, editor, note.format, persistAnnotations]);
+
+  const handleAddBlockAnnotation = useCallback(
+    (pos: number) => {
+      if (!editor || editor.isDestroyed || note.format !== "qingji") return;
+      const targetNode = editor.state.doc.nodeAt(pos);
+      if (!targetNode) return;
+      const existingId =
+        typeof targetNode.attrs?.annotationId === "string"
+          ? targetNode.attrs.annotationId.trim()
+          : "";
+      if (existingId) {
+        setAnnotationsOpen(true);
+        setActiveAnnotationId(existingId);
+        setAutoFocusAnnotationId(existingId);
+        return;
+      }
+      const isImage =
+        targetNode.type.name === "image" ||
+        targetNode.type.name === "imageGrid";
+      const quote = isImage
+        ? String(targetNode.attrs?.alt || "").trim() || "图片"
+        : targetNode.textContent.trim().slice(0, 60);
+      const id = createAnnotationId();
+      const now = Date.now();
+      const color = pickNextAnnotationColor(annotationAnchors.length);
+      const applied = editor.commands.setBlockAnnotation(pos, id, color);
+      if (!applied) return;
+      const nextMap: Record<string, NoteAnnotation> = {
+        ...annotations,
+        [id]: {
+          id,
+          text: "",
+          quote,
+          targetKind: isImage ? "image" : "block",
+          color,
+          createdAt: now,
+          updatedAt: now,
+        },
+      };
+      persistAnnotations(nextMap);
+      setAnnotationsOpen(true);
+      setActiveAnnotationId(id);
+      setAutoFocusAnnotationId(id);
+    },
+    [annotationAnchors.length, annotations, editor, note.format, persistAnnotations],
+  );
+
+  const handleUpdateAnnotationText = useCallback(
+    (id: string, text: string) => {
+      const now = Date.now();
+      const existing = annotations[id];
+      const nextMap: Record<string, NoteAnnotation> = {
+        ...annotations,
+        [id]: {
+          id,
+          text,
+          quote: existing?.quote,
+          images: existing?.images,
+          targetKind: existing?.targetKind ?? "inline",
+          color: existing?.color ?? "crimson",
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        },
+      };
+      persistAnnotations(nextMap);
+    },
+    [annotations, persistAnnotations],
+  );
+
+  const handleChangeAnnotationColor = useCallback(
+    (id: string, color: AnnotationColor) => {
+      if (editor && !editor.isDestroyed) {
+        editor.commands.updateAnnotationColor(id, color);
+      }
+      const now = Date.now();
+      const existing = annotations[id];
+      const nextMap: Record<string, NoteAnnotation> = {
+        ...annotations,
+        [id]: {
+          id,
+          text: existing?.text ?? "",
+          quote: existing?.quote,
+          images: existing?.images,
+          targetKind: existing?.targetKind ?? "inline",
+          color,
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        },
+      };
+      persistAnnotations(nextMap);
+    },
+    [annotations, editor, persistAnnotations],
+  );
+
+  const handlePickAnnotationImages = useCallback(
+    async (id: string) => {
+      if (!canVisualEdit || note.format !== "qingji") return;
+      try {
+        const selected = await open({
+          multiple: true,
+          filters: [
+            { name: "图片", extensions: ["png", "jpg", "jpeg", "gif", "webp"] },
+          ],
+        });
+        const files = Array.isArray(selected)
+          ? selected
+          : selected
+            ? [selected]
+            : [];
+        if (files.length === 0) return;
+        const imported: string[] = [];
+        for (const sourceFile of files) {
+          try {
+            const rel = await invoke<string>("import_image", {
+              root,
+              path: note.path,
+              source: sourceFile,
+            });
+            imported.push(encodeAssetPath(rel));
+          } catch (err) {
+            setExportMessage(`备注插入图片失败：${errorText(err)}`);
+            break;
+          }
+        }
+        if (imported.length === 0) return;
+        const now = Date.now();
+        const existing = annotations[id];
+        const prevImages = Array.isArray(existing?.images) ? existing.images : [];
+        const nextMap: Record<string, NoteAnnotation> = {
+          ...annotations,
+          [id]: {
+            id,
+            text: existing?.text ?? "",
+            quote: existing?.quote,
+            images: [...prevImages, ...imported],
+            targetKind: existing?.targetKind ?? "inline",
+            color: existing?.color ?? "crimson",
+            createdAt: existing?.createdAt ?? now,
+            updatedAt: now,
+          },
+        };
+        persistAnnotations(nextMap);
+      } catch (err) {
+        setExportMessage(errorText(err));
+      }
+    },
+    [annotations, canVisualEdit, note.format, note.path, persistAnnotations, root],
+  );
+
+  const handleAppendAnnotationImages = useCallback(
+    (id: string, newImages: string[]) => {
+      if (newImages.length === 0) return;
+      const now = Date.now();
+      const existing = annotations[id];
+      const prevImages = Array.isArray(existing?.images) ? existing.images : [];
+      const nextMap: Record<string, NoteAnnotation> = {
+        ...annotations,
+        [id]: {
+          id,
+          text: existing?.text ?? "",
+          quote: existing?.quote,
+          images: [...prevImages, ...newImages],
+          targetKind: existing?.targetKind ?? "inline",
+          color: existing?.color ?? "crimson",
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        },
+      };
+      persistAnnotations(nextMap);
+    },
+    [annotations, persistAnnotations],
+  );
+
+  const handleRemoveAnnotationImage = useCallback(
+    (id: string, index: number) => {
+      const existing = annotations[id];
+      if (!existing || !Array.isArray(existing.images)) return;
+      const nextImages = existing.images.filter((_, i) => i !== index);
+      const nextMap: Record<string, NoteAnnotation> = {
+        ...annotations,
+        [id]: {
+          ...existing,
+          images: nextImages.length > 0 ? nextImages : undefined,
+          updatedAt: Date.now(),
+        },
+      };
+      persistAnnotations(nextMap);
+    },
+    [annotations, persistAnnotations],
+  );
+
+  const handleDeleteAnnotation = useCallback(
+    (id: string) => {
+      if (editor && !editor.isDestroyed) {
+        editor.commands.unsetAnnotationById(id);
+      }
+      const nextMap = { ...annotations };
+      delete nextMap[id];
+      persistAnnotations(nextMap);
+      setActiveAnnotationId((cur) => (cur === id ? null : cur));
+      setHoveredAnnotationId((cur) => (cur === id ? null : cur));
+      setAutoFocusAnnotationId((cur) => (cur === id ? null : cur));
+      setCompactAnnoHover((cur) => (cur?.id === id ? null : cur));
+    },
+    [annotations, editor, persistAnnotations],
+  );
+
+  const annoTargetFlashTimerRef = useRef<number | null>(null);
+  const flashTargetInEditor = useCallback((id: string) => {
+    const host = scrollHostRef.current;
+    if (!host) return;
+    if (annoTargetFlashTimerRef.current !== null) {
+      window.clearTimeout(annoTargetFlashTimerRef.current);
+      annoTargetFlashTimerRef.current = null;
+    }
+    host
+      .querySelectorAll(".qj-anno-flash-overlay-layer")
+      .forEach((n) => n.remove());
+    const selector = `[data-annotation-id="${id}"], [data-block-annotation-id="${id}"]`;
+    requestAnimationFrame(() => {
+      const liveHost = scrollHostRef.current;
+      if (!liveHost) return;
+      liveHost
+        .querySelectorAll(".qj-anno-flash-overlay-layer")
+        .forEach((n) => n.remove());
+      const targets = liveHost.querySelectorAll<HTMLElement>(selector);
+      if (targets.length === 0) return;
+      const hostRect = liveHost.getBoundingClientRect();
+      const layer = document.createElement("div");
+      layer.className = "qj-anno-flash-overlay-layer";
+      layer.setAttribute("aria-hidden", "true");
+      let rectCount = 0;
+      targets.forEach((el) => {
+        const rgb =
+          window
+            .getComputedStyle(el)
+            .getPropertyValue("--qj-anno-rgb")
+            .trim() || "220, 76, 76";
+        const rects = el.getClientRects();
+        for (const r of Array.from(rects)) {
+          if (r.width <= 0 || r.height <= 0) continue;
+          const box = document.createElement("div");
+          box.className = "qj-anno-flash-rect";
+          box.style.top = `${r.top - hostRect.top + liveHost.scrollTop}px`;
+          box.style.left = `${r.left - hostRect.left + liveHost.scrollLeft}px`;
+          box.style.width = `${r.width}px`;
+          box.style.height = `${r.height}px`;
+          box.style.setProperty("--qj-anno-rgb", rgb);
+          layer.appendChild(box);
+          rectCount++;
+        }
+      });
+      if (rectCount === 0) return;
+      liveHost.appendChild(layer);
+      annoTargetFlashTimerRef.current = window.setTimeout(() => {
+        layer.remove();
+        annoTargetFlashTimerRef.current = null;
+      }, 1450);
+    });
+  }, []);
+
+  const handleSelectAnnotation = useCallback(
+    (id: string) => {
+      setActiveAnnotationId(id);
+      setAutoFocusAnnotationId(null);
+      const host = scrollHostRef.current;
+      if (!host) return;
+      const target =
+        host.querySelector<HTMLElement>(`[data-block-annotation-id="${id}"]`) ||
+        host.querySelector<HTMLElement>(`[data-annotation-id="${id}"]`);
+      if (target) {
+        target.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      }
+      flashTargetInEditor(id);
+    },
+    [flashTargetInEditor],
+  );
+
+  useEffect(() => {
+    const dom = editor?.view?.dom;
+    if (!(dom instanceof HTMLElement) || note.format !== "qingji") return;
+    const onClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      const sup = target.closest<HTMLElement>("[data-annotation-sup]");
+      const markEl = target.closest<HTMLElement>(
+        "[data-annotation-id], [data-block-annotation-id]",
+      );
+      const id =
+        sup?.getAttribute("data-annotation-sup") ||
+        markEl?.getAttribute("data-annotation-id") ||
+        markEl?.getAttribute("data-block-annotation-id") ||
+        "";
+      if (!id) return;
+      if (sup) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      setCompactAnnoHover(null);
+      setAnnotationsOpen(true);
+      setActiveAnnotationId(id);
+      setFlashAnnotation((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
+      flashTargetInEditor(id);
+      requestAnimationFrame(() => {
+        const card = scrollHostRef.current?.querySelector<HTMLElement>(
+          `[data-annotation-card-id="${id}"]`,
+        );
+        card?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+      });
+    };
+    const onMouseOver = (e: MouseEvent) => {
+      if (annotationAnchors.length === 0) return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      const sup = target.closest<HTMLElement>("[data-annotation-sup]");
+      const markEl =
+        sup ||
+        target.closest<HTMLElement>(
+          "[data-annotation-id], [data-block-annotation-id]",
+        );
+      const id =
+        sup?.getAttribute("data-annotation-sup") ||
+        markEl?.getAttribute("data-annotation-id") ||
+        markEl?.getAttribute("data-block-annotation-id") ||
+        "";
+      if (!id) return;
+      setHoveredAnnotationId(id);
+      if (sup && annotationMode === "compact" && !annotationsOpen && !mobileMode) {
+        const rect = sup.getBoundingClientRect();
+        const anchor = annotationAnchors.find((a) => a.id === id);
+        const body = annotations[id]?.text?.trim() || "（点击编辑备注）";
+        setCompactAnnoHover({
+          id,
+          index: anchor?.index ?? 1,
+          text: body,
+          top: Math.max(12, rect.top - 10),
+          left: Math.min(window.innerWidth - 260, Math.max(16, rect.left)),
+        });
+      }
+    };
+    const onMouseOut = (e: MouseEvent) => {
+      if (annotationAnchors.length === 0) return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      const fromEl = target.closest<HTMLElement>(
+        "[data-annotation-sup], [data-annotation-id], [data-block-annotation-id]",
+      );
+      if (!fromEl) return;
+      const fromId =
+        fromEl.getAttribute("data-annotation-sup") ||
+        fromEl.getAttribute("data-annotation-id") ||
+        fromEl.getAttribute("data-block-annotation-id") ||
+        "";
+      const related = e.relatedTarget as HTMLElement | null;
+      const toEl = related?.closest<HTMLElement>(
+        "[data-annotation-sup], [data-annotation-id], [data-block-annotation-id]",
+      );
+      const toId =
+        toEl?.getAttribute("data-annotation-sup") ||
+        toEl?.getAttribute("data-annotation-id") ||
+        toEl?.getAttribute("data-block-annotation-id") ||
+        "";
+      if (fromId && toId === fromId) return;
+      setHoveredAnnotationId(null);
+      setCompactAnnoHover(null);
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest("[data-annotation-sup]")) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    dom.addEventListener("mousedown", onMouseDown);
+    dom.addEventListener("click", onClick);
+    dom.addEventListener("mouseover", onMouseOver);
+    dom.addEventListener("mouseout", onMouseOut);
+    return () => {
+      dom.removeEventListener("mousedown", onMouseDown);
+      dom.removeEventListener("click", onClick);
+      dom.removeEventListener("mouseover", onMouseOver);
+      dom.removeEventListener("mouseout", onMouseOut);
+    };
+  }, [
+    annotationAnchors,
+    annotationMode,
+    annotations,
+    annotationsOpen,
+    editor,
+    mobileMode,
+    note.format,
+  ]);
+
   useEffect(() => {
     if (!editor || editor.isDestroyed || (!canVisualEdit && !highlightWhileLocked)) {
       return;
@@ -4065,12 +5832,189 @@ export default function EditorPane({
     const dom = editor.view?.dom;
     if (!(dom instanceof HTMLElement)) return;
     return registerEditorContextActions(dom, () => {
+      if (clipMode) {
+        const { from, to } = editor.state.selection;
+        if (from >= to) return [];
+        return [
+          {
+            id: "clip-apply",
+            label: "剪摘成文",
+            iconSvg:
+              '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y2="12" x2="12" y1="8.12"/>',
+            onSelect: () => performClipOnRange(from, to, "clip"),
+          },
+          {
+            id: "clip-remove",
+            label: "取消剪摘",
+            iconSvg:
+              '<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/>',
+            onSelect: () => performClipOnRange(from, to, "unclip"),
+          },
+        ];
+      }
       const markActions = buildSelectionMarkContextActions(editor, {
         canHighlight: canVisualEdit || highlightWhileLocked,
+        onAddAnnotation:
+          note.format === "qingji" && canVisualEdit
+            ? handleAddInlineAnnotation
+            : undefined,
       });
       if (!canVisualEdit) return markActions;
       return [
         ...markActions,
+        {
+          id: "turnInto",
+          label: "转换为",
+          iconSvg:
+            '<path d="M4 7h11M4 12h8M4 17h11M17 10l3 2-3 2"/>',
+          children: [
+            {
+              id: "turn-paragraph",
+              label: "正文",
+              iconSvg: '<path d="M4 7h16M4 12h12M4 17h14"/>',
+              onSelect: () => editor.chain().focus().setParagraph().run(),
+            },
+            {
+              id: "turn-h1",
+              label: "一级标题",
+              iconSvg: '<path d="M4 6v12M12 6v12M4 12h8M17 10l2-2v10"/>',
+              onSelect: () =>
+                editor.chain().focus().setHeading({ level: 1 }).run(),
+            },
+            {
+              id: "turn-h2",
+              label: "二级标题",
+              iconSvg: '<path d="M4 6v12M11 6v12M4 12h7M15 10a2 2 0 1 1 4 0c0 2-4 3-4 6h4"/>',
+              onSelect: () =>
+                editor.chain().focus().setHeading({ level: 2 }).run(),
+            },
+            {
+              id: "turn-h3",
+              label: "三级标题",
+              iconSvg: '<path d="M4 6v12M11 6v12M4 12h7M15 9h4l-2 3a2 2 0 1 1-2 3"/>',
+              onSelect: () =>
+                editor.chain().focus().setHeading({ level: 3 }).run(),
+            },
+            {
+              id: "turn-bullet",
+              label: "无序列表",
+              iconSvg: '<circle cx="5" cy="7" r="1.2"/><path d="M9 7h11"/><circle cx="5" cy="12" r="1.2"/><path d="M9 12h11"/><circle cx="5" cy="17" r="1.2"/><path d="M9 17h11"/>',
+              onSelect: () => editor.chain().focus().toggleBulletList().run(),
+            },
+            {
+              id: "turn-ordered",
+              label: "有序列表",
+              iconSvg: '<path d="M9 7h11M9 12h11M9 17h11M4 7h1v3M4 14h2l-2 3h2"/>',
+              onSelect: () => editor.chain().focus().toggleOrderedList().run(),
+            },
+            {
+              id: "turn-task",
+              label: "待办列表",
+              iconSvg: '<rect x="3.5" y="5" width="5" height="5" rx="1"/><path d="M11 7.5h9M11 16.5h9"/><rect x="3.5" y="14" width="5" height="5" rx="1"/>',
+              onSelect: () => editor.chain().focus().toggleTaskList().run(),
+            },
+            {
+              id: "turn-toggle",
+              label: "折叠块",
+              iconSvg: '<path d="M8 7l5 5-5 5zM15 12h5"/>',
+              onSelect: () => {
+                const { $from } = editor.state.selection;
+                if ($from.depth >= 1) {
+                  const topNode = $from.node(1);
+                  const fromPos = $from.before(1);
+                  const toPos = $from.after(1);
+                  if (topNode.type.name === "toggleBlock") {
+                    const firstText = topNode.firstChild?.textContent || "";
+                    editor
+                      .chain()
+                      .focus()
+                      .insertContentAt(
+                        { from: fromPos, to: toPos },
+                        {
+                          type: "paragraph",
+                          content: firstText
+                            ? [{ type: "text", text: firstText }]
+                            : undefined,
+                        },
+                      )
+                      .run();
+                    return;
+                  }
+                  const text = topNode.textContent;
+                  editor
+                    .chain()
+                    .focus()
+                    .insertContentAt(
+                      { from: fromPos, to: toPos },
+                      {
+                        type: "toggleBlock",
+                        attrs: { collapsed: false },
+                        content: [
+                          {
+                            type: "paragraph",
+                            content: text
+                              ? [{ type: "text", text }]
+                              : undefined,
+                          },
+                        ],
+                      },
+                    )
+                    .run();
+                }
+              },
+            },
+            {
+              id: "turn-quote",
+              label: "引用",
+              iconSvg: '<path d="M5 6v12M10 8h9M10 12h9M10 16h6"/>',
+              onSelect: () => editor.chain().focus().toggleBlockquote().run(),
+            },
+            {
+              id: "turn-code",
+              label: "代码块",
+              iconSvg: '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M13 6l-2 12"/>',
+              onSelect: () =>
+                editor
+                  .chain()
+                  .focus()
+                  .toggleCodeBlock({ language: pageDefaultCodeLang })
+                  .run(),
+            },
+            {
+              id: "turn-callout",
+              label: "高亮块",
+              iconSvg: '<rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="M8 10h8M8 14h5"/>',
+              onSelect: () => {
+                const { $from } = editor.state.selection;
+                if ($from.depth >= 1) {
+                  const topNode = $from.node(1);
+                  const fromPos = $from.before(1);
+                  const toPos = $from.after(1);
+                  const text = topNode.textContent;
+                  editor
+                    .chain()
+                    .focus()
+                    .insertContentAt(
+                      { from: fromPos, to: toPos },
+                      {
+                        type: "callout",
+                        attrs: { kind: "note" },
+                        content: [
+                          {
+                            type: "paragraph",
+                            content: text
+                              ? [{ type: "text", text }]
+                              : undefined,
+                          },
+                        ],
+                      },
+                    )
+                    .run();
+                }
+              },
+            },
+          ],
+        },
         {
           id: "mergeBlocks",
           label: "合并块",
@@ -4097,7 +6041,7 @@ export default function EditorPane({
         },
       ];
     });
-  }, [editor, canVisualEdit, highlightWhileLocked]);
+  }, [editor, canVisualEdit, highlightWhileLocked, clipMode, performClipOnRange]);
 
   const openLinkDialog = () => {
     if (!editor) return;
@@ -4112,12 +6056,47 @@ export default function EditorPane({
 
   useEffect(() => {
     if (!initialHeading || !editor || source) return;
+    const target = initialHeading.trim();
     const timer = setTimeout(() => {
       const headings = editor.view.dom.querySelectorAll("h1, h2, h3, h4");
       for (const el of Array.from(headings)) {
-        if ((el.textContent || "").trim() === initialHeading.trim()) {
+        if ((el.textContent || "").trim() === target) {
           scrollElementToTop(el, 16);
-          break;
+          return;
+        }
+      }
+      // 同步支持从文件夹目录点击问答问题直达对应问答块
+      let matchedQaPos: number | null = null;
+      let matchedQaCollapsed = false;
+      let qaOrder = 0;
+      editor.state.doc.descendants((node, pos) => {
+        if (matchedQaPos !== null) return false;
+        if (node.type.name === "qaBlock") {
+          qaOrder += 1;
+          const q = String(node.attrs.question || "").trim();
+          if (q === target || `${qaOrder}-${q}` === target) {
+            matchedQaPos = pos;
+            matchedQaCollapsed = Boolean(node.attrs.collapsed);
+            return false;
+          }
+        }
+        return true;
+      });
+      if (matchedQaPos !== null) {
+        if (matchedQaCollapsed) {
+          const live = editor.state.doc.nodeAt(matchedQaPos);
+          if (live && live.type.name === "qaBlock") {
+            editor.view.dispatch(
+              editor.state.tr.setNodeMarkup(matchedQaPos, undefined, {
+                ...live.attrs,
+                collapsed: false,
+              }),
+            );
+          }
+        }
+        const dom = editor.view.nodeDOM(matchedQaPos);
+        if (dom instanceof HTMLElement) {
+          scrollElementToTop(dom, 16);
         }
       }
     }, 60);
@@ -4133,6 +6112,98 @@ export default function EditorPane({
       /(?:^|\n)\s*(?:Q|问)\s*[:：]/.test(text),
     [note.format, text],
   );
+
+  const dockedFormatPopover =
+    formatOpen && !mobileMode && !source && canVisualEdit && editor ? (
+      <FormatPopover
+        popoverRef={formatPopoverRef}
+        docked
+        pinned={formatPinned}
+        onTogglePin={() => setFormatPinned((prev) => !prev)}
+        onClose={() => setFormatOpen(false)}
+        onActionComplete={() => {
+          if (!formatPinned) setFormatOpen(false);
+        }}
+        editor={editor}
+        isQingji={note.format === "qingji"}
+        isInTable={isInTable}
+        contentWidth={contentWidth}
+        onContentWidthChange={handleContentWidthChange}
+        editorStyle={activeEditorStyle}
+        onEditorStyleChange={handleEditorStyleChange}
+        documentColor={documentColor}
+        onDocumentColorChange={handleDocumentColorChange}
+        defaultCodeLang={pageDefaultCodeLang}
+        onDefaultCodeLangChange={(lang) => {
+          savePageDefaultCodeLang(note.path, lang);
+          setPageDefaultCodeLang(lang);
+        }}
+        onInsertImage={() => {
+          if (!formatPinned) setFormatOpen(false);
+          void insertImage();
+        }}
+        onInsertTable={() => {
+          if (!formatPinned) setFormatOpen(false);
+          insertTable();
+        }}
+        onInsertCode={() => {
+          if (!formatPinned) setFormatOpen(false);
+          insertBlock("code");
+        }}
+        onInsertFormula={() => {
+          if (!formatPinned) setFormatOpen(false);
+          insertBlock("formula");
+        }}
+        onInsertCallout={() => {
+          if (!formatPinned) setFormatOpen(false);
+          insertBlock("callout:note");
+        }}
+        onInsertQA={() => {
+          if (!formatPinned) setFormatOpen(false);
+          insertBlock("qa");
+        }}
+        onInsertToggle={() => {
+          if (!formatPinned) setFormatOpen(false);
+          insertBlock("toggle");
+        }}
+        onInsertProgressBar={() => {
+          if (!formatPinned) setFormatOpen(false);
+          insertBlock("progress-bar");
+        }}
+        onMoveBlock={(dir) => {
+          if (!moveCurrentBlock(editor, dir))
+            setExportMessage(
+              dir === -1 ? "当前内容块无法上移。" : "当前内容块无法下移。",
+            );
+        }}
+        onMoveBlockToEdge={(edge) => {
+          if (!moveBlockToEdge(editor, edge))
+            setExportMessage(
+              edge === "top" ? "当前内容块已在顶部。" : "当前内容块已在底部。",
+            );
+        }}
+        onMergeBlocks={() => {
+          if (!formatPinned) setFormatOpen(false);
+          if (!mergeSelectedBlocks(editor)) {
+            setExportMessage(
+              "请选中多个文本块，或将光标置于可与下一块合并的段落中。",
+            );
+          }
+        }}
+        onSplitBlock={() => {
+          if (!formatPinned) setFormatOpen(false);
+          if (!splitCurrentBlock(editor)) {
+            setExportMessage(
+              "当前块无可拆分的换行，可将光标置于文字中间再拆分。",
+            );
+          }
+        }}
+        onOpenLink={() => {
+          if (!formatPinned) setFormatOpen(false);
+          openLinkDialog();
+        }}
+      />
+    ) : null;
 
   return (
     <main
@@ -4168,18 +6239,47 @@ export default function EditorPane({
       )}
       {!(writingMode || isPresentation) && (
       <header
-        className="document-bar qj-note-bar"
+        ref={noteBarRef}
+        className={
+          "document-bar qj-note-bar" +
+          (noteBarCompact ? " is-compact" : "") +
+          (noteBarTight ? " is-tight" : "")
+        }
         data-tauri-drag-region="deep"
         onDoubleClick={toggleZoomOnDoubleClick}
       >
         <div className="document-location" data-tauri-drag-region>
+          {onToggleDocOutline && (
+            <button
+              type="button"
+              className={
+                "qj-icon-btn qj-outline-toggle-btn" +
+                (docOutlineOpen ? " active" : "")
+              }
+              aria-label={docOutlineOpen ? "隐藏目录" : "显示目录"}
+              aria-pressed={docOutlineOpen}
+              title={
+                docOutlineOpen
+                  ? "隐藏目录：收起文档章节大纲与问答导航"
+                  : "显示目录：展开章节大纲，点击条目可快速跳转"
+              }
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                setFileMenuOpen(false);
+                if (!formatPinned) setFormatOpen(false);
+                onToggleDocOutline();
+              }}
+            >
+              <ListTree size={16} />
+            </button>
+          )}
           {headerLeading}
           {onOriginBack && (
             <button
               type="button"
               className="qj-origin-back"
               aria-label={`返回${originBackLabel || "上一页"}`}
-              title={`返回${originBackLabel || "上一页"}`}
+              title={`返回${originBackLabel || "上一页"}：回到跳转前的来源位置`}
               disabled={backDisabled}
               onClick={onOriginBack}
             >
@@ -4191,7 +6291,7 @@ export default function EditorPane({
             <button
               className="back-page"
               aria-label="返回上一页"
-              title="返回上一页"
+              title="返回上一页：回到上一次打开浏览的笔记"
               disabled={backDisabled}
               onClick={onBack}
             >
@@ -4259,7 +6359,7 @@ export default function EditorPane({
             )}
           </span>
         </div>
-        <div className="actions">
+        <div className="actions" ref={noteBarActionsRef}>
           {canVisualEdit && editor && (
             <div className="outline-menu" ref={formatMenuRef}>
               <button
@@ -4267,7 +6367,7 @@ export default function EditorPane({
                   "qj-format-btn " + (formatOpen ? "active" : "")
                 }
                 aria-expanded={formatOpen}
-                title="格式与排版：字号、颜色、对齐与插入内容"
+                title="格式与排版：调整标题层级、字体字号、颜色对齐或插入块与表格"
                 aria-label="打开格式与排版面板"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
@@ -4276,17 +6376,22 @@ export default function EditorPane({
                   setFileMenuOpen(false);
                   const nextOpen = !formatOpen;
                   if (nextOpen) {
-                    const rect = formatMenuRef.current?.getBoundingClientRect();
-                    if (rect) {
-                      const vw = window.innerWidth || 1024;
-                      const vh = window.innerHeight || 768;
-                      const popW = Math.min(345, Math.max(260, vw - 24));
-                      const preferredLeft = rect.right - popW;
-                      const rawLeft = preferredLeft < 12 ? rect.left : preferredLeft;
-                      const left = Math.max(12, Math.min(rawLeft, vw - popW - 12));
-                      const top = Math.max(12, Math.min(rect.bottom + 8, vh - 180));
-                      const maxHeight = Math.max(220, vh - top - 14);
-                      setFormatCoords({ top, left, maxHeight });
+                    setAnnotationsOpen(false);
+                    if (mobileMode) {
+                      const rect = formatMenuRef.current?.getBoundingClientRect();
+                      if (rect) {
+                        const vw = window.innerWidth || 1024;
+                        const vh = window.innerHeight || 768;
+                        const popW = Math.min(345, Math.max(260, vw - 24));
+                        const preferredLeft = rect.right - popW;
+                        const rawLeft = preferredLeft < 12 ? rect.left : preferredLeft;
+                        const left = Math.max(12, Math.min(rawLeft, vw - popW - 12));
+                        const top = Math.max(12, Math.min(rect.bottom + 8, vh - 180));
+                        const maxHeight = Math.max(220, vh - top - 14);
+                        setFormatCoords({ top, left, maxHeight });
+                      } else {
+                        setFormatCoords(null);
+                      }
                     } else {
                       setFormatCoords(null);
                     }
@@ -4298,6 +6403,7 @@ export default function EditorPane({
                 <span>格式</span>
               </button>
               {formatOpen &&
+                mobileMode &&
                 createPortal(
                   <FormatPopover
                     popoverRef={formatPopoverRef}
@@ -4323,6 +6429,11 @@ export default function EditorPane({
                     onEditorStyleChange={handleEditorStyleChange}
                     documentColor={documentColor}
                     onDocumentColorChange={handleDocumentColorChange}
+                    defaultCodeLang={pageDefaultCodeLang}
+                    onDefaultCodeLangChange={(lang) => {
+                      savePageDefaultCodeLang(note.path, lang);
+                      setPageDefaultCodeLang(lang);
+                    }}
                     onInsertImage={() => {
                       setFormatOpen(false);
                       void insertImage();
@@ -4400,7 +6511,7 @@ export default function EditorPane({
             <button
               type="button"
               className="qj-format-btn qj-polish-btn"
-              title="整理文档格式（⌘⇧L）"
+              title="整理文档格式（⌘⇧L）：一键规范空行、多余空格、标点与表格列宽"
               aria-label="整理文档格式"
               onMouseDown={(event) => event.preventDefault()}
               onClick={openPolish}
@@ -4413,7 +6524,7 @@ export default function EditorPane({
             <button
               type="button"
               className="qj-qa-collapse-all-btn"
-              title="打开问答投递箱（⌘⇧Q）：连续录入或批量导入问答"
+              title="投递问答（⌘⇧Q）：连续录入或批量导入问答块到笔记末尾"
               onClick={onOpenQADropbox}
             >
               <Inbox size={13} />
@@ -4428,8 +6539,8 @@ export default function EditorPane({
               }
               title={
                 qaCompareOpen
-                  ? "退出问答对照，返回全文"
-                  : "问答对照：左问答列表 + 右答案与答案目录"
+                  ? "退出问答对照：回到正常全文编辑模式"
+                  : "问答对照：左侧查看问题列表，右侧对照答案与答案目录"
               }
               onClick={() => {
                 setQaCompareOpen((v) => {
@@ -4450,7 +6561,7 @@ export default function EditorPane({
             <button
               type="button"
               className="qj-qa-collapse-all-btn"
-              title="一键收起所有问答块的答案（仅展示问题列表）"
+              title="收起全部答案：隐藏全文所有问答块的答案，只保留问题列表"
               onClick={() => {
                 const tr = editor.state.tr;
                 let changed = false;
@@ -4486,16 +6597,34 @@ export default function EditorPane({
                 highlightCount={highlightSummary.totalCount}
                 underlineCount={underlineSummary.totalCount}
                 onChanged={setTapeCount}
+                onDigest={(scope) => void exportReviewDigestNote(scope)}
+                onClearMarks={handleClearReviewMarks}
               />
             )}
+          {!readOnly && !unsupported && !(note.format === "md" && source) && !mobileMode && (
+            <button
+              type="button"
+              className={"qj-clip-entry-btn" + (clipMode ? " active" : "")}
+              disabled={clipStarting || reloading || imageImporting || creatingPages}
+              title={
+                clipMode
+                  ? "退出剪摘成文：关闭分栏对比，右侧已剪摘内容自动保存"
+                  : "剪摘成文：划选或点选左侧段落与图片，自动采集生成一篇新笔记"
+              }
+              onClick={() => void toggleClipComposeMode()}
+            >
+              <Scissors size={13} />
+              <span>{clipMode ? "退出剪摘" : "剪摘成文"}</span>
+            </button>
+          )}
           {!readOnly && !unsupported && !(note.format === "md" && source) && (
             <button
               className={"qj-icon-btn " + (editLocked ? "locked" : "")}
               aria-label={editLocked ? "解锁编辑" : "锁定阅读"}
               title={
                 editLocked
-                  ? "阅读状态 · 已锁定（点击解锁编辑）"
-                  : "编辑状态 · 已解锁（点击锁定阅读）"
+                  ? "已锁定阅读：防止误触修改正文，点击可解锁编辑"
+                  : "锁定阅读：锁定后可安心浏览或划词标注，避免误改正文"
               }
               disabled={reloading || imageImporting || creatingPages}
               onClick={toggleEditLock}
@@ -4503,24 +6632,37 @@ export default function EditorPane({
               {editLocked ? <Lock size={16} /> : <Unlock size={16} />}
             </button>
           )}
-          {onToggleDocOutline && (
+          {note.format === "qingji" && !unsupported && !source && (
             <button
               type="button"
               className={
-                "qj-icon-btn qj-outline-toggle-btn" +
-                (docOutlineOpen ? " active" : "")
+                "qj-icon-btn qj-anno-toggle-btn" +
+                (annotationsOpen ? " active" : "")
               }
-              aria-label={docOutlineOpen ? "隐藏目录" : "显示目录"}
-              aria-pressed={docOutlineOpen}
-              title={docOutlineOpen ? "隐藏目录" : "显示目录"}
+              aria-label={annotationsOpen ? "隐藏备注" : "显示备注"}
+              aria-pressed={annotationsOpen}
+              title={
+                annotationAnchors.length > 0
+                  ? `备注栏（${annotationAnchors.length} 条）：查看段落旁注或点击原文序号定位`
+                  : "备注栏：展开右侧批注列，可对选中的文字或段落写备注"
+              }
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 setFileMenuOpen(false);
-                setFormatOpen(false);
-                onToggleDocOutline();
+                if (!formatPinned) setFormatOpen(false);
+                setAnnotationsOpen((prev) => {
+                  const next = !prev;
+                  if (next) setFormatOpen(false);
+                  return next;
+                });
               }}
             >
-              <ListTree size={16} />
+              <MessageSquareText size={16} />
+              {annotationAnchors.length > 0 && (
+                <span className="qj-anno-btn-badge">
+                  {annotationAnchors.length}
+                </span>
+              )}
             </button>
           )}
           <span className="qj-toolbar-sep" aria-hidden="true" />
@@ -4530,7 +6672,7 @@ export default function EditorPane({
               className="qj-more-btn"
               aria-label="更多操作"
               aria-expanded={fileMenuOpen}
-              title="更多笔记操作"
+              title="更多操作：页内查找、历史版本、冲突合并、导出及标注视图"
               onClick={() => {
                 setOutlineOpen(false);
                 setFormatOpen(false);
@@ -4815,7 +6957,23 @@ export default function EditorPane({
                     </button>
                     {fileMenuSub === "view" && (
                       <div className="qj-submenu-panel is-left">
-                        {onToggleDocOutline && (
+                        {note.format === "qingji" && !unsupported && !source && (
+                          <button
+                            type="button"
+                            className={annotationsOpen ? "active" : ""}
+                            onClick={() => {
+                              setFileMenuOpen(false);
+                              setAnnotationsOpen((prev) => !prev);
+                            }}
+                          >
+                            {annotationsOpen
+                              ? "隐藏备注栏"
+                              : annotationAnchors.length > 0
+                                ? `显示备注（${annotationAnchors.length}）`
+                                : "显示备注栏"}
+                          </button>
+                        )}
+          {onToggleDocOutline && (
                           <button
                             type="button"
                             className={docOutlineOpen ? "active" : ""}
@@ -4972,7 +7130,11 @@ export default function EditorPane({
           {note.format === "md" && !readOnly && (
             <button
               disabled={reloading || imageImporting || creatingPages}
-              title={source ? "回到可视化编辑" : "查看并编辑纯文本源码"}
+              title={
+                source
+                  ? "可视化编辑：切换回所见即所得排版视图"
+                  : "Markdown 源码：查看并直接编辑纯文本 Markdown"
+              }
               aria-label={source ? "切换到可视化编辑" : "切换到源码编辑"}
               onClick={() => {
                 if (!editor) return;
@@ -5011,7 +7173,7 @@ export default function EditorPane({
             <button
               type="button"
               className="qj-icon-btn"
-              title="弹出为独立悬浮窗"
+              title="弹出独立悬浮窗：将当前笔记在置顶小窗中对照阅读或编辑"
               aria-label="弹出为独立悬浮窗"
               onClick={onFloatPane}
             >
@@ -5022,7 +7184,7 @@ export default function EditorPane({
             <button
               type="button"
               className="qj-icon-btn"
-              title="关闭右侧编辑区"
+              title="关闭右侧编辑区：收起当前分栏回到单栏视图"
               aria-label="关闭右侧编辑区"
               onClick={onClosePane}
             >
@@ -5063,6 +7225,7 @@ export default function EditorPane({
               : ""}
           </span>
           <button
+            title="上一个结果（Shift+Enter）：跳转到上一处匹配文本"
             aria-label="上一个结果"
             disabled={!findCount}
             onClick={() => moveFind(-1)}
@@ -5070,13 +7233,18 @@ export default function EditorPane({
             <ChevronUp size={16} />
           </button>
           <button
+            title="下一个结果（Enter）：跳转到下一处匹配文本"
             aria-label="下一个结果"
             disabled={!findCount}
             onClick={() => moveFind(1)}
           >
             <ChevronDown size={16} />
           </button>
-          <button aria-label="关闭查找" onClick={() => setFindOpen(false)}>
+          <button
+            title="关闭查找栏（Esc）：退出页内文字查找"
+            aria-label="关闭查找"
+            onClick={() => setFindOpen(false)}
+          >
             <X size={16} />
           </button>
         </div>
@@ -5288,12 +7456,19 @@ export default function EditorPane({
             </p>
             <div className="dialog-actions">
               <button
+                type="button"
+                className="qj-dialog-btn is-ghost"
                 disabled={reloading}
                 onClick={() => setConfirmTrash(false)}
               >
                 取消
               </button>
-              <button disabled={reloading} onClick={() => void moveToTrash()}>
+              <button
+                type="button"
+                className="qj-dialog-btn is-danger"
+                disabled={reloading}
+                onClick={() => void moveToTrash()}
+              >
                 {reloading ? "正在移动…" : "移入废纸篓"}
               </button>
             </div>
@@ -5412,56 +7587,73 @@ export default function EditorPane({
         </div>
       )}
       {error && (
-        <div className="error" role="alert">
-          {error}{" "}
-          <button
-            disabled={reloading || imageImporting || creatingPages}
-            onClick={() => void save()}
-          >
-            重试保存
-          </button>{" "}
-          <button
-            disabled={
-              reloading ||
-              imageImporting ||
-              creatingPages ||
-              (latest.current === saved.current &&
-                !snapshotRef.current?.hasPending())
-            }
-            onClick={() => void saveAsCopy()}
-          >
-            保存副本
-          </button>{" "}
-          {confirmReload ? (
-            <>
-              <span>确认放弃当前未保存内容？</span>
-              <button
-                disabled={reloading || imageImporting || creatingPages}
-                onClick={() => void reloadAfterConfirmation()}
-              >
-                {reloading ? "正在读取…" : "确认放弃并重新读取"}
-              </button>
-              <button
-                disabled={reloading || imageImporting || creatingPages}
-                onClick={() => setConfirmReload(false)}
-              >
-                取消
-              </button>
-            </>
-          ) : (
+        <div className="error qj-conflict-banner" role="alert">
+          <div className="qj-conflict-banner-msg">
+            <span className="qj-conflict-banner-badge">保存冲突 / 提示</span>
+            <span className="qj-conflict-banner-text">{error}</span>
+          </div>
+          <div className="qj-conflict-banner-actions">
             <button
-              disabled={imageImporting || creatingPages}
-              onClick={() => setConfirmReload(true)}
+              type="button"
+              className="qj-conflict-btn is-primary"
+              disabled={reloading || imageImporting || creatingPages}
+              onClick={() => void save()}
             >
-              重新读取文件
+              重试保存
             </button>
-          )}
+            <button
+              type="button"
+              className="qj-conflict-btn is-secondary"
+              disabled={
+                reloading ||
+                imageImporting ||
+                creatingPages ||
+                (latest.current === saved.current &&
+                  !snapshotRef.current?.hasPending())
+              }
+              onClick={() => void saveAsCopy()}
+            >
+              保存副本
+            </button>
+            {confirmReload ? (
+              <>
+                <span className="qj-conflict-confirm-note">
+                  确认放弃当前未保存内容？
+                </span>
+                <button
+                  type="button"
+                  className="qj-conflict-btn is-danger"
+                  disabled={reloading || imageImporting || creatingPages}
+                  onClick={() => void reloadAfterConfirmation()}
+                >
+                  {reloading ? "正在读取…" : "确认放弃并重新读取"}
+                </button>
+                <button
+                  type="button"
+                  className="qj-conflict-btn is-ghost"
+                  disabled={reloading || imageImporting || creatingPages}
+                  onClick={() => setConfirmReload(false)}
+                >
+                  取消
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="qj-conflict-btn is-ghost"
+                disabled={imageImporting || creatingPages}
+                onClick={() => setConfirmReload(true)}
+              >
+                重新读取文件
+              </button>
+            )}
+          </div>
         </div>
       )}
       <div
         className={
           "qj-editor-split-wrap" +
-          ((highlightSplit || underlineSplit || tapeSplit) &&
+          ((highlightSplit || underlineSplit || tapeSplit || clipMode) &&
           !source &&
           editor &&
           !qaCompareOpen
@@ -5470,29 +7662,47 @@ export default function EditorPane({
         }
       >
         {qaCompareOpen && !source && editor && qaStats.total > 0 && (
-          <QACompareView
-            root={root}
-            notePath={note.path}
-            android={android}
-            readOnly={readOnly}
-            items={qaCompareItems}
-            jumpTarget={qaCompareJumpTarget}
-            onUpdateQuestion={handleUpdateQACompareQuestion}
-            onUpdateAnswer={handleUpdateQACompareAnswer}
-            onExit={() => setQaCompareOpen(false)}
-          />
+          <>
+            <QACompareView
+              root={root}
+              notePath={note.path}
+              android={android}
+              readOnly={readOnly}
+              contentWidth={contentWidth}
+              items={qaCompareItems}
+              jumpTarget={qaCompareJumpTarget}
+              onUpdateQuestion={handleUpdateQACompareQuestion}
+              onUpdateAnswer={handleUpdateQACompareAnswer}
+              onExit={() => setQaCompareOpen(false)}
+            />
+            {dockedFormatPopover && (
+              <div className="qj-qa-compare-format-dock">
+                {dockedFormatPopover}
+              </div>
+            )}
+          </>
         )}
         <div
           ref={scrollHostRef}
-          className="paper-workspace"
+          className={
+            "paper-workspace" +
+            ((annotationsOpen && !mobileMode && !source && note.format === "qingji") ||
+            (formatOpen && !mobileMode && !source && canVisualEdit && editor)
+              ? " has-margin-notes"
+              : "")
+          }
+          data-annotation-mode={mobileMode ? "compact" : annotationMode}
+          data-active-annotation={hoveredAnnotationId || activeAnnotationId || ""}
           style={qaCompareOpen && !source ? { display: "none" } : undefined}
         >
         <article className="paper-sheet">
           <div
             ref={paperRef}
+            onMouseUp={handleClipSelectionMouseUp}
             className={
               "paper paper-" +
               contentWidth +
+              (clipMode ? " is-clip-mode" : "") +
               (effectiveDualColumn ? " paper-dual-column" : "") +
               (activeEditorStyle === "feishu" ? " paper-style-feishu" : "") +
               (mobileMode &&
@@ -5593,13 +7803,18 @@ export default function EditorPane({
                     当前不能确认转换后原文完全一致，暂以只读预览显示；请切换源码编辑。
                   </p>
                 )}
-                {editor && editorReady && (
+                {editor && editorReady && !clipMode && (
                   <SelectionToolbar
                     editor={editor}
                     isQingji={note.format === "qingji"}
                     editable={canVisualEdit || highlightWhileLocked}
                     highlightOnly={highlightWhileLocked}
                     onOpenLink={openLinkDialog}
+                    onAddAnnotation={
+                      note.format === "qingji" && canVisualEdit
+                        ? handleAddInlineAnnotation
+                        : undefined
+                    }
                     onSinkToSubpage={
                       note.format === "qingji" && !android && !readOnly
                         ? () => void sinkToSubpage("selection")
@@ -5858,11 +8073,16 @@ export default function EditorPane({
                         : undefined,
                   }}
                 >
-                  {editor && canVisualEdit && (
+                  {editor && canVisualEdit && !clipMode && (
                     <BlockControls
                       editor={editor}
                       containerRef={editorContainerRef}
                       editable={canVisualEdit}
+                      onAnnotateBlock={
+                        note.format === "qingji" && canVisualEdit
+                          ? handleAddBlockAnnotation
+                          : undefined
+                      }
                       onSinkBlock={
                         note.format === "qingji" && !android && !readOnly
                           ? (pos) => void sinkToSubpage("block", pos)
@@ -5915,9 +8135,99 @@ export default function EditorPane({
                       </div>
                     </div>
                   )}
+                  {clipMode &&
+                    clipBlockGrips.map((grip) => (
+                      <button
+                        key={grip.pos}
+                        type="button"
+                        className={
+                          "qj-clip-block-grip" +
+                          (grip.clipped ? " is-clipped" : "")
+                        }
+                        style={{ top: grip.top, left: grip.left }}
+                        title={
+                          grip.clipped
+                            ? "取消剪摘整块：点击从右侧剪摘笔记移除此段"
+                            : "剪摘整块：点击把这一段完整采集到右侧新笔记"
+                        }
+                        aria-label={
+                          grip.clipped ? "取消剪摘此块" : "剪摘此块"
+                        }
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => void toggleClipBlockAtPos(grip.pos)}
+                      >
+                        <svg
+                          width="12"
+                          height="12"
+                          viewBox="0 0 12 12"
+                          fill="currentColor"
+                          aria-hidden="true"
+                        >
+                          <circle cx="2.5" cy="2.5" r="1" />
+                          <circle cx="6" cy="2.5" r="1" />
+                          <circle cx="9.5" cy="2.5" r="1" />
+                          <circle cx="2.5" cy="6" r="1" />
+                          <circle cx="6" cy="6" r="1" />
+                          <circle cx="9.5" cy="6" r="1" />
+                          <circle cx="2.5" cy="9.5" r="1" />
+                          <circle cx="6" cy="9.5" r="1" />
+                          <circle cx="9.5" cy="9.5" r="1" />
+                        </svg>
+                      </button>
+                    ))}
+                  {clipMode && clipSelectionBar && (
+                    <div
+                      className="qj-clip-sel-bar"
+                      style={{
+                        top: clipSelectionBar.top,
+                        left: clipSelectionBar.left,
+                      }}
+                      onMouseDown={(e) => e.preventDefault()}
+                    >
+                      <button
+                        type="button"
+                        className={
+                          "qj-clip-sel-btn is-icon" +
+                          (clipSelectionBar.clipped ? " is-active" : "")
+                        }
+                        title="剪摘成文：把选中的这段内容追加到右侧新建笔记"
+                        aria-label="剪摘成文"
+                        onClick={() => {
+                          performClipOnRange(
+                            clipSelectionBar.from,
+                            clipSelectionBar.to,
+                            "clip",
+                          );
+                          setClipSelectionBar((prev) =>
+                            prev ? { ...prev, clipped: true } : null,
+                          );
+                        }}
+                      >
+                        <Scissors size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="qj-clip-sel-btn is-icon is-unclip"
+                        title="取消剪摘：移除这段文字的剪摘标记"
+                        aria-label="取消剪摘"
+                        onClick={() => {
+                          performClipOnRange(
+                            clipSelectionBar.from,
+                            clipSelectionBar.to,
+                            "unclip",
+                          );
+                          setClipSelectionBar((prev) =>
+                            prev ? { ...prev, clipped: false } : null,
+                          );
+                        }}
+                      >
+                        <Eraser size={14} />
+                      </button>
+                    </div>
+                  )}
                   <EditorContent editor={editor} />
                   {editor && editorReady && (
-                    <TapeQuickMenu editor={editor} enabled={!readOnly} />
+                    <TapeQuickMenu editor={editor} enabled={!readOnly && !clipMode} />
                   )}
                   {conflictOpen && (
                     <ConflictMergeDialog
@@ -5954,98 +8264,322 @@ export default function EditorPane({
                       }}
                     />
                   )}
-                  {historyOpen && (
-                    <div
-                      className="qj-history-backdrop"
-                      onMouseDown={() => setHistoryOpen(false)}
-                    >
-                      <div
-                        className="qj-history-panel"
-                        role="dialog"
-                        aria-label="历史版本"
-                        onMouseDown={(event) => event.stopPropagation()}
-                      >
-                        <header className="qj-history-head">
-                          <div className="qj-history-title">
-                            <strong>历史版本</strong>
-                            <span>
-                              {historyItems.length} 个快照 · 自动保留 7 天
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            className="qj-history-close"
-                            aria-label="关闭"
-                            onClick={() => setHistoryOpen(false)}
+                  {historyOpen &&
+                    (() => {
+                      const visibleItems = historyOnlyMilestones
+                        ? historyItems.filter(
+                            (it) => it.pinned || it.trigger !== "auto",
+                          )
+                        : historyItems;
+                      const grouped = groupHistoryByDay(visibleItems);
+                      const diffBlocks =
+                        historyPreview && historyViewMode === "diff"
+                          ? computeBlockDiff(
+                              extractReadableBlocks(
+                                historyPreview.content,
+                                note.format,
+                              ),
+                              extractReadableBlocks(latest.current, note.format),
+                            )
+                          : [];
+                      return (
+                        <div
+                          className="qj-history-backdrop"
+                          onMouseDown={() => setHistoryOpen(false)}
+                        >
+                          <div
+                            className="qj-history-panel"
+                            role="dialog"
+                            aria-label="历史版本"
+                            onMouseDown={(event) => event.stopPropagation()}
                           >
-                            <X size={15} />
-                          </button>
-                        </header>
-                        <div className="qj-history-body">
-                          <ul className="qj-history-list">
-                            {historyItems.map((item) => (
-                              <li key={item.id}>
+                            <header className="qj-history-head">
+                              <div className="qj-history-title">
+                                <strong>历史版本</strong>
+                                <span>
+                                  {historyItems.length} 个版本 · 关键帧 + 增量压缩
+                                </span>
+                              </div>
+                              <div className="qj-history-head-actions">
+                                {!android && (
+                                  <form
+                                    className="qj-history-milestone-form"
+                                    onSubmit={(e) => {
+                                      e.preventDefault();
+                                      void saveMilestone();
+                                    }}
+                                  >
+                                    <input
+                                      type="text"
+                                      placeholder="里程碑备注（可选）"
+                                      value={milestoneLabel}
+                                      onChange={(e) =>
+                                        setMilestoneLabel(e.target.value)
+                                      }
+                                    />
+                                    <button type="submit">保存里程碑</button>
+                                  </form>
+                                )}
                                 <button
                                   type="button"
-                                  className={
-                                    "qj-history-item" +
-                                    (historyPreview?.id === item.id
-                                      ? " active"
-                                      : "")
-                                  }
-                                  onClick={() => void previewSnapshot(item.id)}
+                                  className="qj-history-close"
+                                  aria-label="关闭"
+                                  onClick={() => setHistoryOpen(false)}
                                 >
-                                  <strong>
-                                    {new Date(item.createdAtMs).toLocaleString(
-                                      "zh-CN",
-                                      {
-                                        month: "2-digit",
-                                        day: "2-digit",
-                                        hour: "2-digit",
-                                        minute: "2-digit",
-                                      },
-                                    )}
-                                  </strong>
-                                  <span>
-                                    {Math.max(1, Math.round(item.bytes / 1024))}{" "}
-                                    KB
-                                  </span>
+                                  <X size={15} />
                                 </button>
-                              </li>
-                            ))}
-                            {!historyLoading && historyItems.length === 0 && (
-                              <li className="qj-history-empty">
-                                还没有历史版本，正常保存几次后会自动生成。
-                              </li>
-                            )}
-                          </ul>
-                          <div className="qj-history-preview">
-                            <pre>
-                              {historyPreview
-                                ? snapshotPreviewText(
-                                    historyPreview.content,
-                                    note.format,
+                              </div>
+                            </header>
+                            <div className="qj-history-body">
+                              <div className="qj-history-sidebar">
+                                <div className="qj-history-filter-bar">
+                                  <button
+                                    type="button"
+                                    className={
+                                      !historyOnlyMilestones ? "active" : ""
+                                    }
+                                    onClick={() =>
+                                      setHistoryOnlyMilestones(false)
+                                    }
+                                  >
+                                    全部
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={
+                                      historyOnlyMilestones ? "active" : ""
+                                    }
+                                    onClick={() =>
+                                      setHistoryOnlyMilestones(true)
+                                    }
+                                  >
+                                    重要节点
+                                  </button>
+                                </div>
+                                <div className="qj-history-list">
+                                  {grouped.map((grp) => (
+                                    <div
+                                      key={grp.group}
+                                      className="qj-history-day-group"
+                                    >
+                                      <div className="qj-history-day-label">
+                                        {grp.group}
+                                      </div>
+                                      {grp.items.map((item) => (
+                                        <button
+                                          key={item.id}
+                                          type="button"
+                                          className={
+                                            "qj-history-item" +
+                                            (historyPreview?.id === item.id
+                                              ? " active"
+                                              : "")
+                                          }
+                                          onClick={() =>
+                                            void previewSnapshot(item.id)
+                                          }
+                                        >
+                                          <div className="qj-history-item-top">
+                                            <strong>
+                                              {new Date(
+                                                item.createdAtMs,
+                                              ).toLocaleTimeString("zh-CN", {
+                                                hour: "2-digit",
+                                                minute: "2-digit",
+                                              })}
+                                            </strong>
+                                            <span
+                                              className={
+                                                "qj-history-trigger " +
+                                                (item.pinned ||
+                                                item.trigger !== "auto"
+                                                  ? "is-milestone"
+                                                  : "")
+                                              }
+                                            >
+                                              {historyTriggerLabel(
+                                                item.trigger,
+                                              )}
+                                            </span>
+                                          </div>
+                                          {item.label && (
+                                            <div className="qj-history-item-label">
+                                              {item.label}
+                                            </div>
+                                          )}
+                                          <div className="qj-history-item-meta">
+                                            <span>
+                                              {item.deltaChars > 0
+                                                ? `+${item.deltaChars}`
+                                                : item.deltaChars < 0
+                                                  ? `${item.deltaChars}`
+                                                  : "±0"}{" "}
+                                              字
+                                            </span>
+                                            <span>
+                                              {Math.max(
+                                                1,
+                                                Math.round(item.bytes / 1024),
+                                              )}{" "}
+                                              KB
+                                            </span>
+                                          </div>
+                                        </button>
+                                      ))}
+                                    </div>
+                                  ))}
+                                  {!historyLoading &&
+                                    visibleItems.length === 0 && (
+                                      <p className="qj-history-empty">
+                                        还没有历史版本，编辑或保存里程碑后会记录在这里。
+                                      </p>
+                                    )}
+                                </div>
+                              </div>
+                              <div className="qj-history-preview">
+                                <div className="qj-history-preview-bar">
+                                  <div className="qj-history-mode-switch">
+                                    <button
+                                      type="button"
+                                      className={
+                                        historyViewMode === "preview"
+                                          ? "active"
+                                          : ""
+                                      }
+                                      onClick={() =>
+                                        setHistoryViewMode("preview")
+                                      }
+                                    >
+                                      可视化预览
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className={
+                                        historyViewMode === "diff"
+                                          ? "active"
+                                          : ""
+                                      }
+                                      onClick={() => setHistoryViewMode("diff")}
+                                    >
+                                      对比差异
+                                    </button>
+                                  </div>
+                                  {historyPreview && (
+                                    <button
+                                      type="button"
+                                      className="qj-history-copy-btn"
+                                      onClick={() => {
+                                        const text = snapshotPreviewText(
+                                          historyPreview.content,
+                                          note.format,
+                                        );
+                                        void navigator.clipboard
+                                          ?.writeText(text)
+                                          .then(() =>
+                                            setExportMessage(
+                                              "已复制该历史版本全文",
+                                            ),
+                                          )
+                                          .catch(() => {});
+                                      }}
+                                    >
+                                      复制全文
+                                    </button>
+                                  )}
+                                </div>
+                                {historyPreview ? (
+                                  historyViewMode === "diff" ? (
+                                    <div className="qj-history-diff-view">
+                                      {diffBlocks.length === 0 ? (
+                                        <p className="qj-history-empty">
+                                          该版本内容为空
+                                        </p>
+                                      ) : (
+                                        diffBlocks.map((blk, i) => {
+                                          if (blk.type === "same") {
+                                            return (
+                                              <div
+                                                key={i}
+                                                className="qj-diff-block is-same"
+                                              >
+                                                {blk.text}
+                                              </div>
+                                            );
+                                          }
+                                          if (blk.type === "added") {
+                                            return (
+                                              <div
+                                                key={i}
+                                                className="qj-diff-block is-added"
+                                              >
+                                                <span className="qj-diff-tag">
+                                                  当前新增
+                                                </span>
+                                                <div>{blk.text}</div>
+                                              </div>
+                                            );
+                                          }
+                                          if (blk.type === "removed") {
+                                            return (
+                                              <div
+                                                key={i}
+                                                className="qj-diff-block is-removed"
+                                              >
+                                                <span className="qj-diff-tag">
+                                                  历史旧有
+                                                </span>
+                                                <div>{blk.text}</div>
+                                              </div>
+                                            );
+                                          }
+                                          return (
+                                            <div
+                                              key={i}
+                                              className="qj-diff-block is-modified"
+                                            >
+                                              <div className="qj-diff-old">
+                                                − {blk.oldText}
+                                              </div>
+                                              <div className="qj-diff-new">
+                                                + {blk.newText}
+                                              </div>
+                                            </div>
+                                          );
+                                        })
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <HistoryVisualPreview
+                                      content={historyPreview.content}
+                                      format={note.format}
+                                    />
                                   )
-                                : historyLoading
-                                  ? "加载中…"
-                                  : "选择左侧版本查看内容"}
-                            </pre>
-                            <footer className="qj-history-footer">
-                              <span>恢复会作为新版本保存，不会删除当前内容</span>
-                              <button
-                                type="button"
-                                className="qj-history-restore"
-                                disabled={!historyPreview}
-                                onClick={restoreHistory}
-                              >
-                                恢复此版本
-                              </button>
-                            </footer>
+                                ) : (
+                                  <pre>
+                                    {historyLoading
+                                      ? "加载中…"
+                                      : "选择左侧版本查看内容"}
+                                  </pre>
+                                )}
+                                <footer className="qj-history-footer">
+                                  <span>
+                                    恢复前会自动备份当前版本，随时可反悔
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="qj-history-restore"
+                                    disabled={!historyPreview}
+                                    onClick={() => void restoreHistory()}
+                                  >
+                                    恢复此版本
+                                  </button>
+                                </footer>
+                              </div>
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    </div>
-                  )}
+                      );
+                    })()}
                   {tableMenu && editor && isInTable && (
                     <TableCellMenu
                       editor={editor}
@@ -6449,6 +8983,29 @@ export default function EditorPane({
                               </button>
                               {isOpen && (
                                 <div
+                                  ref={(el) => {
+                                    if (!el) return;
+                                    el.style.top = "-6px";
+                                    el.style.left = "calc(100% + 6px)";
+                                    el.style.right = "auto";
+                                    const rect = el.getBoundingClientRect();
+                                    const pad = 12;
+                                    if (rect.bottom > window.innerHeight - pad) {
+                                      const shift =
+                                        rect.bottom - (window.innerHeight - pad);
+                                      const clampedShift = Math.min(
+                                        shift,
+                                        Math.max(0, rect.top - pad),
+                                      );
+                                      el.style.top = `${-6 - clampedShift}px`;
+                                    }
+                                    if (rect.right > window.innerWidth - pad) {
+                                      el.style.left = "auto";
+                                      el.style.right = "calc(100% + 6px)";
+                                    }
+                                    el.style.maxHeight = `${Math.max(160, window.innerHeight - pad * 2)}px`;
+                                    el.style.overflowY = "auto";
+                                  }}
                                   className={
                                     "qj-insert-subpanel" +
                                     (entry.id === "headings"
@@ -6520,6 +9077,71 @@ export default function EditorPane({
             </span>
           </footer>
         </article>
+        {!(qaCompareOpen && !source && editor && qaStats.total > 0) &&
+          dockedFormatPopover}
+        {annotationsOpen && !source && note.format === "qingji" && (
+          <MarginNotesPane
+            containerRef={scrollHostRef}
+            anchors={annotationAnchors}
+            annotations={annotations}
+            mode={mobileMode ? "compact" : annotationMode}
+            onChangeMode={setAnnotationMode}
+            activeId={activeAnnotationId}
+            hoveredId={hoveredAnnotationId}
+            autoFocusId={autoFocusAnnotationId}
+            flashSignal={flashAnnotation}
+            editable={canVisualEdit}
+            mobileMode={mobileMode}
+            root={root}
+            notePath={note.path}
+            android={android}
+            onSelect={handleSelectAnnotation}
+            onHover={setHoveredAnnotationId}
+            onUpdateText={handleUpdateAnnotationText}
+            onCommitSave={(id, text) => {
+              handleUpdateAnnotationText(id, text);
+              void save();
+            }}
+            onChangeColor={handleChangeAnnotationColor}
+            onPickImages={(id) => void handlePickAnnotationImages(id)}
+            onAppendImages={handleAppendAnnotationImages}
+            onRemoveImage={handleRemoveAnnotationImage}
+            onDelete={handleDeleteAnnotation}
+            onClose={() => setAnnotationsOpen(false)}
+          />
+        )}
+        {annotationsOpen &&
+          !mobileMode &&
+          !source &&
+          note.format === "qingji" &&
+          annotationMode === "standard" && (
+            <MarginNotesConnectors
+              containerRef={scrollHostRef}
+              anchors={annotationAnchors}
+              activeId={activeAnnotationId}
+              hoveredId={hoveredAnnotationId}
+            />
+          )}
+        {compactAnnoHover &&
+          !annotationsOpen &&
+          !mobileMode &&
+          annotationMode === "compact" && (
+            <div
+              className="qj-anno-hover-tip"
+              style={{
+                top: compactAnnoHover.top,
+                left: compactAnnoHover.left,
+              }}
+              role="tooltip"
+            >
+              <span className="qj-anno-hover-num">
+                {formatCircledNumber(compactAnnoHover.index)}
+              </span>
+              <span className="qj-anno-hover-text">
+                {compactAnnoHover.text}
+              </span>
+            </div>
+          )}
         </div>
         {highlightSplit && !source && editor && (
           <>
@@ -6547,8 +9169,17 @@ export default function EditorPane({
               <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
                 <button
                   type="button"
+                  className="qj-margin-digest-btn"
+                  disabled={highlightSummary.totalCount === 0}
+                  title="合辑成文：把全部高亮摘录合并生成一篇独立笔记"
+                  onClick={() => void exportReviewDigestNote("highlight")}
+                >
+                  成文
+                </button>
+                <button
+                  type="button"
                   className="qj-highlight-margin-close"
-                  title="立即同步高亮摘录"
+                  title="刷新高亮对照：重新扫描并同步正文中的所有高亮片段"
                   aria-label="立即同步高亮摘录"
                   onClick={syncReviewSummariesNow}
                 >
@@ -6557,7 +9188,7 @@ export default function EditorPane({
                 <button
                   type="button"
                   className="qj-highlight-margin-close"
-                  title="关闭高亮对照边栏"
+                  title="关闭高亮边栏：收起右侧高亮对照面板"
                   aria-label="关闭高亮对照边栏"
                   onClick={() => setHighlightViewMode("full")}
                 >
@@ -6758,8 +9389,17 @@ export default function EditorPane({
               <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
                 <button
                   type="button"
+                  className="qj-margin-digest-btn"
+                  disabled={underlineSummary.totalCount === 0}
+                  title="合辑成文：把全部划线摘录合并生成一篇独立笔记"
+                  onClick={() => void exportReviewDigestNote("underline")}
+                >
+                  成文
+                </button>
+                <button
+                  type="button"
                   className="qj-highlight-margin-close"
-                  title="立即同步划线摘录"
+                  title="刷新划线对照：重新扫描并同步正文中的所有划线片段"
                   aria-label="立即同步划线摘录"
                   onClick={syncReviewSummariesNow}
                 >
@@ -6768,7 +9408,7 @@ export default function EditorPane({
                 <button
                   type="button"
                   className="qj-highlight-margin-close"
-                  title="关闭划线对照边栏"
+                  title="关闭划线边栏：收起右侧划线对照面板"
                   aria-label="关闭划线对照边栏"
                   onClick={() => setUnderlineViewModeExclusive("full")}
                 >
@@ -6992,9 +9632,18 @@ export default function EditorPane({
               <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
                 <button
                   type="button"
+                  className="qj-margin-digest-btn"
+                  disabled={tapeSummary.totalCount === 0}
+                  title="将全部胶布合并成一篇独立笔记"
+                  onClick={() => void exportReviewDigestNote("tape")}
+                >
+                  成文
+                </button>
+                <button
+                  type="button"
                   className="qj-highlight-margin-close"
                   onClick={syncReviewSummariesNow}
-                  title="立即同步胶布对照"
+                  title="刷新胶布对照：重新扫描并同步正文中的记忆胶带"
                   aria-label="立即同步胶布对照"
                 >
                   <RefreshCw size={13} />
@@ -7003,7 +9652,7 @@ export default function EditorPane({
                   type="button"
                   className="qj-highlight-margin-close"
                   onClick={() => setTapeViewModeExclusive("full")}
-                  title="收起胶布对照"
+                  title="关闭胶布边栏：收起右侧记忆胶带对照面板"
                 >
                   收起
                 </button>
@@ -7076,10 +9725,48 @@ export default function EditorPane({
           </aside>
           </>
         )}
+        {clipSession && !source && editor && !qaCompareOpen && (
+          <>
+            <div
+              className="qj-split-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="调整剪摘成文面板宽度"
+              onMouseDown={startSplitResize}
+            />
+            <ClipComposePanel
+              key={clipSession.sessionId}
+              ref={clipPanelRef}
+              root={root}
+              android={android}
+              targetPath={clipSession.targetPath}
+              targetTitle={clipSession.targetTitle}
+              initialRevision={clipSession.initialRevision}
+              initialContent={clipSession.initialContent}
+              persisted={clipSession.persisted}
+              onEnsurePersisted={ensureClipNotePersisted}
+              width={splitWidth}
+              clipCount={clipSession.count}
+              onSaveAsFormalNote={handleSaveClipAsFormalNote}
+              onClearAllClips={handleClearAllClipsFromSource}
+              onOpenTarget={() => {
+                const cur = clipSessionRef.current;
+                if (!cur) return;
+                const filename =
+                  cur.targetPath.split("/").pop() || `${cur.targetTitle}.qn`;
+                setClipSession(null);
+                openPageRef.current(filename);
+              }}
+              onClose={() => {
+                setClipSession(null);
+              }}
+            />
+          </>
+        )}
       </div>
 
-      {/* Feishu-style Mobile Compact Dock Toolbar (Highlights work even when locked; pinned above keyboard) */}
-      {mobileMode && !readOnly && editor && (() => {
+      {/* Feishu-style Mobile Compact Dock Toolbar (Highlights work even when locked; hidden in clipMode) */}
+      {mobileMode && !readOnly && !clipMode && editor && (() => {
         const resolveHighlightRange = (): { from: number; to: number } | null => {
           const { from, to } = editor.state.selection;
           if (from !== to) return { from, to };

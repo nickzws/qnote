@@ -9,6 +9,31 @@ import {
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plus, X } from "lucide-react";
 
+export const TAB_HUES = [
+  "blue",
+  "violet",
+  "teal",
+  "amber",
+  "rose",
+  "indigo",
+] as const;
+
+export type TabHue = (typeof TAB_HUES)[number];
+export type TabTaskState = "done" | "todo" | "none";
+
+/** 根据标签索引与内部任务完成度生成稳态色相与任务语义状态，避免重渲染闪烁 */
+export function resolveTabVisualMeta(
+  idx: number,
+  done: number,
+  total: number,
+): { hue: TabHue; taskState: TabTaskState } {
+  const safeIdx = Math.abs(Math.floor(idx));
+  const hue = TAB_HUES[safeIdx % TAB_HUES.length];
+  const taskState: TabTaskState =
+    total <= 0 ? "none" : done >= total ? "done" : "todo";
+  return { hue, taskState };
+}
+
 function countTasksInNode(node: ProseMirrorNode): { done: number; total: number } {
   let done = 0;
   let total = 0;
@@ -138,10 +163,17 @@ function TabGroupView({
           {tabsMeta.map((tab, idx) => {
             const isActive = idx === activeIndex;
             const isEditing = editingIdx === idx;
+            const { hue, taskState } = resolveTabVisualMeta(
+              idx,
+              tab.done,
+              tab.total,
+            );
             return (
               <div
                 key={idx}
                 className={"qj-tab-group-tab" + (isActive ? " is-active" : "")}
+                data-tab-hue={hue}
+                data-task-state={taskState}
               >
                 {isEditing ? (
                   <input
@@ -177,8 +209,9 @@ function TabGroupView({
                       <span
                         className={
                           "qj-tab-group-tab-count" +
-                          (tab.done === tab.total ? " is-done" : "")
+                          (tab.done === tab.total ? " is-done" : " is-todo")
                         }
+                        data-task-state={taskState}
                       >
                         {tab.done}/{tab.total}
                       </span>

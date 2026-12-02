@@ -119,6 +119,7 @@ export function BlockControls({
   editable,
   onOpenInsertMenu,
   onSinkBlock,
+  onAnnotateBlock,
 }: {
   editor: Editor;
   containerRef: React.RefObject<HTMLDivElement | null>;
@@ -128,6 +129,7 @@ export function BlockControls({
     coords: { top: number; left: number },
   ) => void;
   onSinkBlock?: (pos: number) => void;
+  onAnnotateBlock?: (pos: number) => void;
 }) {
   const [hovered, setHovered] = useState<HoveredBlock | null>(null);
   const [selectedBlock, setSelectedBlock] = useState<HoveredBlock | null>(null);
@@ -686,8 +688,13 @@ export function BlockControls({
             { from, to },
             {
               type: "toggleBlock",
-              attrs: { title: t, collapsed: false },
-              content: [{ type: "paragraph" }],
+              attrs: { collapsed: false },
+              // 标题就是首段：原块文字直接变成折叠块的标题
+              content: [
+                t
+                  ? { type: "paragraph", content: [{ type: "text", text: t }] }
+                  : { type: "paragraph" },
+              ],
             },
           )
           .run();
@@ -700,18 +707,41 @@ export function BlockControls({
         const to = active.item
           ? active.item.pos + node.nodeSize - 1
           : active.pos + node.nodeSize;
-        editor
-          .chain()
-          .focus()
-          .insertContentAt(
-            { from, to },
-            {
+        // 问答块内不允许再嵌套问答：若当前块在问答内部，则把新问答插入到外层问答之后
+        const $pos = editor.state.doc.resolve(
+          Math.min(editor.state.doc.content.size, Math.max(0, from)),
+        );
+        let outerQaEnd = -1;
+        for (let d = $pos.depth; d >= 1; d -= 1) {
+          if ($pos.node(d).type.name === "qaBlock") {
+            outerQaEnd = $pos.after(d);
+            break;
+          }
+        }
+        if (outerQaEnd >= 0) {
+          editor
+            .chain()
+            .focus()
+            .insertContentAt(outerQaEnd, {
               type: "qaBlock",
               attrs: { question: q, collapsed: false },
               content: [{ type: "paragraph" }],
-            },
-          )
-          .run();
+            })
+            .run();
+        } else {
+          editor
+            .chain()
+            .focus()
+            .insertContentAt(
+              { from, to },
+              {
+                type: "qaBlock",
+                attrs: { question: q, collapsed: false },
+                content: [{ type: "paragraph" }],
+              },
+            )
+            .run();
+        }
       }
     }
     closeAll();
@@ -800,7 +830,7 @@ export function BlockControls({
             className="qj-block-handle qj-block-add-btn"
             style={{ top: active.handleTop, left: safeHandleLeft }}
             aria-label="插入内容块"
-            title="点击插入内容或设置格式"
+            title="插入内容块：点击在当前空行插入标题、列表、表格、问答块等"
             onMouseEnter={onHandleEnter}
             onMouseLeave={onHandleLeave}
             onMouseDown={(e) => {
@@ -831,7 +861,7 @@ export function BlockControls({
             className={"qj-block-handle " + (selectedBlock ? "selected" : "")}
             style={{ top: active.handleTop, left: safeHandleLeft }}
             aria-label="块操作手柄"
-            title="拖动排序或点击打开块菜单"
+            title="块操作菜单：按住拖动调整顺序，或点击转换格式、加备注、删除"
             onMouseEnter={onHandleEnter}
             onMouseLeave={onHandleLeave}
             onMouseDown={(e) => {
@@ -1196,6 +1226,19 @@ export function BlockControls({
           onMouseDown={(e) => e.preventDefault()}
         >
           <div className="qj-context-menu" role="menu" aria-label="块操作菜单">
+            {onAnnotateBlock && active && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const targetPos = active.item ? active.item.pos : active.pos;
+                  onAnnotateBlock(targetPos);
+                  closeAll();
+                }}
+              >
+                添加备注
+              </button>
+            )}
             <button type="button" role="menuitem" onClick={copyBlock}>
               复制
             </button>

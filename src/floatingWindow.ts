@@ -1,4 +1,4 @@
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { LogicalPosition } from "@tauri-apps/api/dpi";
 import { emit } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -120,6 +120,45 @@ export function currentWindowLabel(): string {
     return getCurrentWindow().label;
   } catch {
     return "main";
+  }
+}
+
+/**
+ * 关闭当前窗口。优先走 Rust 侧命令——前端的 window.close() 一旦缺少对应
+ * capability 会静默 reject，表现为「点叉、⌘W、收回主窗口全都关不掉」。
+ */
+export async function closeCurrentWindow(): Promise<void> {
+  if (!inTauriRuntime()) {
+    window.close();
+    return;
+  }
+  try {
+    await invoke("close_current_window");
+    return;
+  } catch {
+    // 命令不可用时退回前端 API
+  }
+  try {
+    await getCurrentWindow().destroy();
+    return;
+  } catch {
+    // fallback to close
+  }
+  try {
+    await getCurrentWindow().close();
+  } catch {
+    window.close();
+  }
+}
+
+/** 主窗口是否仍然存在（用于判断「收回主窗口」是直接关闭还是唤起主窗口）。 */
+export async function hasMainWindow(): Promise<boolean> {
+  if (!inTauriRuntime()) return false;
+  try {
+    const main = await WebviewWindow.getByLabel("main");
+    return Boolean(main);
+  } catch {
+    return false;
   }
 }
 

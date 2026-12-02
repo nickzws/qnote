@@ -517,6 +517,79 @@ it("移除文件夹前提示附件及云盘影响，并等待文件操作完成"
     vi.mocked(invoke).mockReset();
   }
 });
+it("文件夹右键菜单可以在该文件夹里新建子文件夹", async () => {
+  (
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true;
+  const storage = new Map<string, string>([["qingji.root", "/old"]]);
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
+  vi.mocked(invoke).mockImplementation((command) =>
+    Promise.resolve("macos") as never,
+  );
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(<App />);
+    });
+    await act(async () => {
+      await vi.waitFor(() =>
+        expect(
+          Array.from(
+            host.querySelectorAll<HTMLButtonElement>("button.tree-folder-btn"),
+          ).find((b) => b.textContent?.includes("项目")),
+        ).toBeTruthy(),
+      );
+    });
+    await act(async () => {
+      Array.from(host.querySelectorAll<HTMLButtonElement>("button.tree-folder-btn"))
+        .find((b) => b.textContent?.includes("项目"))!
+        .dispatchEvent(
+          new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+        );
+    });
+    const menuItem = host.querySelector<HTMLButtonElement>(
+      '[aria-label="在文件夹 项目 中新建文件夹"]',
+    );
+    expect(menuItem).not.toBeNull();
+    await act(async () => {
+      menuItem!.click();
+    });
+    // 对话框里应显示「创建在 项目」
+    expect(host.textContent).toContain("新建文件夹");
+    expect(host.textContent).toContain("项目");
+    const input = host.querySelector<HTMLInputElement>("#folder-name")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(input, "子目录");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      host
+        .querySelector<HTMLFormElement>("form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(invoke).toHaveBeenCalledWith("create_directory", {
+      root: "/old",
+      folder: "项目",
+      name: "子目录",
+    });
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    vi.unstubAllGlobals();
+    vi.mocked(invoke).mockReset();
+  }
+});
 it("当前笔记位于目标文件夹内时不移动文件夹", async () => {
   (
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }

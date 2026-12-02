@@ -599,15 +599,28 @@ export function CalendarPane({
         const data = await readNote(android, root, task.note.path);
         const updated = toggleTaskInContent(task.note, data.content, task.index);
         if (updated === null) return;
+        let nextRevision = data.revision;
         if (android) {
           await writeAndroidNote(root, task.note.path, updated);
         } else {
-          await invoke<string>("save_note", {
+          nextRevision = await invoke<string>("save_note", {
             root,
             path: task.note.path,
             content: updated,
             expectedRevision: data.revision,
           });
+        }
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("qingji:local-note-saved", {
+              detail: {
+                root,
+                path: task.note.path,
+                content: updated,
+                revision: nextRevision,
+              },
+            }),
+          );
         }
         invalidateTaskIndex();
         setReloadTick((t) => t + 1);

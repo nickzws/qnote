@@ -14,7 +14,7 @@ import {
 import { Check, ChevronDown, Code2, Copy, Eye, ListOrdered } from "lucide-react";
 import { renderMermaidSvg } from "./mermaidRender";
 
-const LANGUAGES = [
+export const CODE_LANGUAGES = [
   { value: "plaintext", label: "纯文本" },
   { value: "mermaid", label: "Mermaid 图表" },
   { value: "go", label: "Go" },
@@ -22,12 +22,34 @@ const LANGUAGES = [
   { value: "javascript", label: "JavaScript" },
   { value: "python", label: "Python" },
   { value: "rust", label: "Rust" },
+  { value: "java", label: "Java" },
+  { value: "cpp", label: "C++" },
   { value: "html", label: "HTML" },
   { value: "css", label: "CSS" },
   { value: "json", label: "JSON" },
   { value: "sql", label: "SQL" },
   { value: "bash", label: "Bash" },
-];
+] as const;
+
+const PAGE_CODE_LANG_PREFIX = "qingji.page-default-code-lang.v1:";
+
+export function loadPageDefaultCodeLang(pageKey: string): string {
+  if (!pageKey) return "plaintext";
+  try {
+    return localStorage.getItem(`${PAGE_CODE_LANG_PREFIX}${pageKey}`) || "plaintext";
+  } catch {
+    return "plaintext";
+  }
+}
+
+export function savePageDefaultCodeLang(pageKey: string, lang: string): void {
+  if (!pageKey) return;
+  try {
+    localStorage.setItem(`${PAGE_CODE_LANG_PREFIX}${pageKey}`, lang || "plaintext");
+  } catch {
+    /* ignore */
+  }
+}
 
 function countLines(text: string) {
   let lines = 1;
@@ -44,6 +66,15 @@ function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps) {
   const [copied, setCopied] = useState(false);
   const [mermaidMode, setMermaidMode] = useState<"preview" | "code">("preview");
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const codeStorage = (
+    editor.storage as {
+      codeBlock?: {
+        defaultLanguage?: string;
+        onSetPageDefaultLanguage?: ((lang: string) => void) | null;
+      };
+    }
+  )?.codeBlock;
+  const pageDefaultLang = codeStorage?.defaultLanguage || "plaintext";
 
   useEffect(() => () => clearTimeout(timerRef.current), []);
 
@@ -71,24 +102,43 @@ function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps) {
   return (
     <NodeViewWrapper className="qj-code-block" data-language={language}>
       <div className="qj-code-toolbar" contentEditable={false}>
-        <label className="qj-code-lang">
-          <select
-            aria-label="代码语言"
-            value={language}
-            disabled={!editor.isEditable}
-            onChange={(e) => updateAttributes({ language: e.target.value })}
-          >
-            {LANGUAGES.map((lang) => (
-              <option key={lang.value} value={lang.value}>
-                {lang.label}
-              </option>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <label className="qj-code-lang">
+            <select
+              aria-label="代码语言"
+              value={language}
+              disabled={!editor.isEditable}
+              onChange={(e) => updateAttributes({ language: e.target.value })}
+            >
+              {CODE_LANGUAGES.map((lang) => (
+                <option key={lang.value} value={lang.value}>
+                  {lang.label}
+                </option>
+              ))}
+              {!CODE_LANGUAGES.some((lang) => lang.value === language) && (
+                <option value={language}>{language}</option>
+              )}
+            </select>
+            <ChevronDown size={12} className="qj-code-lang-arrow" />
+          </label>
+          {editor.isEditable &&
+            codeStorage?.onSetPageDefaultLanguage &&
+            (language === pageDefaultLang && language !== "plaintext" ? (
+              <span className="qj-code-default-badge" title="当前页面新建代码块默认使用此语言">
+                本页默认
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="qj-code-set-default-btn"
+                title="将此语言设为当前页面新建代码块的默认语言"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => codeStorage.onSetPageDefaultLanguage?.(language)}
+              >
+                设为本页默认
+              </button>
             ))}
-            {!LANGUAGES.some((lang) => lang.value === language) && (
-              <option value={language}>{language}</option>
-            )}
-          </select>
-          <ChevronDown size={12} className="qj-code-lang-arrow" />
-        </label>
+        </div>
         <div className="qj-code-actions">
           {isMermaid && (
             <button
@@ -185,6 +235,13 @@ export const QingjiCodeBlock = Node.create({
   code: true,
   defining: true,
 
+  addStorage() {
+    return {
+      defaultLanguage: "plaintext",
+      onSetPageDefaultLanguage: null as ((lang: string) => void) | null,
+    };
+  },
+
   addAttributes() {
     return {
       language: { default: "plaintext" },
@@ -255,11 +312,17 @@ export const QingjiCodeBlock = Node.create({
       setCodeBlock:
         (attributes?: { language?: string }) =>
         ({ commands }) =>
-          commands.setNode(this.name, attributes),
+          commands.setNode(this.name, {
+            language: this.storage.defaultLanguage || "plaintext",
+            ...attributes,
+          }),
       toggleCodeBlock:
         (attributes?: { language?: string }) =>
         ({ commands }) =>
-          commands.toggleNode(this.name, "paragraph", attributes),
+          commands.toggleNode(this.name, "paragraph", {
+            language: this.storage.defaultLanguage || "plaintext",
+            ...attributes,
+          }),
     };
   },
 
@@ -290,7 +353,7 @@ export const QingjiCodeBlock = Node.create({
         find: /^```([a-zA-Z0-9_-]*)\s$/,
         type: this.type,
         getAttributes: (match) => ({
-          language: match[1] || "plaintext",
+          language: match[1] || this.storage.defaultLanguage || "plaintext",
         }),
       }),
     ];

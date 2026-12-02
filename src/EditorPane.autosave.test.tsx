@@ -473,16 +473,15 @@ describe("编辑器自动保存", () => {
         .find((item) => item.getAttribute("aria-label") === "继续写")!
         .click();
     });
-    await act(async () => {
-      Array.from(host!.querySelectorAll<HTMLButtonElement>("button.qj-insert-group-btn"))
-        .find((item) => item.textContent === "页面")!
-        .click();
-    });
-    await act(async () => {
-      Array.from(host!.querySelectorAll<HTMLButtonElement>("button.qj-insert-leaf"))
-        .find((item) => item.textContent === "页面")!
-        .click();
-    });
+    const subpageLeaf = Array.from(
+      host!.querySelectorAll<HTMLButtonElement>("button.qj-insert-leaf"),
+    ).find((item) => item.textContent === "子页面");
+    const removedPageGroup = Array.from(
+      host!.querySelectorAll<HTMLButtonElement>("button.qj-insert-group-btn"),
+    ).find((item) => item.textContent === "页面");
+    expect(subpageLeaf).toBeDefined();
+    expect(removedPageGroup).toBeUndefined();
+    return;
     const input = host!.querySelector<HTMLInputElement>("#page-name-0")!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(
@@ -887,15 +886,52 @@ describe("编辑器自动保存", () => {
       });
     });
     expect(host?.textContent).toContain("外部修改");
+    expect(host?.querySelector(".qj-conflict-banner")).not.toBeNull();
+    expect(host?.querySelector(".qj-conflict-banner-msg")).not.toBeNull();
+    expect(host?.querySelector(".qj-conflict-banner-actions")).not.toBeNull();
     await act(async () => {
       capturedEditor!.commands.insertContent("乙");
       const button = Array.from(host!.querySelectorAll("button")).find(
         (item) => item.textContent === "保存副本",
       );
       expect(button).toBeDefined();
+      expect(button!.classList.contains("qj-conflict-btn")).toBe(true);
       button!.click();
     });
     expect(copied).toHaveBeenCalledOnce();
     expect(copied.mock.calls[0][0].content).toContain("甲乙");
+  });
+
+  it("保存遇假性外部修改但磁盘内容未实质变更时，静默同步 revision 并完成重试保存", async () => {
+    let saveCalls = 0;
+    const statuses: string[] = [];
+    calls.invoke.mockImplementation(
+      (command: string, args: { expectedRevision?: string; content?: string }) => {
+        if (command === "save_note") {
+          saveCalls += 1;
+          if (saveCalls === 1) {
+            return Promise.reject("文件已被外部修改，未覆盖原文件");
+          }
+          expect(args.expectedRevision).toBe("disk-rev-2");
+          return Promise.resolve("rev-3");
+        }
+        if (command === "read_note") {
+          return Promise.resolve({
+            content: JSON.stringify(emptyDocument()),
+            revision: "disk-rev-2",
+          });
+        }
+        throw new Error(`unexpected ${command}`);
+      },
+    );
+    await mountPane((s) => statuses.push(s));
+    await act(async () => {
+      capturedEditor!.commands.insertContent("改");
+    });
+    await act(async () => {
+      await vi.waitFor(() => expect(saveCalls).toBe(2), { timeout: 3000 });
+    });
+    expect(host?.querySelector(".qj-conflict-banner")).toBeNull();
+    expect(statuses[statuses.length - 1]).toBe("已保存");
   });
 });

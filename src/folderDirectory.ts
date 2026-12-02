@@ -1,5 +1,6 @@
 import type { JSONContent } from "@tiptap/core";
 import { decodeDocument } from "./model";
+import { normalizeStepTitle } from "./stepTitle";
 import type { Note } from "./types";
 
 export const DIALOG_FOLDER_NAME = "问答";
@@ -25,10 +26,18 @@ export type QAItem = {
   answerHeadings: HeadingItem[];
 };
 
+export type StepSummary = {
+  title: string;
+  /** 步骤正文的首段纯文本，用于目录页的一行预览 */
+  body: string;
+};
+
 export type DirectoryEntry = {
   note: Note;
   headings: HeadingItem[];
   qaItems: QAItem[];
+  /** 笔记里的「步骤」块，目录页与导出的目录笔记都会列出来 */
+  steps: StepSummary[];
   error?: string;
 };
 
@@ -190,10 +199,11 @@ function extractHeadingsFromMarkdownText(raw: string): HeadingItem[] {
 function extractFromQingji(
   note: Note,
   raw: string,
-): { headings: HeadingItem[]; qaItems: QAItem[] } {
+): { headings: HeadingItem[]; qaItems: QAItem[]; steps: StepSummary[] } {
   const doc = decodeDocument(raw);
   const headings: HeadingItem[] = [];
   const qaItems: QAItem[] = [];
+  const steps: StepSummary[] = [];
   let qaIdx = 0;
 
   const visit = (node: JSONContent) => {
@@ -224,6 +234,18 @@ function extractFromQingji(
         });
       }
       return;
+    } else if (node.type === "stepsGroup") {
+      const children = Array.isArray(node.content) ? node.content : [];
+      children.forEach((child, index) => {
+        if (child.type !== "stepItem") return;
+        const title = normalizeStepTitle(
+          String(child.attrs?.title ?? ""),
+          index,
+        );
+        const body = collectBlockText(child).trim();
+        steps.push({ title, body });
+      });
+      return;
     }
     if (Array.isArray(node.content)) {
       for (const child of node.content) {
@@ -233,15 +255,16 @@ function extractFromQingji(
   };
 
   visit(doc.content);
-  return { headings, qaItems };
+  return { headings, qaItems, steps };
 }
 
 function extractFromMarkdown(
   note: Note,
   raw: string,
-): { headings: HeadingItem[]; qaItems: QAItem[] } {
+): { headings: HeadingItem[]; qaItems: QAItem[]; steps: StepSummary[] } {
   const headings: HeadingItem[] = [];
   const qaItems: QAItem[] = [];
+  const steps: StepSummary[] = [];
   const lines = raw.split(/\r?\n/);
   let inFence = false;
   let qaIdx = 0;
@@ -249,6 +272,17 @@ function extractFromMarkdown(
   // Track Q:/问： pairs for lightweight Markdown recitation support
   let pendingQ: string | null = null;
   let pendingALines: string[] = [];
+
+  // 轻记把步骤块序列化成 `1. **标题**` + 三空格缩进正文，这里还原成目录页的步骤摘要
+  let pendingStep: { title: string; lines: string[] } | null = null;
+  const flushStep = () => {
+    if (!pendingStep) return;
+    const body = pendingStep.lines.join("\n").trim();
+    if (pendingStep.title || body) {
+      steps.push({ title: pendingStep.title || `步骤 ${steps.length + 1}`, body });
+    }
+    pendingStep = null;
+  };
 
   const flushQA = () => {
     if (pendingQ !== null) {
@@ -277,6 +311,20 @@ function extractFromMarkdown(
     if (inFence) {
       if (pendingQ !== null) pendingALines.push(line);
       continue;
+    }
+
+    const stepMatch = /^\d+[.)]\s+\*\*(.+?)\*\*\s*$/.exec(trimmed);
+    if (stepMatch) {
+      flushStep();
+      pendingStep = { title: stepMatch[1].trim(), lines: [] };
+      continue;
+    }
+    if (pendingStep) {
+      if (trimmed === "" || /^\s{2,}/.test(line)) {
+        pendingStep.lines.push(line.replace(/^\s{2,3}/, "").trimEnd());
+        continue;
+      }
+      flushStep();
     }
 
     const headingMatch = /^(#{1,3})\s+(.+?)\s*#*$/.exec(trimmed);
@@ -310,9 +358,10 @@ function extractFromMarkdown(
       }
     }
   }
+  flushStep();
   flushQA();
 
-  return { headings, qaItems };
+  return { headings, qaItems, steps };
 }
 
 export function extractNoteSummary(note: Note, raw: string): DirectoryEntry {
@@ -325,12 +374,14 @@ export function extractNoteSummary(note: Note, raw: string): DirectoryEntry {
       note,
       headings: result.headings,
       qaItems: result.qaItems,
+      steps: result.steps,
     };
   } catch (e) {
     return {
       note,
       headings: [],
       qaItems: [],
+      steps: [],
       error: e instanceof Error ? e.message : String(e),
     };
   }
@@ -359,6 +410,21 @@ export function buildDirectoryMarkdown(
     for (const h of entry.headings) {
       const indent = h.level === 1 ? "   " : h.level === 2 ? "     " : "       ";
       lines.push(`${indent}- ${h.text}`);
+    }
+    entry.qaItems.forEach((qa, qaIdx) => {
+      lines.push(`   - ${qaIdx + 1}-${qa.question}`);
+      for (const ah of qa.answerHeadings) {
+        const indent = ah.level === 1 ? "     " : "       ";
+        lines.push(`${indent}- ${ah.text}`);
+      }
+    });
+    if (entry.steps.length > 0) {
+      const titles = entry.steps
+        .map((step) => step.title.trim())
+        .filter(Boolean);
+      if (titles.length > 0) {
+        lines.push(`     - 步骤：${titles.join(" / ")}`);
+      }
     }
   });
 

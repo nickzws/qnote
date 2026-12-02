@@ -25,16 +25,16 @@ export function SyncFloatingToast({
   const [hovered, setHovered] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const showActive =
-    Boolean(activeTask) &&
-    (!activeTask!.silent || activeTask!.phase === "transferring");
+  // 静默后台同步（自动同步/切前台预检/15秒防抖推送）绝不弹出浮层或顶部进度条，仅在手动触发同步时展示
+  const showCapsule = Boolean(activeTask) && !activeTask!.silent;
+  const showSilentHairline = false;
 
   useEffect(() => {
     if (timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    if (!toast || showActive || hovered) return;
+    if (!toast || showCapsule || hovered) return;
     timerRef.current = setTimeout(() => {
       dismissSyncToast(toast.id);
     }, toast.durationMs);
@@ -44,11 +44,30 @@ export function SyncFloatingToast({
         timerRef.current = null;
       }
     };
-  }, [toast, showActive, hovered]);
+  }, [toast, showCapsule, hovered]);
 
-  if (!showActive && !toast) return null;
+  if (!showCapsule && !showSilentHairline && !toast) return null;
 
-  if (showActive && activeTask) {
+  if (showSilentHairline && activeTask && !toast) {
+    const pct = Math.max(8, Math.min(100, activeTask.percent));
+    return (
+      <div
+        className="qj-sync-top-bar is-silent"
+        role="progressbar"
+        aria-label="后台静默同步中"
+        aria-valuenow={pct}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <div
+          className="qj-sync-top-bar-fill"
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+    );
+  }
+
+  if (showCapsule && activeTask) {
     const pct = Math.max(4, Math.min(100, activeTask.percent));
     const countText =
       activeTask.total > 0

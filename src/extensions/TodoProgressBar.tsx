@@ -224,6 +224,39 @@ export function computeSectionTaskStats(
   });
 }
 
+/**
+ * 仅统计紧跟在当前进度条下方的连续待办任务列表（taskList）。
+ * 一旦遇到任何其他类型的块（段落、标题、引用、分割线等），立刻停止，
+ * 后续再出现的待办任务不再关联到当前进度条。
+ */
+export function countFollowingContiguousTasks(
+  doc: ProseMirrorNode,
+  nodePos: number | undefined,
+): TaskStats {
+  if (nodePos === undefined || nodePos < 0 || nodePos > doc.content.size) {
+    return { done: 0, total: 0 };
+  }
+  const $pos = doc.resolve(nodePos);
+  const parent = $pos.parent;
+  const myIndex = $pos.index();
+  let done = 0;
+  let total = 0;
+  for (let i = myIndex + 1; i < parent.childCount; i += 1) {
+    const child = parent.child(i);
+    if (child.type.name !== "taskList") {
+      break;
+    }
+    for (let j = 0; j < child.childCount; j += 1) {
+      const item = child.child(j);
+      if (item.type.name === "taskItem") {
+        total += 1;
+        if (item.attrs.checked) done += 1;
+      }
+    }
+  }
+  return { done, total };
+}
+
 function TodoProgressBarView({
   editor,
   node,
@@ -237,12 +270,7 @@ function TodoProgressBarView({
 
   const compute = () => {
     const pos = typeof getPos === "function" ? getPos() : undefined;
-    return countTasksForScope(
-      editor.state.doc,
-      pos,
-      "section",
-      buildTaskIndex(editor.state.doc),
-    );
+    return countFollowingContiguousTasks(editor.state.doc, pos);
   };
 
   const [stats, setStats] = useState<TaskStats>(compute);

@@ -373,7 +373,14 @@ it("日程支持颜色对齐、跨天连续横条、时间范围切换、点击�
 
   expect(paneEl.textContent).toContain("妈妈生日");
   expect(paneEl.textContent).not.toContain("生成会议笔记");
-  const bdayAccent = paneEl.querySelector<HTMLElement>(".qj-hub-event-accent");
+  // 月初时跨天日程也会落在「当天」，这里按行定位，避免取到别的日程颜色
+  const bdayRow = Array.from(
+    paneEl.querySelectorAll<HTMLElement>(".qj-hub-event-row"),
+  ).find((row) => (row.textContent || "").includes("妈妈生日"));
+  expect(bdayRow).toBeTruthy();
+  const bdayAccent = bdayRow!.querySelector<HTMLElement>(
+    ".qj-hub-event-accent",
+  );
   expect(bdayAccent?.style.background).toBe("rgb(200, 62, 107)");
 
   // 默认「当天」不显示后天的「项目里程碑」，切到「近3天」后出现

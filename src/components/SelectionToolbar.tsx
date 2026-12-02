@@ -13,6 +13,7 @@ import {
   FileText,
   Italic,
   Link2,
+  MessageSquarePlus,
   PanelRight,
   Plus,
   RemoveFormatting,
@@ -203,6 +204,7 @@ export function SelectionToolbar({
   highlightOnly = false,
   reciteMode = false,
   onOpenLink,
+  onAddAnnotation,
   onSinkToSubpage,
   onConvertLinkToCard,
   onOpenLinkInRight,
@@ -221,6 +223,7 @@ export function SelectionToolbar({
   /** 背诵模块模式：默认折叠次要工具，展开/收起状态持久化记忆 */
   reciteMode?: boolean;
   onOpenLink: () => void;
+  onAddAnnotation?: () => void;
   onSinkToSubpage?: () => void;
   onConvertLinkToCard?: (href: string, title: string) => void;
   onOpenLinkInRight?: (href: string) => void;
@@ -623,38 +626,43 @@ export function SelectionToolbar({
           !from ||
           !to ||
           (from.top === 0 && from.left === 0 && to.top === 0)
-        )
+        ) {
+          clear();
           return;
+        }
         // 优先用原生选区首行的字形矩形，避免 line-height 留白把工具栏顶得太高
+        // 超长选区（如全选万字长文）跳过 getClientRects()，防止 WKWebView 同步计算上百行矩形导致卡死
         let anchorTop = Math.min(from.top, to.top);
         let anchorBottom = Math.max(from.bottom, to.bottom);
         let centerX = (from.left + to.right) / 2;
-        try {
-          const domSelection = window.getSelection();
-          if (domSelection && domSelection.rangeCount > 0 && !domSelection.isCollapsed) {
-            const domRange = domSelection.getRangeAt(0);
-            if (editor.view.dom.contains(domRange.startContainer)) {
-              const rects = domRange.getClientRects();
-              let first: DOMRect | null = null;
-              for (let i = 0; i < rects.length; i += 1) {
-                if (rects[i].width > 0 && rects[i].height > 0) {
-                  first = rects[i];
-                  break;
+        if (range.to - range.from <= 400) {
+          try {
+            const domSelection = window.getSelection();
+            if (domSelection && domSelection.rangeCount > 0 && !domSelection.isCollapsed) {
+              const domRange = domSelection.getRangeAt(0);
+              if (editor.view.dom.contains(domRange.startContainer)) {
+                const rects = domRange.getClientRects();
+                let first: DOMRect | null = null;
+                for (let i = 0; i < rects.length; i += 1) {
+                  if (rects[i].width > 0 && rects[i].height > 0) {
+                    first = rects[i];
+                    break;
+                  }
+                }
+                if (!first) {
+                  const bound = domRange.getBoundingClientRect();
+                  if (bound.width > 0 && bound.height > 0) first = bound;
+                }
+                if (first) {
+                  anchorTop = first.top;
+                  anchorBottom = first.bottom;
+                  centerX = first.left + first.width / 2;
                 }
               }
-              if (!first) {
-                const bound = domRange.getBoundingClientRect();
-                if (bound.width > 0 && bound.height > 0) first = bound;
-              }
-              if (first) {
-                anchorTop = first.top;
-                anchorBottom = first.bottom;
-                centerX = first.left + first.width / 2;
-              }
             }
+          } catch {
+            // 原生选区不可用时退回 ProseMirror 坐标
           }
-        } catch {
-          // 原生选区不可用时退回 ProseMirror 坐标
         }
         // 紧贴选区上方 4px；上方空间不够时翻到选区下方
         const above = anchorTop - 44;
@@ -686,11 +694,20 @@ export function SelectionToolbar({
       }
     };
 
-    const handleBlur = () => {
-      if (formulaOpen || colorExpanded || underlineExpanded || highlightOnly) return;
-      setCoords(null);
-      rangeRef.current = null;
-      setHoveredPresetLabel(null);
+    const handleBlur = (props?: { event?: FocusEvent }) => {
+      if (formulaOpen || highlightOnly) return;
+      const related = props?.event?.relatedTarget as Node | null | undefined;
+      if (related && toolbarRef.current?.contains(related)) return;
+      clear();
+    };
+
+    const onDocPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (toolbarRef.current?.contains(target)) return;
+      if (!editor.view.dom.contains(target)) {
+        clear();
+      }
     };
 
     // 滚动或窗口尺寸变化时让浮层继续贴着选区
@@ -704,15 +721,26 @@ export function SelectionToolbar({
     };
 
     const onKeyDownSelectAll = (e: KeyboardEvent) => {
+      const lower = e.key.toLowerCase();
       if (
         (e.metaKey || e.ctrlKey) &&
         !e.shiftKey &&
         !e.altKey &&
-        e.key.toLowerCase() === "a"
+        lower === "a"
       ) {
         selectAllSuppressedRef.current = true;
         clear();
       } else if (selectAllSuppressedRef.current) {
+        // 全选后紧接按 ⌘ / ⌘C / ⌘X 复制或剪切时继续保持静默，不弹出选区工具栏也不测量长选区
+        if (
+          e.key === "Meta" ||
+          e.key === "Control" ||
+          e.key === "Shift" ||
+          e.key === "Alt" ||
+          ((e.metaKey || e.ctrlKey) && (lower === "c" || lower === "x"))
+        ) {
+          return;
+        }
         selectAllSuppressedRef.current = false;
       }
     };
@@ -726,6 +754,7 @@ export function SelectionToolbar({
     // 合并到下一帧执行，避免连续打字 / 方向键时反复回流。
     editor.on("selectionUpdate", scheduleUpdate);
     editor.on("blur", handleBlur);
+    document.addEventListener("pointerdown", onDocPointerDown, true);
     window.addEventListener("keydown", onKeyDownSelectAll, true);
     window.addEventListener("mousedown", onPointerResetSelectAll, true);
     window.addEventListener("scroll", scheduleUpdate, true);
@@ -739,6 +768,7 @@ export function SelectionToolbar({
       if (raf) cancelAnimationFrame(raf);
       editor.off("selectionUpdate", scheduleUpdate);
       editor.off("blur", handleBlur);
+      document.removeEventListener("pointerdown", onDocPointerDown, true);
       window.removeEventListener("keydown", onKeyDownSelectAll, true);
       window.removeEventListener("mousedown", onPointerResetSelectAll, true);
       window.removeEventListener("scroll", scheduleUpdate, true);
@@ -1023,7 +1053,7 @@ export function SelectionToolbar({
                           (preset.kind === "highlight" ? "is-bg " : "is-text ") +
                           (isActive ? "active" : "")
                         }
-                        title={preset.label}
+                        title={`${preset.label}：点击套用此常用色彩格式`}
                         aria-label={preset.label}
                         style={
                           preset.kind === "highlight"
@@ -1045,7 +1075,7 @@ export function SelectionToolbar({
                     "qj-bubble-color-trigger " +
                     (colorExpanded ? "active" : "")
                   }
-                  title="更多文字颜色与高亮（⌘⇧H 应用最近一次）"
+                  title="文字颜色与高亮（⌘⇧H）：展开选择字体色、柔和或荧光高亮色"
                   aria-label="展开颜色与高亮面板"
                   aria-expanded={colorExpanded}
                   onClick={() => {
@@ -1059,7 +1089,7 @@ export function SelectionToolbar({
                 {highlightOnly && (
                   <button
                     type="button"
-                    title="清除高亮"
+                    title="清除高亮：移除选中文字的背景高亮标记"
                     aria-label="清除高亮"
                     disabled={!lockedHighlight}
                     onClick={() => {
@@ -1078,7 +1108,7 @@ export function SelectionToolbar({
                       <button
                         key={tier.id}
                         type="button"
-                        title={`${tier.label} · ${tier.desc}`}
+                        title={`${tier.label}下划线：${tier.desc}（点击立即划线）`}
                         aria-label={`下划线：${tier.label}`}
                         aria-pressed={
                           ulActive && currentUlColor === tier.color.toLowerCase()
@@ -1133,7 +1163,7 @@ export function SelectionToolbar({
                     ))}
                     <button
                       type="button"
-                      title="下划线"
+                      title="下划线（⌘U）：为选中文字添加或取消下划线"
                       aria-label="下划线"
                       aria-pressed={ulActive}
                       className={ulActive ? "active" : ""}
@@ -1147,7 +1177,7 @@ export function SelectionToolbar({
                         "qj-bubble-color-trigger " +
                         (underlineExpanded ? "active" : "")
                       }
-                      title="更多下划线设置"
+                      title="下划线样式：展开设置线型（细实/粗实/波浪）、颜色与重要等级"
                       aria-label="展开下划线设置面板"
                       aria-expanded={underlineExpanded}
                       onClick={() => {
@@ -1179,7 +1209,8 @@ export function SelectionToolbar({
                               `qj-bubble-tape-chip is-${item.mode}` +
                               (isActiveTape ? " active" : "")
                             }
-                            title={`${item.label}：${item.desc}（⌘⇧M 快速切换）`}
+                            title={`${item.label}（⌘⇧M）：${item.desc}`}
+                            data-tooltip={`${item.label}（⌘⇧M）：${item.desc}`}
                             aria-label={item.label}
                             aria-pressed={isActiveTape}
                             onClick={() =>
@@ -1190,14 +1221,13 @@ export function SelectionToolbar({
                               className={`qj-tape-dot is-${item.mode}`}
                               aria-hidden="true"
                             />
-                            <span>{item.shortLabel}</span>
                           </button>
                         );
                       })}
                       <button
                         type="button"
                         className="qj-bubble-tape-clear"
-                        title="撕掉胶带（清除选区内的记忆胶带）"
+                        title="撕掉胶带：移除选区内的记忆遮盖胶带"
                         aria-label="撕掉胶带"
                         onClick={() => applyMemoryTape(null)}
                       >
@@ -1214,7 +1244,7 @@ export function SelectionToolbar({
               <>
                 <button
                   type="button"
-                  title="加粗（⌘B）"
+                  title="加粗（⌘B）：加粗强调选中文字"
                   aria-label="加粗"
                   className={editor.isActive("bold") ? "active" : ""}
                   onClick={() => editor.chain().focus().toggleBold().run()}
@@ -1225,7 +1255,7 @@ export function SelectionToolbar({
                   <>
                     <button
                       type="button"
-                      title="斜体（⌘I）"
+                      title="斜体（⌘I）：将选中文字设为斜体样式"
                       aria-label="斜体"
                       className={editor.isActive("italic") ? "active" : ""}
                       onClick={() => editor.chain().focus().toggleItalic().run()}
@@ -1234,7 +1264,7 @@ export function SelectionToolbar({
                     </button>
                     <button
                       type="button"
-                      title="删除线（⌘⇧X）"
+                      title="删除线（⌘⇧X）：为选中文字添加中间横线"
                       aria-label="删除线"
                       className={editor.isActive("strike") ? "active" : ""}
                       onClick={() => editor.chain().focus().toggleStrike().run()}
@@ -1243,7 +1273,7 @@ export function SelectionToolbar({
                     </button>
                     <button
                       type="button"
-                      title="行内代码（⌘E）"
+                      title="行内代码（⌘E）：用等宽代码样式标出命令或关键词"
                       aria-label="行内代码"
                       className={editor.isActive("code") ? "active" : ""}
                       onClick={() => editor.chain().focus().toggleCode().run()}
@@ -1252,13 +1282,36 @@ export function SelectionToolbar({
                     </button>
                 <button
                   type="button"
-                  title="添加链接（⌘K）"
+                  title="添加或编辑链接（⌘K）：为选中文字关联网页或笔记链接"
                   aria-label="添加链接"
                   className={editor.isActive("link") ? "active" : ""}
-                  onClick={onOpenLink}
+                  onClick={() => {
+                    setCoords(null);
+                    rangeRef.current = null;
+                    setColorExpanded(false);
+                    setUnderlineExpanded(false);
+                    onOpenLink();
+                  }}
                 >
                   <Link2 size={17} />
                 </button>
+                {isQingji && onAddAnnotation && (
+                  <button
+                    type="button"
+                    title="添加备注：对选中内容写一条旁注，并显示在右侧备注栏"
+                    aria-label="添加备注"
+                    className={editor.isActive("annotation") ? "active" : ""}
+                    onClick={() => {
+                      setCoords(null);
+                      rangeRef.current = null;
+                      setColorExpanded(false);
+                      setUnderlineExpanded(false);
+                      onAddAnnotation();
+                    }}
+                  >
+                    <MessageSquarePlus size={16} />
+                  </button>
+                )}
                 {isQingji && (() => {
                   const activeHref = editor.isActive("link")
                     ? String(editor.getAttributes("link")?.href || "")
@@ -1277,7 +1330,7 @@ export function SelectionToolbar({
                         {onOpenLinkInRight && (
                           <button
                             type="button"
-                            title="在右边栏打开子页"
+                            title="右侧并排打开：在右边分栏打开此子页面对照浏览"
                             aria-label="在右边栏打开子页"
                             onClick={() => onOpenLinkInRight(activeHref)}
                           >
@@ -1287,7 +1340,7 @@ export function SelectionToolbar({
                         {onConvertLinkToCard && (
                           <button
                             type="button"
-                            title="切换为页面卡片"
+                            title="转为页面卡片：将普通链接切换为可预览的卡片形式"
                             aria-label="切换为页面卡片"
                             onClick={() =>
                               onConvertLinkToCard(activeHref, selectedLabel)
@@ -1303,7 +1356,7 @@ export function SelectionToolbar({
                     return (
                       <button
                         type="button"
-                        title="下沉为子页"
+                        title="下沉为子页：将选中内容抽离成独立子页面并保留跳转入口"
                         aria-label="下沉为子页"
                         onClick={onSinkToSubpage}
                       >
@@ -1316,7 +1369,7 @@ export function SelectionToolbar({
                 {isQingji && (
                   <button
                     type="button"
-                    title="插入公式"
+                    title="插入公式：把选中文字转为 LaTeX 数学公式"
                     aria-label="插入公式"
                     className="qj-bubble-formula-btn"
                     onClick={onOpenFormula}
@@ -1327,7 +1380,7 @@ export function SelectionToolbar({
                 <span className="qj-bubble-sep" aria-hidden="true" />
                 <button
                   type="button"
-                  title="清除文字格式"
+                  title="清除格式：一键移除选中文字的加粗、颜色、高亮与下划线"
                   aria-label="清除文字格式"
                   onClick={() => {
                     editor
@@ -1959,7 +2012,11 @@ export function SelectionToolbar({
                     "qj-bubble-recent-swatch is-bg " + (active ? "active" : "")
                   }
                   style={{ backgroundColor: tier.bg }}
-                  title={active ? "取消高亮" : `高亮：${tier.label}`}
+                  title={
+                    active
+                      ? `取消「${tier.label}」高亮：移除这段文字的高亮`
+                      : `设为「${tier.label}」高亮：${tier.desc}`
+                  }
                   onClick={() => {
                     const markType = editor.schema.marks.highlight;
                     if (!markType) return;
@@ -1985,7 +2042,11 @@ export function SelectionToolbar({
           <button
             type="button"
             className="qj-bubble-tape-clear"
-            title={markPill.kind === "highlight" ? "清除高亮" : "清除下划线"}
+            title={
+              markPill.kind === "highlight"
+                ? "清除高亮：移除该段文字的高亮背景"
+                : "清除下划线：移除该段文字的下划线标记"
+            }
             onClick={() => {
               const markName =
                 markPill.kind === "highlight" ? "highlight" : "underline";

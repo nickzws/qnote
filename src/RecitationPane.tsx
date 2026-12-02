@@ -420,15 +420,28 @@ export function RecitationPane({
         };
         if (!updated) return;
         const encoded = encodeDocument(nextContent, doc);
+        let nextRevision = data.revision;
         if (android) {
           await writeAndroidNote(root, targetItem.notePath, encoded);
         } else {
-          await invoke<string>("save_note", {
+          nextRevision = await invoke<string>("save_note", {
             root,
             path: targetItem.notePath,
             content: encoded,
             expectedRevision: data.revision,
           });
+        }
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("qingji:local-note-saved", {
+              detail: {
+                root,
+                path: targetItem.notePath,
+                content: encoded,
+                revision: nextRevision,
+              },
+            }),
+          );
         }
       } catch {
         /* 静默容错，不打断背诵流程 */

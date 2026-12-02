@@ -97,6 +97,7 @@ export function QACompareView({
   notePath,
   android = false,
   readOnly = false,
+  contentWidth = "standard",
   items,
   jumpTarget,
   onUpdateQuestion,
@@ -107,6 +108,7 @@ export function QACompareView({
   notePath: string;
   android?: boolean;
   readOnly?: boolean;
+  contentWidth?: "narrow" | "standard" | "wide";
   items: QACompareItem[];
   jumpTarget?: { pos: number; seq: number } | null;
   onUpdateQuestion?: (pos: number, nextQuestion: string) => void;
@@ -588,7 +590,11 @@ export function QACompareView({
         </div>
 
         <div className="qj-qa-compare-answer-body">
-          <div ref={answerScrollRef} className="qj-qa-compare-answer-scroll">
+          <div
+            ref={answerScrollRef}
+            className="qj-qa-compare-answer-scroll"
+            data-content-width={contentWidth}
+          >
             <div
               ref={answerInnerRef}
               className="qj-qa-compare-answer-inner"

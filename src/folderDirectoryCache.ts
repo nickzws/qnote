@@ -64,6 +64,7 @@ export async function loadDirectoryEntry(
         note,
         headings: [],
         qaItems: [],
+        steps: [],
         error: error instanceof Error ? error.message : String(error),
       } satisfies DirectoryEntry;
     } finally {

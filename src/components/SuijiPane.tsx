@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { SwipeDeleteRow } from "../android/SwipeDeleteRow";
 import {
   Bold,
@@ -78,7 +79,7 @@ import {
 import { SuijiMarkdownContent } from "./SuijiMarkdownContent";
 import { SidebarExpandButton } from "./SidebarExpandButton";
 import {
-  buildSuijiShareImage,
+  buildSuijiShareImages,
   SUIJI_SHARE_THEMES,
   suijiPlainText,
   type SuijiShareThemeId,
@@ -905,7 +906,8 @@ export function SuijiPane({
     [android, days, onDaysLoaded, root],
   );
   const [shareImage, setShareImage] = useState<{
-    url: string;
+    /** 长内容可能拆成多张，按顺序展示与保存 */
+    urls: string[];
     name: string;
   } | null>(null);
   const [pinnedKeys, setPinnedKeys] = useState<string[]>(() =>
@@ -1683,7 +1685,7 @@ export function SuijiPane({
           const [datePart, timePart] = target.reply.timestamp.trim().split(/\s+/);
           const date = datePart || target.entry.date;
           const time = timePart || target.entry.time;
-          const url = buildSuijiShareImage({
+          const urls = buildSuijiShareImages({
             date,
             time,
             content: target.reply.content,
@@ -1693,14 +1695,14 @@ export function SuijiPane({
             includeReplies: false,
           });
           setShareImage({
-            url,
+            urls,
             name: `轻记碎碎念-${date}-${time.replace(":", "")}.png`,
           });
           return;
         }
         const entry = target.entry;
         const hasReplies = Boolean(entry.replies && entry.replies.length > 0);
-        const url = buildSuijiShareImage({
+        const urls = buildSuijiShareImages({
           date: entry.date,
           time: entry.time,
           content: entry.content,
@@ -1710,7 +1712,7 @@ export function SuijiPane({
           includeReplies: hasReplies && includeReplies,
         });
         setShareImage({
-          url,
+          urls,
           name: `轻记闪念-${entry.date}-${entry.time.replace(":", "")}.png`,
         });
       } catch {
@@ -1737,9 +1739,9 @@ export function SuijiPane({
   };
 
   const copyShareImage = async () => {
-    if (!shareImage) return;
+    if (!shareImage || shareImage.urls.length === 0) return;
     try {
-      const blob = await (await fetch(shareImage.url)).blob();
+      const blob = await (await fetch(shareImage.urls[0])).blob();
       if (
         navigator.clipboard &&
         typeof ClipboardItem !== "undefined" &&
@@ -1748,7 +1750,11 @@ export function SuijiPane({
         await navigator.clipboard.write([
           new ClipboardItem({ "image/png": blob }),
         ]);
-        showToast("图片已复制到剪贴板");
+        showToast(
+          shareImage.urls.length > 1
+            ? `已复制第 1 张（共 ${shareImage.urls.length} 张）`
+            : "图片已复制到剪贴板",
+        );
         return;
       }
     } catch {
@@ -1758,27 +1764,52 @@ export function SuijiPane({
   };
 
   const saveShareImage = async () => {
-    if (!shareImage) return;
-    try {
-      const blob = await (await fetch(shareImage.url)).blob();
-      const file = new File([blob], shareImage.name, { type: "image/png" });
-      const nav = navigator as Navigator & {
-        canShare?: (data: ShareData) => boolean;
-      };
-      if (navigator.share && nav.canShare?.({ files: [file] })) {
-        await navigator.share({ files: [file] });
-        return;
+    if (!shareImage || shareImage.urls.length === 0) return;
+    const total = shareImage.urls.length;
+    // 长内容拆成多张时按顺序编号，避免保存后互相覆盖
+    const nameFor = (idx: number) =>
+      total <= 1
+        ? shareImage.name
+        : shareImage.name.replace(/\.png$/i, `-${idx + 1}.png`);
+    const dataUrlToBase64 = (url: string) =>
+      url.startsWith("data:") ? url.slice(url.indexOf(",") + 1) : "";
+    // 客户端：直接落到系统相册 / 图片文件夹，不再依赖长按或浏览器下载
+    if (isTauri()) {
+      try {
+        for (let idx = 0; idx < total; idx++) {
+          const base64 = dataUrlToBase64(shareImage.urls[idx]);
+          if (!base64) continue;
+          if (android) {
+            await invoke("plugin:notes-saf|save_image_to_gallery", {
+              data: base64,
+              name: nameFor(idx),
+            });
+          } else {
+            await invoke("save_share_image", {
+              data: base64,
+              name: nameFor(idx),
+            });
+          }
+        }
+        const where = android ? "相册" : "「图片/轻记」文件夹";
+        showToast(total > 1 ? `已保存 ${total} 张到${where}` : `已保存到${where}`);
+      } catch (err) {
+        showToast(
+          typeof err === "string" && err.trim() ? err : "保存图片失败，请重试",
+        );
       }
-    } catch {
-      // 用户取消或系统不支持分享时，退回下载
+      return;
     }
-    const link = document.createElement("a");
-    link.href = shareImage.url;
-    link.download = shareImage.name;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    showToast("图片已生成，可长按保存");
+    // 浏览器预览环境保持普通下载
+    for (let idx = 0; idx < total; idx++) {
+      const link = document.createElement("a");
+      link.href = shareImage.urls[idx];
+      link.download = nameFor(idx);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    }
+    showToast(total > 1 ? `已开始下载 ${total} 张` : "图片已开始下载");
   };
 
   const togglePinEntry = (entry: SuijiEntry) => {
@@ -3978,7 +4009,8 @@ export function SuijiPane({
                     value={editingContent}
                     autoFocus
                     minHeight={220}
-                    placeholder="编辑闪念内容（所见即所得）"
+                    toolbar
+                    placeholder="编辑闪念内容（所见即所得，支持标题、列表、提示块、折叠块、表格、公式等全部格式）"
                     onChange={setEditingContent}
                     onSubmit={() => void saveDetailEditing(detailEntry)}
                   />
@@ -4477,9 +4509,23 @@ export function SuijiPane({
                 )}
               </div>
               <div className="qj-suiji-share-canvas">
-                <img src={shareImage.url} alt="闪念分享图" />
+                {shareImage.urls.map((url, idx) => (
+                  <img
+                    key={idx}
+                    src={url}
+                    alt={
+                      shareImage.urls.length > 1
+                        ? `闪念分享图 ${idx + 1}`
+                        : "闪念分享图"
+                    }
+                  />
+                ))}
               </div>
-              <p className="qj-suiji-share-hint">长按图片可直接保存到相册</p>
+              <p className="qj-suiji-share-hint">
+                {shareImage.urls.length > 1
+                  ? `内容较长，已生成 ${shareImage.urls.length} 张长图，按顺序保存`
+                  : "点「保存图片」直接存入相册"}
+              </p>
               <div className="qj-suiji-share-actions">
                 <button
                   type="button"
@@ -4570,7 +4616,17 @@ export function SuijiPane({
               )}
             </div>
             <div className="qj-suiji-share-canvas">
-              <img src={shareImage.url} alt="闪念分享图" />
+              {shareImage.urls.map((url, idx) => (
+                <img
+                  key={idx}
+                  src={url}
+                  alt={
+                    shareImage.urls.length > 1
+                      ? `闪念分享图 ${idx + 1}`
+                      : "闪念分享图"
+                  }
+                />
+              ))}
             </div>
             <div className="qj-suiji-share-actions">
               <button

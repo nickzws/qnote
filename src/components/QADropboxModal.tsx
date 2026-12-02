@@ -134,11 +134,7 @@ export function QADropboxModal({
   );
 
   const [targetPath, setTargetPath] = useState<string>(() => {
-    if (
-      currentNote &&
-      currentNote.format === "qingji" &&
-      isDialogPath(currentNote.path)
-    ) {
+    if (currentNote && currentNote.format === "qingji") {
       return currentNote.path;
     }
     try {

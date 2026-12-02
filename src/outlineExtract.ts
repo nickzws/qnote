@@ -1,6 +1,9 @@
 import type { JSONContent } from "@tiptap/core";
 import { decodeDocument } from "./model";
-import type { DocOutlineItem } from "./components/DocumentPanel";
+import type {
+  DocOutlineItem,
+  DocSubpageItem,
+} from "./components/DocumentPanel";
 
 function collectText(node: JSONContent | undefined): string {
   if (!node) return "";
@@ -90,4 +93,70 @@ export function extractOutlineFromRaw(
     // 忽略损坏文件
   }
   return items;
+}
+
+/**
+ * 轻量无头子页面提取器：从原始文件内容中提取嵌套的 pageCard 与内部子页链接，
+ * 用于在目录树中递归展示「子页面 → 孙子页面」层级关系。
+ */
+export function extractSubpagesFromRaw(
+  raw: string,
+  format: "qingji" | "md",
+): DocSubpageItem[] {
+  const result: DocSubpageItem[] = [];
+  const seen = new Set<string>();
+  const push = (filename: string, title: string) => {
+    const clean = filename.trim();
+    if (!clean || /^https?:\/\//i.test(clean) || /^mailto:/i.test(clean)) return;
+    if (seen.has(clean)) return;
+    seen.add(clean);
+    const fallback = clean
+      .split("/")
+      .pop()
+      ?.replace(/\.(?:qn|qingji|md)$/i, "") || clean;
+    result.push({ filename: clean, title: title.trim() || fallback });
+  };
+
+  if (format === "md") {
+    const re = /\[([^\]]+)\]\(([^)]+\.(?:qn|qingji|md))\)/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(raw)) !== null) {
+      push(decodeURIComponent(m[2]), m[1]);
+    }
+    return result;
+  }
+
+  try {
+    const doc = decodeDocument(raw);
+    const blocks = Array.isArray(doc.content?.content) ? doc.content.content : [];
+    const walk = (nodes: JSONContent[]) => {
+      for (const node of nodes) {
+        if (node.type === "pageCard") {
+          const filename = String(node.attrs?.filename || "");
+          const title = String(node.attrs?.title || "");
+          push(filename, title);
+        } else if (node.type === "text" && Array.isArray(node.marks)) {
+          for (const mark of node.marks) {
+            if (mark.type === "link" && typeof mark.attrs?.href === "string") {
+              const href = mark.attrs.href;
+              if (/\.(?:qn|qingji|md)$/i.test(href)) {
+                try {
+                  push(decodeURIComponent(href), node.text || "");
+                } catch {
+                  push(href, node.text || "");
+                }
+              }
+            }
+          }
+        }
+        if (Array.isArray(node.content)) {
+          walk(node.content);
+        }
+      }
+    };
+    walk(blocks);
+  } catch {
+    // 忽略损坏文件
+  }
+  return result;
 }

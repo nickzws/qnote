@@ -32,7 +32,7 @@ vi.mock("../taskLibrary", () => ({
 
 import { TasksAggregatePane } from "./TasksAggregatePane";
 
-async function renderPane() {
+async function renderPane(focusedTask?: { id: string; seq: number } | null) {
   (
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true;
@@ -44,6 +44,7 @@ async function renderPane() {
       <TasksAggregatePane
         root="/tmp/library"
         android={false}
+        focusedTask={focusedTask}
         onOpenNote={() => {}}
       />,
     );
@@ -157,7 +158,7 @@ it("按日期分组并显示逾期提示", async () => {
   const { container, root } = await renderPane();
   expect(container.textContent).toContain("已逾期");
   expect(container.textContent).toContain("今天");
-  expect(container.textContent).toContain("无日期");
+  expect(container.textContent).toContain("未分类");
   expect(container.textContent).toContain("逾期 2 天");
   expect(container.querySelectorAll(".qj-task-row-delete")).toHaveLength(3);
   await act(async () => root.unmount());
@@ -220,6 +221,13 @@ it("在任务页新建任务并插入列表", async () => {
     { startDate: null, dueDate: null },
   );
   expect(container.textContent).toContain("新任务");
+  // 新建任务归入置顶的「未分类」组，并落在该组首行、带高亮
+  expect(
+    container.querySelector(".qj-task-group-title")?.textContent,
+  ).toBe("未分类");
+  const firstRow = container.querySelector<HTMLElement>(".qj-task-row");
+  expect(firstRow?.textContent).toContain("新任务");
+  expect(firstRow?.classList.contains("is-jump-highlight")).toBe(true);
   await act(async () => root.unmount());
   container.remove();
 });
@@ -281,6 +289,87 @@ it("日历入口可以给新任务预设截止日期", async () => {
     "带日期的任务",
     { startDate: null, dueDate: today },
   );
+  await act(async () => root.unmount());
+  container.remove();
+});
+
+it("默认按时间新到旧排序并支持切换旧到新，点击未归档跳转任务时自动展开并高亮", async () => {
+  mocked.tasks = [
+    {
+      id: "overdue-old",
+      index: 0,
+      note: taskNote,
+      text: "更早的逾期任务",
+      checked: false,
+      tags: [],
+      source: "tasklib",
+      dueDate: dateKey(-5),
+    },
+    {
+      id: "overdue-new",
+      index: 1,
+      note: taskNote,
+      text: "较近的逾期任务",
+      checked: false,
+      tags: [],
+      source: "tasklib",
+      dueDate: dateKey(-1),
+    },
+    {
+      id: "unscheduled-jump",
+      index: 0,
+      note,
+      text: "未归档目标任务",
+      checked: false,
+      tags: [],
+      source: "note",
+    },
+  ];
+  const { container, root } = await renderPane({
+    id: "unscheduled-jump",
+    seq: 1,
+  });
+
+  // 默认新到旧：较近逾期任务排在更早逾期任务之前
+  const overdueBtn = Array.from(
+    container.querySelectorAll<HTMLButtonElement>(".qj-task-group-head"),
+  ).find((btn) => btn.textContent?.includes("已逾期"));
+  expect(overdueBtn).toBeTruthy();
+  await act(async () => {
+    overdueBtn!.click();
+  });
+
+  const getTexts = () =>
+    Array.from(container.querySelectorAll(".qj-task-row-text")).map(
+      (el) => el.textContent,
+    );
+  const descTexts = getTexts();
+  expect(descTexts.indexOf("较近的逾期任务")).toBeLessThan(
+    descTexts.indexOf("更早的逾期任务"),
+  );
+
+  // 未归档跳转目标自动展开并高亮
+  const jumpRow = container.querySelector<HTMLElement>(
+    '[data-task-id="unscheduled-jump"]',
+  );
+  expect(jumpRow).toBeTruthy();
+  expect(jumpRow!.classList.contains("is-jump-highlight")).toBe(true);
+
+  // 切换为旧→新
+  const sortToggle = container.querySelector<HTMLButtonElement>(
+    ".qj-task-sort-btn",
+  );
+  expect(sortToggle).toBeTruthy();
+  expect(sortToggle!.textContent).toContain("新→旧");
+  await act(async () => {
+    sortToggle!.click();
+  });
+  expect(sortToggle!.textContent).toContain("旧→新");
+  const ascTexts = getTexts();
+  expect(ascTexts.indexOf("更早的逾期任务")).toBeLessThan(
+    ascTexts.indexOf("较近的逾期任务"),
+  );
+
   await act(async () => root.unmount());
   container.remove();
 });

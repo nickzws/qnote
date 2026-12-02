@@ -3,14 +3,18 @@ import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/core";
 import {
   ChevronDown,
+  Eraser,
   Eye,
   EyeOff,
+  FilePlus2,
   Highlighter,
   Layers,
   Shuffle,
   Sparkles,
+  Trash2,
   Underline as UnderlineIcon,
 } from "lucide-react";
+import type { ReviewMarkScope } from "../reviewDigest";
 import {
   convertHighlightsAndBoldToTape,
   countMemoryTapes,
@@ -36,6 +40,8 @@ type TapeToolbarProps = {
   /** 是否显示「智能挖空」 */
   showDig?: boolean;
   onChanged?: (nextCount: number) => void;
+  onDigest?: (scope: ReviewMarkScope) => void;
+  onClearMarks?: (scope: ReviewMarkScope) => void;
   className?: string;
 };
 
@@ -59,10 +65,13 @@ export function TapeToolbar({
   underlineCount = 0,
   showDig = true,
   onChanged,
+  onDigest,
+  onClearMarks,
   className,
 }: TapeToolbarProps) {
   const tapeSettings = useTapeSettings();
   const [open, setOpen] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [, setEditorTick] = useState(0);
   const [coords, setCoords] = useState<{ top: number; left: number } | null>(
     null,
@@ -132,6 +141,7 @@ export function TapeToolbar({
 
   const toggleOpen = () => {
     const next = !open;
+    if (next) setConfirmClearAll(false);
     if (next && triggerRef.current) {
       const rect = triggerRef.current.getBoundingClientRect();
       const vw = window.innerWidth || 1024;
@@ -221,6 +231,7 @@ export function TapeToolbar({
                 <div className="qj-review-mask-seg">
                   <button
                     type="button"
+                    title="胶带全透明：暂时显示所有记忆胶带下的原文"
                     className={activeTapeMode === "transparent" ? "active" : ""}
                     onClick={() => runTapeMode("transparent")}
                   >
@@ -228,6 +239,7 @@ export function TapeToolbar({
                   </button>
                   <button
                     type="button"
+                    title="胶带部分遮盖：隐藏部分关键词以便填空回忆"
                     className={activeTapeMode === "cloze" ? "active" : ""}
                     onClick={() => runTapeMode("cloze")}
                   >
@@ -235,6 +247,7 @@ export function TapeToolbar({
                   </button>
                   <button
                     type="button"
+                    title="胶带全遮：完全遮盖胶带文字，点击或悬停可偷看"
                     className={activeTapeMode === "cover" ? "active" : ""}
                     onClick={() => runTapeMode("cover")}
                   >
@@ -246,6 +259,7 @@ export function TapeToolbar({
                   <button
                     type="button"
                     className="qj-review-mask-dig-btn"
+                    title="智能挖空：把全文中的高亮与加粗文字一键贴上遮盖胶带"
                     onClick={() => {
                       convertHighlightsAndBoldToTape(editor, "cover");
                       onChanged?.(countMemoryTapes(editor));
@@ -270,6 +284,13 @@ export function TapeToolbar({
                   <button
                     key={`hl-${opt.mode}`}
                     type="button"
+                    title={
+                      opt.mode === "transparent"
+                        ? "高亮正常显示：不遮盖高亮文字内容"
+                        : opt.mode === "cloze"
+                          ? "高亮部分遮盖：隐藏部分高亮关键词用于自测"
+                          : "高亮全遮：完全遮住所有高亮文字内容"
+                    }
                     className={
                       tapeSettings.highlightMask === opt.mode ? "active" : ""
                     }
@@ -296,6 +317,13 @@ export function TapeToolbar({
                   <button
                     key={`ul-${opt.mode}`}
                     type="button"
+                    title={
+                      opt.mode === "transparent"
+                        ? "划线正常显示：不遮盖划线文字内容"
+                        : opt.mode === "cloze"
+                          ? "划线部分遮盖：隐藏部分划线关键词用于自测"
+                          : "划线全遮：完全遮住所有划线文字内容"
+                    }
                     className={
                       tapeSettings.underlineMask === opt.mode ? "active" : ""
                     }
@@ -315,6 +343,7 @@ export function TapeToolbar({
                 <button
                   type="button"
                   className="qj-review-mask-dig-btn"
+                  title="智能挖空：将未贴胶带的高亮/加粗文字一并转为遮盖胶带"
                   onClick={() => {
                     convertHighlightsAndBoldToTape(editor, "cover");
                     onChanged?.(countMemoryTapes(editor));
@@ -323,6 +352,145 @@ export function TapeToolbar({
                   <Sparkles size={12} />
                   <span>智能挖空（高亮/加粗贴胶带）</span>
                 </button>
+              </div>
+            )}
+
+            {(onDigest || onClearMarks) && (
+              <div className="qj-review-digest-section">
+                {onDigest && (
+                  <>
+                    <div className="qj-review-digest-title">
+                      <FilePlus2 size={12} />
+                      <span>提炼成独立笔记（按原文顺序）</span>
+                    </div>
+                    <div className="qj-review-digest-grid">
+                      <button
+                        type="button"
+                        disabled={highlightCount === 0}
+                        title="合并高亮：把本文所有高亮片段按顺序提取成新笔记"
+                        onClick={() => {
+                          setOpen(false);
+                          onDigest("highlight");
+                        }}
+                      >
+                        合并高亮
+                      </button>
+                      <button
+                        type="button"
+                        disabled={underlineCount === 0}
+                        title="合并划线：把本文所有下划线片段按顺序提取成新笔记"
+                        onClick={() => {
+                          setOpen(false);
+                          onDigest("underline");
+                        }}
+                      >
+                        合并划线
+                      </button>
+                      <button
+                        type="button"
+                        disabled={totalTapes === 0}
+                        title="合并胶布：把本文所有记忆胶带挖空片段提取成新笔记"
+                        onClick={() => {
+                          setOpen(false);
+                          onDigest("tape");
+                        }}
+                      >
+                        合并胶布
+                      </button>
+                      <button
+                        type="button"
+                        className="is-accent"
+                        disabled={
+                          highlightCount === 0 &&
+                          underlineCount === 0 &&
+                          totalTapes === 0
+                        }
+                        title="三合一成文：按原文顺序把高亮、划线和胶带全部合并成一篇精华笔记"
+                        onClick={() => {
+                          setOpen(false);
+                          onDigest("all");
+                        }}
+                      >
+                        三合一成文
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {onClearMarks && (
+                  <>
+                    <div
+                      className="qj-review-digest-title"
+                      style={{ marginTop: 8 }}
+                    >
+                      <Eraser size={12} />
+                      <span>批量清理标记（支持 ⌘Z 撤回）</span>
+                    </div>
+                    <div className="qj-review-digest-grid">
+                      <button
+                        type="button"
+                        disabled={highlightCount === 0}
+                        title="清高亮：移除本页所有高亮背景标记（可 ⌘Z 撤销）"
+                        onClick={() => {
+                          onClearMarks("highlight");
+                          setOpen(false);
+                        }}
+                      >
+                        清高亮
+                      </button>
+                      <button
+                        type="button"
+                        disabled={underlineCount === 0}
+                        title="清划线：移除本页所有下划线标注（可 ⌘Z 撤销）"
+                        onClick={() => {
+                          onClearMarks("underline");
+                          setOpen(false);
+                        }}
+                      >
+                        清划线
+                      </button>
+                      <button
+                        type="button"
+                        disabled={totalTapes === 0}
+                        title="清胶布：撕掉本页所有记忆胶带（可 ⌘Z 撤销）"
+                        onClick={() => {
+                          onClearMarks("tape");
+                          setOpen(false);
+                        }}
+                      >
+                        清胶布
+                      </button>
+                      {!confirmClearAll ? (
+                        <button
+                          type="button"
+                          className="is-danger"
+                          disabled={
+                            highlightCount === 0 &&
+                            underlineCount === 0 &&
+                            totalTapes === 0
+                          }
+                          title="全部清空：一次性清除高亮、划线与胶带所有复习标记"
+                          onClick={() => setConfirmClearAll(true)}
+                        >
+                          <Trash2 size={11} />
+                          全部清空
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="is-danger is-confirm"
+                          onClick={() => {
+                            onClearMarks("all");
+                            setConfirmClearAll(false);
+                            setOpen(false);
+                          }}
+                        >
+                          确认清空?
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             )}
           </div>,

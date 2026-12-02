@@ -1,4 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
+import type { NoteAnnotation } from "./annotations";
 
 export type EditorStyle = "default" | "feishu";
 export type QingjiDocument = {
@@ -6,6 +7,7 @@ export type QingjiDocument = {
   version: 1;
   content: JSONContent;
   style?: { textColor?: string; [key: string]: unknown };
+  annotations?: Record<string, NoteAnnotation>;
   [key: string]: unknown;
 };
 export const emptyDocument = (): QingjiDocument => ({
@@ -91,6 +93,40 @@ export function encodeDocument(
 }
 export function readEditorStyle(value: string | null): EditorStyle {
   return value === "feishu" ? "feishu" : "default";
+}
+
+function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+      return false;
+    }
+    return a.every((item, index) => sameJsonValue(item, b[index]));
+  }
+  if (typeof a !== "object") return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every(
+    (key) => key in right && sameJsonValue(left[key], right[key]),
+  );
+}
+
+/**
+ * 语义比较两份已编码的内容：键顺序、可选属性等序列化差异不算改动。
+ * 用于「草稿是否真的包含未保存的修改」与「目录笔记要不要重写」这类判断，
+ * 避免编辑器重新序列化后误判成“有改动”。
+ */
+export function isSameDocumentContent(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    return sameJsonValue(JSON.parse(a), JSON.parse(b));
+  } catch {
+    return false;
+  }
 }
 
 function canonicalMarksKey(marks: unknown): string {

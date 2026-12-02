@@ -508,13 +508,96 @@
 .and-back-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
   flex: none;
-  white-space: nowrap;
-  font-size: 14px;
-  font-weight: 500;
+  min-width: 32px;
+  height: 32px;
+  border-radius: 8px;
   color: var(--ink-soft);
-  padding: 6px 4px;
+  padding: 4px;
+}
+
+.and-outline-trigger.is-icon-only {
+  padding: 0 7px;
+  min-width: 30px;
+  justify-content: center;
+}
+
+.and-note-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 16px 20px;
+}
+
+.and-note-more-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.and-note-more-label {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.and-note-more-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 2px 0;
+}
+
+.and-note-more-danger-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 40px;
+  border-radius: 10px;
+  border: 1px solid rgba(220, 38, 38, 0.25);
+  background: rgba(220, 38, 38, 0.06);
+  color: #dc2626;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.and-note-more-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(220, 38, 38, 0.06);
+  border: 1px solid rgba(220, 38, 38, 0.22);
+  font-size: 13px;
+  color: #b91c1c;
+}
+
+.and-note-more-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.and-note-more-cancel {
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.and-note-more-delete-go {
+  padding: 6px 14px;
+  border-radius: 8px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
 }
 
 .and-sub-title {
@@ -1533,6 +1616,9 @@
   padding-right: 4px;
 }
 .and-note-pane-host .paper.paper-wide {
+  /* 桌面端 .paper-wide 的 max-width:100% 会把这里加宽的 20px 裁掉，
+     结果左边顶到 8px、右边还空 28px。手机端放开上限，左右才对齐。 */
+  max-width: none;
   margin-left: -10px;
   margin-right: -10px;
   width: calc(100% + 20px);
@@ -1722,8 +1808,9 @@
 
 /* Mobile Suiji: compact header, horizontal time-left + content-right layout */
 .and-shell .qj-suiji-scroll {
-  padding-left: 14px;
-  padding-right: 14px;
+  padding-left: 12px;
+  padding-right: 12px;
+  padding-bottom: 96px;
 }
 
 .and-shell .qj-suiji-page-wrap {
@@ -1764,46 +1851,42 @@
   font-weight: 400;
 }
 
-/* 恢复「每天一个大块 + 左侧时间线」的布局 */
+/* 手机端紧凑时间轴：收窄左侧轨道到 16px，为卡片内容释放更多阅读宽度 */
 .and-shell .qj-suiji-tl-day-card {
-  grid-template-columns: 14px minmax(0, 1fr);
+  grid-template-columns: 16px minmax(0, 1fr);
   gap: 8px;
 }
 .and-shell .qj-suiji-tl-axis-col {
   display: flex;
-  padding-top: 3px;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 8px;
+  padding-right: 0;
 }
 .and-shell .qj-suiji-tl-axis-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 .and-shell .qj-suiji-card-list {
-  gap: 0;
+  gap: 10px;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+/* 单条闪念各自成卡片 */
+.and-shell .qj-suiji-entry.qj-suiji-standalone-card {
+  padding: 0;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--card);
-  overflow: hidden;
-}
-/* 单条不再各自成卡片，只作为当天大块里的一段 */
-.and-shell .qj-suiji-standalone-card {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-.and-shell .qj-suiji-standalone-card.qj-suiji-entry {
-  padding: 0;
-  border-radius: 0;
-}
-.and-shell .qj-suiji-standalone-card + .qj-suiji-standalone-card {
-  border-top: 1px solid var(--border-subtle, var(--border));
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
 }
 .and-shell .qj-suiji-card-main {
-  padding: 10px 14px;
-  background: transparent;
+  padding: 12px 14px;
+  background: var(--card);
 }
 .and-shell .qj-suiji-standalone-card.is-pinned-card .qj-suiji-card-main {
-  background: transparent;
+  background: var(--card);
 }
 
 .and-shell .qj-suiji-header {
@@ -2035,13 +2118,9 @@
 /* ---- 置顶区 ---- */
 .and-shell .qj-suiji-tl-day-card.is-pinned-group {
   margin-bottom: 14px;
-  padding: 0;
-  border-radius: 0;
-  background: transparent;
-}
-.and-shell .qj-suiji-tl-day-card.is-pinned-group .qj-suiji-card-list {
-  border-color: color-mix(in srgb, var(--accent) 24%, var(--border));
-  background: color-mix(in srgb, var(--accent) 3%, var(--card));
+  padding: 12px 12px 8px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
 }
 .and-shell .qj-suiji-pin-head {
   display: inline-flex;
@@ -2322,13 +2401,19 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
   border-radius: 12px;
   background: var(--screen-bg);
 }
 .qj-suiji-share-canvas img {
   display: block;
+  flex: none;
   width: 100%;
   height: auto;
+  max-height: none;
   border-radius: 12px;
 }
 .qj-suiji-share-hint {
@@ -3091,6 +3176,8 @@
 .and-shell .qa-answer-toggle {
   align-self: center;
   margin-top: 1px;
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .and-shell .qa-block-body .qa-block-content {
@@ -3702,42 +3789,32 @@
 
 /* ===== Android Suiji Timeline Overhaul (Axis + Top Time Row + Full-Width Indented Card + Full-Width Detail) ===== */
 
-/* 1. Suiji Timeline List: Thin Left Vertical Axis, Time on Top Row, Full-Width Indented Card on Next Row */
+/* 1. 闪念时间轴：与 Mac 一致——时间与圆点挂在卡片左侧的轴上，卡片独立成块 */
 .and-shell .qj-suiji-axis-entry-row {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
+  display: block;
   position: relative;
-  padding-left: 20px;
-  margin-bottom: 12px;
+  min-width: 0;
+  margin-bottom: 0;
 }
 
-/* Continuous thin vertical timeline rail on the far left */
+/* 时间轴竖线由日期轴列统一绘制，这里不再重复画 */
 .and-shell .qj-suiji-axis-entry-row::before {
-  content: "";
-  position: absolute;
-  left: 6px;
-  top: 0;
-  bottom: -14px;
-  width: 1.5px;
-  background: var(--border);
+  display: none;
 }
 
-.and-shell .qj-suiji-axis-entry-row:last-child::before {
-  bottom: 14px;
-}
-
-/* Top row: dot on the axis + crisp time label */
+/* 时间 + 空心圆点：右对齐落在 48px 轴列内，与 Mac 桌面完全一致 */
 .and-shell .qj-suiji-axis-time {
-  width: auto;
+  position: absolute;
+  left: -58px;
+  top: 13px;
+  width: 48px;
+  padding: 0 6px 0 0;
+  box-sizing: border-box;
+  display: inline-flex;
   flex-direction: row;
   align-items: center;
-  justify-content: flex-start;
-  padding: 0;
-  margin: 0;
-  position: relative;
-  gap: 6px;
+  justify-content: flex-end;
+  gap: 5px;
 }
 
 .and-shell .qj-suiji-axis-time::after {
@@ -3745,44 +3822,45 @@
 }
 
 .and-shell .qj-suiji-axis-time-dot {
-  position: absolute;
-  left: -17.5px;
-  top: 50%;
+  position: static;
+  left: auto;
+  top: auto;
   right: auto;
-  transform: translateY(-50%);
-  width: 8px;
-  height: 8px;
+  transform: none;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--screen-bg, #f5f6f7);
-  z-index: 2;
+  background: var(--card);
+  border: 1.5px solid var(--sage-mid);
+  box-shadow: none;
+  flex-shrink: 0;
 }
 
 .and-shell .qj-suiji-axis-time-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--faint);
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.01em;
+  line-height: 1;
+  white-space: nowrap;
 }
 
-/* Second row: full-width sticky-note card indented cleanly after the timeline rail */
 .and-shell .qj-suiji-swipe-wrap {
   width: 100%;
-  border-radius: 13px;
+  border-radius: 12px;
   overflow: hidden;
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+  box-shadow: none;
 }
 
 .and-shell .qj-suiji-swipe-wrap .and-swipe-content {
   background: var(--card);
-  border-radius: 13px;
+  border-radius: 12px;
 }
 
 .and-shell .qj-suiji-standalone-card {
   width: 100%;
   margin: 0;
-  border-radius: 13px;
+  border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--card);
 }

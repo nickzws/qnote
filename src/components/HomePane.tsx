@@ -5,7 +5,7 @@ import {
   ChevronUp,
   FileText,
   Home as HomeIcon,
-  MessageSquare,
+  MessageCircleQuestion,
   Plus,
   Sparkles,
   Star,
@@ -281,7 +281,7 @@ export function HomePane({
                                       className="home-chapter-row-icon tree-suiji-icon"
                                     />
                                   ) : isDialogPath(note.path) ? (
-                                    <MessageSquare
+                                    <MessageCircleQuestion
                                       size={14}
                                       className="home-chapter-row-icon tree-dialog-icon"
                                     />

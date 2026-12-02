@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Editor } from "@tiptap/core";
 import type { EditorStyle } from "../model";
+import { CODE_LANGUAGES } from "../extensions/QingjiCodeBlock";
 import {
   EDITOR_FONT_PRESETS,
   INLINE_FONT_SIZE_OPTIONS,
@@ -24,9 +25,11 @@ import {
   List,
   ListOrdered,
   ListTree,
+  Pin,
   Quote,
   Strikethrough,
   Table2,
+  X,
 } from "lucide-react";
 
 export type ContentWidth = "standard" | "narrow" | "wide";
@@ -58,6 +61,8 @@ export function FormatPopover({
   onEditorStyleChange,
   documentColor,
   onDocumentColorChange,
+  defaultCodeLang,
+  onDefaultCodeLangChange,
   onInsertImage,
   onInsertTable,
   onInsertCode,
@@ -73,6 +78,11 @@ export function FormatPopover({
   onOpenLink,
   popoverRef,
   floatingStyle,
+  docked = false,
+  pinned = false,
+  onTogglePin,
+  onClose,
+  onActionComplete,
 }: {
   editor: Editor;
   isQingji: boolean;
@@ -83,6 +93,8 @@ export function FormatPopover({
   onEditorStyleChange?: (style: EditorStyle) => void;
   documentColor: string;
   onDocumentColorChange: (color: string) => void;
+  defaultCodeLang?: string;
+  onDefaultCodeLangChange?: (lang: string) => void;
   onInsertImage: () => void;
   onInsertTable: () => void;
   onInsertCode?: () => void;
@@ -98,6 +110,11 @@ export function FormatPopover({
   onOpenLink: () => void;
   popoverRef?: React.RefObject<HTMLDivElement | null>;
   floatingStyle?: React.CSSProperties;
+  docked?: boolean;
+  pinned?: boolean;
+  onTogglePin?: () => void;
+  onClose?: () => void;
+  onActionComplete?: () => void;
 }) {
   const isCaption =
     editor.isActive("paragraph") &&
@@ -123,40 +140,125 @@ export function FormatPopover({
   return (
     <div
       ref={popoverRef}
-      className="qj-format-popover"
-      style={floatingStyle}
-      role="dialog"
+      className={"qj-format-popover" + (docked ? " is-docked" : "")}
+      style={docked ? undefined : floatingStyle}
+      role={docked ? "complementary" : "dialog"}
       aria-label="格式面板"
       onMouseDown={(e) => {
-        if ((e.target as HTMLElement).tagName !== "INPUT") e.preventDefault();
+        const tag = (e.target as HTMLElement).tagName;
+        if (tag !== "INPUT" && tag !== "SELECT") e.preventDefault();
+      }}
+      onClick={(e) => {
+        if (!docked || pinned || !onActionComplete) return;
+        const target = e.target as HTMLElement | null;
+        if (!target) return;
+        if (target.closest("[data-keep-format-open]")) return;
+        if (target.closest("button")) {
+          window.setTimeout(() => onActionComplete(), 40);
+        }
+      }}
+      onChange={(e) => {
+        if (!docked || pinned || !onActionComplete) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.tagName === "SELECT") {
+          window.setTimeout(() => onActionComplete(), 40);
+        }
       }}
     >
       <div className="qj-format-header">
         <h3>格式</h3>
-        <div className="qj-width-toggle" role="group" aria-label="正文宽度">
-          <button
-            type="button"
-            className={contentWidth === "narrow" ? "active" : ""}
-            onClick={() => onContentWidthChange("narrow")}
-          >
-            窄
-          </button>
-          <button
-            type="button"
-            className={contentWidth === "standard" ? "active" : ""}
-            onClick={() => onContentWidthChange("standard")}
-          >
-            标准
-          </button>
-          <button
-            type="button"
-            className={contentWidth === "wide" ? "active" : ""}
-            onClick={() => onContentWidthChange("wide")}
-          >
-            宽
-          </button>
-        </div>
+        {docked ? (
+          <div className="qj-format-header-actions" data-keep-format-open="true">
+            {onTogglePin && (
+              <button
+                type="button"
+                className={"qj-format-pin-btn" + (pinned ? " is-pinned" : "")}
+                aria-label={pinned ? "取消固定格式栏" : "固定格式栏"}
+                aria-pressed={pinned}
+                title={
+                  pinned
+                    ? "已固定：操作后保持显示（点击取消固定）"
+                    : "固定在右侧栏（未固定时操作后自动关闭）"
+                }
+                onClick={onTogglePin}
+              >
+                <Pin size={13} />
+                <span>{pinned ? "已固定" : "固定"}</span>
+              </button>
+            )}
+            {onClose && (
+              <button
+                type="button"
+                className="qj-anno-close-btn"
+                aria-label="关闭格式栏"
+                title="关闭格式栏"
+                onClick={onClose}
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="qj-width-toggle" role="group" aria-label="正文宽度">
+            <button
+              type="button"
+              title="窄版正文宽度：两侧留白较多，适合专注阅读文字"
+              className={contentWidth === "narrow" ? "active" : ""}
+              onClick={() => onContentWidthChange("narrow")}
+            >
+              窄
+            </button>
+            <button
+              type="button"
+              title="标准正文宽度：适合日常写作与混合排版的默认宽度"
+              className={contentWidth === "standard" ? "active" : ""}
+              onClick={() => onContentWidthChange("standard")}
+            >
+              标准
+            </button>
+            <button
+              type="button"
+              title="宽版正文宽度：适合包含宽表格或多栏色块的页面"
+              className={contentWidth === "wide" ? "active" : ""}
+              onClick={() => onContentWidthChange("wide")}
+            >
+              宽
+            </button>
+          </div>
+        )}
       </div>
+
+      {docked && (
+        <div className="qj-style-row">
+          <span className="qj-format-label">正文宽度</span>
+          <div className="qj-width-toggle" role="group" aria-label="正文宽度">
+            <button
+              type="button"
+              title="窄版正文宽度：两侧留白较多，适合专注阅读文字"
+              className={contentWidth === "narrow" ? "active" : ""}
+              onClick={() => onContentWidthChange("narrow")}
+            >
+              窄
+            </button>
+            <button
+              type="button"
+              title="标准正文宽度：适合日常写作与混合排版的默认宽度"
+              className={contentWidth === "standard" ? "active" : ""}
+              onClick={() => onContentWidthChange("standard")}
+            >
+              标准
+            </button>
+            <button
+              type="button"
+              title="宽版正文宽度：适合包含宽表格或多栏色块的页面"
+              className={contentWidth === "wide" ? "active" : ""}
+              onClick={() => onContentWidthChange("wide")}
+            >
+              宽
+            </button>
+          </div>
+        </div>
+      )}
 
       {onEditorStyleChange && (
         <div className="qj-style-row">
@@ -164,6 +266,7 @@ export function FormatPopover({
           <div className="qj-width-toggle" role="group" aria-label="排版风格">
             <button
               type="button"
+              title="轻记默认排版：柔和字距行距与手记质感"
               className={editorStyle === "default" ? "active" : ""}
               onClick={() => onEditorStyleChange("default")}
             >
@@ -171,6 +274,7 @@ export function FormatPopover({
             </button>
             <button
               type="button"
+              title="飞书风格排版：更紧凑的文档密度与段落节奏"
               className={editorStyle === "feishu" ? "active" : ""}
               onClick={() => onEditorStyleChange("feishu")}
             >
@@ -186,6 +290,7 @@ export function FormatPopover({
           <button
             type="button"
             aria-label="一级标题"
+            title="一级大标题（#）：适合页面主章节"
             className={editor.isActive("heading", { level: 1 }) ? "active" : ""}
             onClick={() =>
               editor.chain().focus().toggleHeading({ level: 1 }).run()
@@ -196,6 +301,7 @@ export function FormatPopover({
           <button
             type="button"
             aria-label="二级标题"
+            title="二级副标题（##）：适合主要小节标题"
             className={editor.isActive("heading", { level: 2 }) ? "active" : ""}
             onClick={() =>
               editor.chain().focus().toggleHeading({ level: 2 }).run()
@@ -206,6 +312,7 @@ export function FormatPopover({
           <button
             type="button"
             aria-label="三级标题"
+            title="三级中标题（###）：适合次级内容分组"
             className={editor.isActive("heading", { level: 3 }) ? "active" : ""}
             onClick={() =>
               editor.chain().focus().toggleHeading({ level: 3 }).run()
@@ -222,6 +329,7 @@ export function FormatPopover({
           <button
             type="button"
             aria-label="四级标题"
+            title="四级小标题（####）：适合要点前小标题"
             className={editor.isActive("heading", { level: 4 }) ? "active" : ""}
             onClick={() =>
               editor.chain().focus().toggleHeading({ level: 4 }).run()
@@ -231,6 +339,7 @@ export function FormatPopover({
           </button>
           <button
             type="button"
+            title="正文段落：切换为普通正文样式"
             className={
               editor.isActive("paragraph") && !isCaption ? "active" : ""
             }
@@ -245,6 +354,7 @@ export function FormatPopover({
           <button
             type="button"
             disabled={!isQingji}
+            title="说明文字：较小浅色附注段落，适合图注或补充说明"
             className={isCaption ? "active" : ""}
             onClick={() => editor.chain().focus().setCaptionStyle(true).run()}
           >
@@ -258,6 +368,7 @@ export function FormatPopover({
           <button
             type="button"
             aria-label="加粗"
+            title="加粗（⌘B）：加粗强调选中文字"
             className={editor.isActive("bold") ? "active" : ""}
             onClick={() => editor.chain().focus().toggleBold().run()}
           >
@@ -266,6 +377,7 @@ export function FormatPopover({
           <button
             type="button"
             aria-label="斜体"
+            title="斜体（⌘I）：将选中文字设为斜体"
             className={editor.isActive("italic") ? "active" : ""}
             onClick={() => editor.chain().focus().toggleItalic().run()}
           >
@@ -274,6 +386,7 @@ export function FormatPopover({
           <button
             type="button"
             aria-label="删除线"
+            title="删除线（⌘⇧X）：为选中文字添加中间横线"
             className={editor.isActive("strike") ? "active" : ""}
             onClick={() => editor.chain().focus().toggleStrike().run()}
           >
@@ -282,6 +395,7 @@ export function FormatPopover({
           <button
             type="button"
             aria-label="行内代码"
+            title="行内代码（⌘E）：用等宽代码样式标出命令或术语"
             className={editor.isActive("code") ? "active" : ""}
             onClick={() => editor.chain().focus().toggleCode().run()}
           >
@@ -293,7 +407,7 @@ export function FormatPopover({
           <button
             type="button"
             aria-label="任务清单"
-            title="任务清单"
+            title="任务清单：创建带复选框的待办事项列表"
             className={editor.isActive("taskList") ? "active" : ""}
             onClick={() => editor.chain().focus().toggleTaskList().run()}
           >
@@ -302,7 +416,7 @@ export function FormatPopover({
           <button
             type="button"
             aria-label="列表"
-            title="无序列表"
+            title="无序列表：使用圆点分条罗列内容"
             className={editor.isActive("bulletList") ? "active" : ""}
             onClick={() => editor.chain().focus().toggleBulletList().run()}
           >
@@ -311,7 +425,7 @@ export function FormatPopover({
           <button
             type="button"
             aria-label="编号列表"
-            title="编号列表"
+            title="编号列表：按 1. 2. 3. 顺序自动编号排列"
             className={editor.isActive("orderedList") ? "active" : ""}
             onClick={() => editor.chain().focus().toggleOrderedList().run()}
           >
@@ -320,7 +434,7 @@ export function FormatPopover({
           <button
             type="button"
             aria-label="大纲笔记"
-            title="大纲笔记（可切换思维导图）"
+            title="大纲笔记：可层级折叠并随时切换成思维导图"
             className={editor.isActive("outlineList") ? "active" : ""}
             onClick={() => editor.chain().focus().toggleOutlineList().run()}
           >
@@ -329,7 +443,7 @@ export function FormatPopover({
           <button
             type="button"
             aria-label="引用"
-            title="引用"
+            title="引用块：带竖线底纹，适合引用名言或重点摘录"
             className={editor.isActive("blockquote") ? "active" : ""}
             onClick={() => editor.chain().focus().toggleBlockquote().run()}
           >
@@ -342,6 +456,7 @@ export function FormatPopover({
             <div className="qj-format-row-2">
               <button
                 type="button"
+                title="减少缩进（⇧Tab）：将当前块或列表向左提级"
                 onClick={() => editor.chain().focus().outdentBlock().run()}
               >
                 <IndentDecrease size={16} />
@@ -349,6 +464,7 @@ export function FormatPopover({
               </button>
               <button
                 type="button"
+                title="增加缩进（Tab）：将当前块或列表向右缩进一级"
                 onClick={() => editor.chain().focus().indentBlock().run()}
               >
                 <IndentIncrease size={16} />
@@ -360,6 +476,7 @@ export function FormatPopover({
               <button
                 type="button"
                 aria-label="左对齐"
+                title="左对齐：文字贴紧左侧边缘排列"
                 className={currentAlign === "left" ? "active" : ""}
                 onClick={() => editor.chain().focus().setTextAlign("left").run()}
               >
@@ -368,6 +485,7 @@ export function FormatPopover({
               <button
                 type="button"
                 aria-label="居中"
+                title="居中对齐：文字居中显示，适合标题或图注"
                 className={currentAlign === "center" ? "active" : ""}
                 onClick={() =>
                   editor.chain().focus().setTextAlign("center").run()
@@ -378,6 +496,7 @@ export function FormatPopover({
               <button
                 type="button"
                 aria-label="右对齐"
+                title="右对齐：文字贴紧右侧边缘排列"
                 className={currentAlign === "right" ? "active" : ""}
                 onClick={() =>
                   editor.chain().focus().setTextAlign("right").run()
@@ -388,6 +507,7 @@ export function FormatPopover({
               <button
                 type="button"
                 aria-label="两端对齐"
+                title="两端对齐：自动调整字距使每行左右齐平"
                 className={currentAlign === "justify" ? "active" : ""}
                 onClick={() =>
                   editor.chain().focus().setTextAlign("justify").run()
@@ -412,6 +532,7 @@ export function FormatPopover({
                 <button
                   key={preset.id}
                   type="button"
+                  title={`切换显示字体：使用「${preset.name}」字体风格渲染正文`}
                   className={"qj-format-font-chip" + (active ? " active" : "")}
                   style={{ fontFamily: preset.fontFamily }}
                   onClick={() => updateTypography({ fontPreset: preset.id })}
@@ -432,6 +553,7 @@ export function FormatPopover({
               <button
                 type="button"
                 className="qj-link-btn"
+                title="恢复默认字号：清除选中文字的自定义字号设置"
                 onClick={() => editor.chain().focus().unsetFontSize().run()}
               >
                 恢复默认
@@ -447,6 +569,11 @@ export function FormatPopover({
                 <button
                   key={opt.label}
                   type="button"
+                  title={
+                    opt.value
+                      ? `设置字号为「${opt.label}」：仅改变当前选中文字大小`
+                      : "恢复正文默认字号"
+                  }
                   className={"qj-format-size-chip" + (active ? " active" : "")}
                   onClick={() => {
                     if (opt.value) {
@@ -471,6 +598,7 @@ export function FormatPopover({
             <button
               type="button"
               className="qj-link-btn"
+              title="恢复默认字色：移除选中文字的自定义颜色"
               onClick={() => editor.chain().focus().unsetColor().run()}
             >
               默认色
@@ -545,79 +673,156 @@ export function FormatPopover({
       )}
 
       <div className="qj-format-section qj-format-extra">
+        {onDefaultCodeLangChange && (
+          <div className="qj-doc-color-row" style={{ marginBottom: 8 }}>
+            <span>默认代码语言</span>
+            <select
+              className="qj-format-code-lang-select"
+              aria-label="本页默认代码语言"
+              value={defaultCodeLang || "plaintext"}
+              onChange={(e) => onDefaultCodeLangChange(e.target.value)}
+            >
+              {CODE_LANGUAGES.map((lang) => (
+                <option key={lang.value} value={lang.value}>
+                  {lang.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <div className="qj-format-row-quick">
-          <button type="button" onClick={onInsertImage}>
+          <button
+            type="button"
+            title="插入图片：选择本地图片插入到当前光标位置"
+            onClick={onInsertImage}
+          >
             <ImageIcon size={14} />
             <span>插入图片</span>
           </button>
           {isQingji && (
-            <button type="button" onClick={onInsertTable}>
+            <button
+              type="button"
+              title="插入表格：新建可调节列宽与对齐的数据表格"
+              onClick={onInsertTable}
+            >
               <Table2 size={14} />
               <span>表格</span>
             </button>
           )}
-          <button type="button" onClick={onOpenLink}>
+          <button
+            type="button"
+            title="插入链接（⌘K）：添加网页或内部笔记跳转链接"
+            onClick={onOpenLink}
+          >
             <Link2 size={14} />
             <span>链接</span>
           </button>
         </div>
         <div className="qj-format-row-quick">
           {onInsertCode && (
-            <button type="button" onClick={onInsertCode}>
+            <button
+              type="button"
+              title="插入代码块：支持多种语言高亮与一键复制"
+              onClick={onInsertCode}
+            >
               <Code size={14} />
               <span>代码块</span>
             </button>
           )}
           {isQingji && onInsertFormula && (
-            <button type="button" onClick={onInsertFormula}>
+            <button
+              type="button"
+              title="插入公式：输入 LaTeX 数学表达式并渲染"
+              onClick={onInsertFormula}
+            >
               <span>公式</span>
             </button>
           )}
           {isQingji && onInsertCallout && (
-            <button type="button" onClick={onInsertCallout}>
+            <button
+              type="button"
+              title="插入提示块：带色带和图标的高亮提醒容器"
+              onClick={onInsertCallout}
+            >
               <span>提示块</span>
             </button>
           )}
           {onInsertProgressBar && (
-            <button type="button" onClick={onInsertProgressBar}>
+            <button
+              type="button"
+              title="插入进度条：实时统计正文或章节内的待办完成度"
+              onClick={onInsertProgressBar}
+            >
               <span>进度条</span>
             </button>
           )}
           {onInsertToggle && (
-            <button type="button" onClick={onInsertToggle}>
+            <button
+              type="button"
+              title="插入折叠块：可点击展开或收起的隐藏内容区"
+              onClick={onInsertToggle}
+            >
               <span>折叠块</span>
             </button>
           )}
           {onInsertQA && (
-            <button type="button" onClick={onInsertQA}>
+            <button
+              type="button"
+              title="插入问答块：带「问/答」结构，支持收起答案自测"
+              onClick={onInsertQA}
+            >
               <span>问答块</span>
             </button>
           )}
         </div>
         <div className="qj-format-row-quick">
-          <button type="button" onClick={() => onMoveBlock(-1)}>
+          <button
+            type="button"
+            title="上移块：将当前内容块向上交换移动一段"
+            onClick={() => onMoveBlock(-1)}
+          >
             上移
           </button>
-          <button type="button" onClick={() => onMoveBlock(1)}>
+          <button
+            type="button"
+            title="下移块：将当前内容块向下交换移动一段"
+            onClick={() => onMoveBlock(1)}
+          >
             下移
           </button>
           {onMoveBlockToEdge && (
             <>
-              <button type="button" onClick={() => onMoveBlockToEdge("top")}>
+              <button
+                type="button"
+                title="移到顶部：将当前内容块移至文档最开头"
+                onClick={() => onMoveBlockToEdge("top")}
+              >
                 移到顶部
               </button>
-              <button type="button" onClick={() => onMoveBlockToEdge("bottom")}>
+              <button
+                type="button"
+                title="移到底部：将当前内容块移至文档最末尾"
+                onClick={() => onMoveBlockToEdge("bottom")}
+              >
                 移到底部
               </button>
             </>
           )}
           {onMergeBlocks && (
-            <button type="button" onClick={onMergeBlocks}>
+            <button
+              type="button"
+              title="合并块：把当前段落与下一段（或选中的多段）合为一段"
+              onClick={onMergeBlocks}
+            >
               合并块
             </button>
           )}
           {onSplitBlock && (
-            <button type="button" onClick={onSplitBlock}>
+            <button
+              type="button"
+              title="拆开块：从当前光标位置将一段文字拆成两段"
+              onClick={onSplitBlock}
+            >
               拆开块
             </button>
           )}
@@ -625,24 +830,28 @@ export function FormatPopover({
             <>
               <button
                 type="button"
+                title="插入行：在光标所在行下方新增一行空白行"
                 onClick={() => editor.chain().focus().addRowAfter().run()}
               >
                 插入行
               </button>
               <button
                 type="button"
+                title="插入列：在光标所在列右侧新增一列"
                 onClick={() => editor.chain().focus().addColumnAfter().run()}
               >
                 插入列
               </button>
               <button
                 type="button"
+                title="删除行：删除光标所在的表格整行"
                 onClick={() => editor.chain().focus().deleteRow().run()}
               >
                 删除行
               </button>
               <button
                 type="button"
+                title="删除列：删除光标所在的表格整列"
                 onClick={() => editor.chain().focus().deleteColumn().run()}
               >
                 删除列

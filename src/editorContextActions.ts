@@ -13,6 +13,8 @@ const HIGHLIGHT_ICON_SVG =
   '<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>';
 const UNDERLINE_ICON_SVG =
   '<path d="M6 4v6a6 6 0 0 0 12 0V4"/><line x1="4" y1="20" x2="20" y2="20"/>';
+const ANNOTATION_ICON_SVG =
+  '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="9" y1="10" x2="15" y2="10"/><line x1="12" y1="7" x2="12" y2="13"/>';
 
 export type EditorTextRange = { from: number; to: number };
 
@@ -122,9 +124,15 @@ export function buildSelectionMarkContextActions(
     canHighlight?: boolean;
     tapeColor?: TapeColor;
     onChanged?: () => void;
+    onAddAnnotation?: () => void;
   } = {},
 ): ExtraContextAction[] {
-  const { canHighlight = true, tapeColor = "cream", onChanged } = options;
+  const {
+    canHighlight = true,
+    tapeColor = "cream",
+    onChanged,
+    onAddAnnotation,
+  } = options;
   if (!editor || editor.isDestroyed || !canHighlight) return [];
 
   const range = resolveEditorSelectionRange(editor);
@@ -219,6 +227,15 @@ export function buildSelectionMarkContextActions(
           { color: DEFAULT_UNDERLINE_COLOR, style: "solid", thickness: "normal" },
           onChanged,
         ),
+    });
+  }
+
+  if (onAddAnnotation) {
+    actions.push({
+      id: "add-annotation",
+      label: "添加备注",
+      iconSvg: ANNOTATION_ICON_SVG,
+      onSelect: () => onAddAnnotation(),
     });
   }
 

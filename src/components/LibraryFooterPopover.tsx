@@ -10,7 +10,7 @@ import {
   FolderOpen,
   FolderPlus,
   Inbox,
-  MessageSquare,
+  MessageCircleQuestion,
   Pin,
   RefreshCw,
   Search,
@@ -228,7 +228,7 @@ export function LibraryFooterPopover({
               disabled={disabled || !root}
               onClick={() => runAndClose(onNewQaNote)}
             >
-              <MessageSquare size={14} />
+              <MessageCircleQuestion size={14} className="tree-dialog-icon" />
               <span>新建问答笔记</span>
             </button>
             {onOpenQADropbox && (

@@ -1,6 +1,7 @@
 mod caldav;
 mod diag;
 mod envelope;
+mod history;
 mod recovery;
 mod s3;
 mod webdav;
@@ -1146,6 +1147,25 @@ async fn save_note(
                             dek.as_ref(),
                         );
                     }
+                    // 关键帧+增量历史记录异步后台落盘，绝不阻塞主线程保存返回
+                    {
+                        let bg_data_dir = data_dir.clone();
+                        let bg_root = root.clone();
+                        let bg_path = path.clone();
+                        let bg_content = content.clone();
+                        let bg_dek = dek;
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let _ = history::record_version(
+                                &bg_data_dir,
+                                &bg_root,
+                                &bg_path,
+                                &bg_content,
+                                bg_dek.as_ref(),
+                                "auto",
+                                None,
+                            );
+                        });
+                    }
                     let mode_code = if !path.to_ascii_lowercase().ends_with(&format!(".{NOTE_EXT}")) {
                         "MD"
                     } else if dek.is_some() {
@@ -1612,6 +1632,55 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(dir.join("新笔记.md")).unwrap(), "原内容");
         assert!(!dir.join("原笔记.md").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn move_entry_moves_notes_and_folders_and_rejects_unsafe_targets() {
+        let dir = std::env::temp_dir().join(format!("qingji-move-test-{}", std::process::id()));
+        fs::create_dir_all(dir.join("工作/子目录")).unwrap();
+        fs::create_dir_all(dir.join("归档")).unwrap();
+        fs::write(dir.join("工作/笔记.qn"), "内容").unwrap();
+        fs::write(dir.join("工作/子目录/深层.qn"), "深层").unwrap();
+        fs::write(dir.join("归档/笔记.qn"), "同名").unwrap();
+        let root = dir.to_str().unwrap();
+
+        // 同名冲突：目标里已有同名条目时拒绝，不覆盖
+        assert!(move_entry_path(root, "工作/笔记.qn", "归档").is_err());
+        assert_eq!(
+            fs::read_to_string(dir.join("工作/笔记.qn")).unwrap(),
+            "内容"
+        );
+
+        // 移动笔记到别的文件夹
+        fs::remove_file(dir.join("归档/笔记.qn")).unwrap();
+        assert_eq!(
+            move_entry_path(root, "工作/笔记.qn", "归档").unwrap(),
+            "归档/笔记.qn"
+        );
+        assert_eq!(fs::read_to_string(dir.join("归档/笔记.qn")).unwrap(), "内容");
+        assert!(!dir.join("工作/笔记.qn").exists());
+
+        // 移动文件夹（含子目录内容）
+        assert_eq!(
+            move_entry_path(root, "工作/子目录", "归档").unwrap(),
+            "归档/子目录"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("归档/子目录/深层.qn")).unwrap(),
+            "深层"
+        );
+        assert!(!dir.join("工作/子目录").exists());
+
+        // 不能移进自己内部，也不能动附件 / 子页面目录
+        assert!(move_entry_path(root, "工作", "工作/子目录").is_err());
+        assert!(move_entry_path(root, "工作/笔记.qn", "工作/附件").is_err());
+
+        // 已经在目标文件夹里：原样返回
+        assert_eq!(
+            move_entry_path(root, "归档/笔记.qn", "归档").unwrap(),
+            "归档/笔记.qn"
+        );
+
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
@@ -2385,6 +2454,109 @@ async fn record_note_snapshot(
 }
 
 #[tauri::command]
+async fn list_note_history(
+    root: String,
+    path: String,
+    app: tauri::AppHandle,
+) -> Result<Vec<history::HistoryEntry>, String> {
+    let data_dir = app_data_dir_or_fallback(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut entries = history::list_versions(&data_dir, &root, &path);
+        // 兼容早期只有 .qns 应急快照的笔记：自动补全进展示列表
+        if entries.is_empty() {
+            for snap in recovery::list_snapshots(&data_dir, &root, &path) {
+                entries.push(history::HistoryEntry {
+                    id: format!("legacy:{}", snap.id),
+                    created_at_ms: snap.created_at_ms,
+                    kind: "keyframe".to_string(),
+                    base_id: None,
+                    trigger: "auto".to_string(),
+                    label: String::new(),
+                    pinned: false,
+                    sha256: String::new(),
+                    word_count: 0,
+                    delta_chars: 0,
+                    bytes: snap.bytes,
+                });
+            }
+        }
+        Ok(entries)
+    })
+    .await
+    .map_err(|e| format!("读取历史列表失败：{e}"))?
+}
+
+#[tauri::command]
+async fn read_note_history_version(
+    root: String,
+    path: String,
+    id: String,
+    app: tauri::AppHandle,
+    keys: State<'_, VaultKeyState>,
+) -> Result<String, String> {
+    let data_dir = app_data_dir_or_fallback(&app);
+    let root_dir = root_path(&root)?;
+    let dek = resolve_vault_dek_for_write(&root_dir, &keys)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(legacy_id) = id.strip_prefix("legacy:") {
+            return recovery::read_snapshot(&data_dir, &root, &path, legacy_id, dek.as_ref());
+        }
+        history::read_version(&data_dir, &root, &path, &id, dek.as_ref())
+    })
+    .await
+    .map_err(|e| format!("读取历史版本失败：{e}"))?
+}
+
+#[tauri::command]
+async fn record_note_history_version(
+    root: String,
+    path: String,
+    content: String,
+    trigger: String,
+    label: Option<String>,
+    app: tauri::AppHandle,
+    keys: State<'_, VaultKeyState>,
+) -> Result<Option<history::HistoryEntry>, String> {
+    let data_dir = app_data_dir_or_fallback(&app);
+    let root_dir = root_path(&root)?;
+    let dek = resolve_vault_dek_for_write(&root_dir, &keys)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        history::record_version(
+            &data_dir,
+            &root,
+            &path,
+            &content,
+            dek.as_ref(),
+            &trigger,
+            label.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("保存历史版本失败：{e}"))?
+}
+
+#[tauri::command]
+async fn delete_note_history_version(
+    root: String,
+    path: String,
+    id: String,
+    app: tauri::AppHandle,
+    keys: State<'_, VaultKeyState>,
+) -> Result<bool, String> {
+    let data_dir = app_data_dir_or_fallback(&app);
+    let root_dir = root_path(&root)?;
+    let dek = resolve_vault_dek_for_write(&root_dir, &keys)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if id.starts_with("legacy:") {
+            return Ok(false);
+        }
+        history::delete_version(&data_dir, &root, &path, &id, dek.as_ref())
+    })
+    .await
+    .map_err(|e| format!("删除历史版本失败：{e}"))?
+}
+
+#[tauri::command]
 async fn list_note_snapshots(
     root: String,
     path: String,
@@ -2465,6 +2637,11 @@ fn caldav_build_ics(
 fn platform() -> String {
     std::env::consts::OS.to_string()
 }
+/// 关闭当前窗口。走 Rust 侧直接销毁，避免前端 ACL 权限未匹配或 onCloseRequested 递归拦截导致关不掉。
+#[tauri::command]
+fn close_current_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.destroy().map_err(|e| e.to_string())
+}
 #[tauri::command]
 async fn reveal_in_finder(root: String, path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || reveal_in_finder_impl(root, path))
@@ -2472,24 +2649,104 @@ async fn reveal_in_finder(root: String, path: String) -> Result<(), String> {
         .map_err(|e| format!("无法打开访达：{e}"))?
 }
 fn reveal_in_finder_impl(root: String, path: String) -> Result<(), String> {
-    let file = existing_file(&root_path(&root)?, &path)?;
+    let root_dir = root_path(&root)?;
+    let target = if path.is_empty() {
+        root_dir
+    } else {
+        let resolved = fs::canonicalize(root_dir.join(relative_path(&path)?))
+            .map_err(|e| format!("无法打开位置：{e}"))?;
+        if !resolved.starts_with(&root_dir) || (!resolved.is_file() && !resolved.is_dir()) {
+            return Err("文件或文件夹不在笔记库中".into());
+        }
+        resolved
+    };
     #[cfg(target_os = "macos")]
     {
-        let result = std::process::Command::new("/usr/bin/open")
-            .arg("-R")
-            .arg(file)
+        let mut cmd = std::process::Command::new("/usr/bin/open");
+        if target.is_file() {
+            cmd.arg("-R");
+        }
+        let result = cmd
+            .arg(&target)
             .status()
             .map_err(|e| format!("无法打开访达：{e}"))?;
         if !result.success() {
-            return Err("无法在访达中显示文件".into());
+            return Err("无法在访达中显示".into());
         }
         Ok(())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        let _ = file;
-        Err("此平台不支持在访达中显示文件".into())
+        let mut cmd = std::process::Command::new("explorer");
+        if target.is_file() {
+            cmd.arg(format!("/select,{}", target.display()));
+        } else {
+            cmd.arg(&target);
+        }
+        let _ = cmd
+            .spawn()
+            .map_err(|e| format!("无法打开资源管理器：{e}"))?;
+        Ok(())
     }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let open_target = if target.is_file() {
+            target.parent().unwrap_or(&target).to_path_buf()
+        } else {
+            target
+        };
+        let result = std::process::Command::new("xdg-open")
+            .arg(&open_target)
+            .status()
+            .map_err(|e| format!("无法打开文件管理器：{e}"))?;
+        if !result.success() {
+            return Err("无法在文件管理器中显示".into());
+        }
+        Ok(())
+    }
+}
+#[tauri::command]
+async fn save_share_image(
+    app: tauri::AppHandle,
+    data: String,
+    name: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || save_share_image_impl(&app, &data, &name))
+        .await
+        .map_err(|e| format!("保存图片失败：{e}"))?
+}
+/// 桌面端分享图落盘：直接写入系统「图片」文件夹下的轻记目录，返回完整路径。
+fn save_share_image_impl(
+    app: &tauri::AppHandle,
+    data_b64: &str,
+    name: &str,
+) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let payload = data_b64
+        .split_once(',')
+        .map(|(_, body)| body)
+        .unwrap_or(data_b64);
+    let dir = app
+        .path()
+        .picture_dir()
+        .map_err(|e| format!("找不到图片文件夹：{e}"))?
+        .join("轻记");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建图片文件夹：{e}"))?;
+    let safe_name: String = name
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    let file_name = if safe_name.trim().is_empty() {
+        "轻记闪念.png".to_string()
+    } else {
+        safe_name
+    };
+    let bytes = STANDARD
+        .decode(payload)
+        .map_err(|e| format!("图片数据无效：{e}"))?;
+    let path = dir.join(file_name);
+    std::fs::write(&path, bytes).map_err(|e| format!("写入图片失败：{e}"))?;
+    Ok(path.to_string_lossy().to_string())
 }
 #[tauri::command]
 async fn open_external_link(href: String) -> Result<(), String> {
@@ -2603,15 +2860,21 @@ async fn rename_note(
     path: String,
     name: String,
     expected_revision: String,
+    app: tauri::AppHandle,
     lock: State<'_, FileLock>,
 ) -> Result<String, String> {
     let lock = Arc::clone(&lock.0);
-    tauri::async_runtime::spawn_blocking(move || {
+    let data_dir = app_data_dir_or_fallback(&app);
+    let root_clone = root.clone();
+    let old_path = path.clone();
+    let new_path = tauri::async_runtime::spawn_blocking(move || {
         let _guard = lock.lock().map_err(|_| "文件锁不可用".to_string())?;
         rename_note_file(&root, &path, &name, &expected_revision)
     })
     .await
-    .map_err(|e| format!("重命名失败：{e}"))?
+    .map_err(|e| format!("重命名失败：{e}"))??;
+    history::migrate_note_history(&data_dir, &root_clone, &old_path, &new_path);
+    Ok(new_path)
 }
 fn rename_note_file(
     root: &str,
@@ -2730,6 +2993,92 @@ fn rename_folder_path(root: &str, path: &str, name: &str) -> Result<String, Stri
         let _ = (parent, target);
         Err("此平台暂不支持重命名文件夹".into())
     }
+}
+
+/// 把笔记或文件夹移动到目标文件夹（文件树拖拽用），返回移动后的相对路径。
+#[tauri::command]
+async fn move_entry(
+    root: String,
+    path: String,
+    target_folder: String,
+    lock: State<'_, FileLock>,
+) -> Result<String, String> {
+    let lock = Arc::clone(&lock.0);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock.lock().map_err(|_| "文件锁不可用".to_string())?;
+        move_entry_path(&root, &path, &target_folder)
+    })
+    .await
+    .map_err(|e| format!("移动失败：{e}"))?
+}
+fn move_entry_path(root: &str, path: &str, target_folder: &str) -> Result<String, String> {
+    let root = root_path(root)?;
+    let relative = relative_path(path)?;
+    // 附件 / 子页面 / 隐藏目录不参与拖拽移动
+    if relative.components().any(|c| match c {
+        Component::Normal(value) => value
+            .to_str()
+            .map(|s| s == "assets" || s == "subpages" || s.starts_with('.'))
+            .unwrap_or(true),
+        _ => true,
+    }) {
+        return Err("不能移动附件、子页面或隐藏项目".into());
+    }
+    let source = root.join(relative);
+    let meta = fs::symlink_metadata(&source)
+        .map_err(|e| format!("无法读取要移动的条目：{e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err("不能通过符号链接移动条目".into());
+    }
+    if !meta.is_dir() && !meta.is_file() {
+        return Err("只能移动笔记或文件夹".into());
+    }
+    let name = relative
+        .file_name()
+        .ok_or("无法读取名称")?
+        .to_string_lossy()
+        .into_owned();
+    let target_dir = existing_directory(&root, target_folder)?;
+    let target_rel = if target_folder.trim().is_empty() {
+        PathBuf::new()
+    } else {
+        PathBuf::from(relative_path(target_folder)?)
+    };
+    // 已经在目标文件夹里：不动
+    let current_parent = relative.parent().unwrap_or(Path::new(""));
+    if current_parent == target_rel {
+        return Ok(relative.to_string_lossy().into_owned());
+    }
+    // 不能把文件夹塞进自己或自己的子孙里
+    if target_rel.starts_with(relative) {
+        return Err("不能把文件夹移动到自己内部".into());
+    }
+    let dest = target_dir.join(&name);
+    if dest.exists() {
+        return Err(format!("目标文件夹里已经有「{name}」"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSFileManager, NSString, NSURL};
+        let source_url = NSURL::fileURLWithPath(&NSString::from_str(
+            source.to_str().ok_or("源路径不是有效的 UTF-8")?,
+        ));
+        let target_url = NSURL::fileURLWithPath(&NSString::from_str(
+            dest.to_str().ok_or("目标路径不是有效的 UTF-8")?,
+        ));
+        NSFileManager::defaultManager()
+            .moveItemAtURL_toURL_error(&source_url, &target_url)
+            .map_err(|e| format!("移动失败，目标可能已存在：{e}"))?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fs::rename(&source, &dest).map_err(|e| format!("移动失败：{e}"))?;
+    }
+    Ok(dest
+        .strip_prefix(&root)
+        .unwrap_or(&dest)
+        .to_string_lossy()
+        .into_owned())
 }
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -2890,6 +3239,21 @@ pub fn run() {
             let id = event.id().as_ref();
             if id == "settings" || id == "help:settings" {
                 let _ = app.emit("qingji-open-settings", ());
+            } else if id == "file:close-tab" {
+                // ⌘W 按聚焦窗口分流：悬浮窗直接关闭自身，主窗口仍关闭当前标签页
+                let focused = app
+                    .webview_windows()
+                    .values()
+                    .find(|w| w.is_focused().unwrap_or(false))
+                    .cloned();
+                match focused {
+                    Some(win) if win.label() != "main" => {
+                        let _ = win.close();
+                    }
+                    _ => {
+                        let _ = app.emit("qingji-menu", id);
+                    }
+                }
             } else {
                 let _ = app.emit("qingji-menu", id);
             }
@@ -2897,12 +3261,15 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             platform,
+            close_current_window,
             reveal_in_finder,
             open_external_link,
+            save_share_image,
             trash_note,
             trash_folder,
             rename_note,
             rename_folder,
+            move_entry,
             list_notes,
             list_directory,
             read_note,
@@ -2957,7 +3324,11 @@ pub fn run() {
             export_diag_log,
             list_note_snapshots,
             read_note_snapshot,
-            record_note_snapshot
+            record_note_snapshot,
+            list_note_history,
+            read_note_history_version,
+            record_note_history_version,
+            delete_note_history_version
         ])
         .run(tauri::generate_context!())
         .expect("轻记启动失败");

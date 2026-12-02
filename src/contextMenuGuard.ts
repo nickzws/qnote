@@ -86,7 +86,8 @@ export type ExtraContextAction = {
   label: string;
   disabled?: boolean;
   iconSvg?: string;
-  onSelect: () => void;
+  onSelect?: () => void;
+  children?: ExtraContextAction[];
 };
 
 const extraActionsByHost = new WeakMap<
@@ -442,6 +443,76 @@ function showMenu(x: number, y: number, state: SavedState) {
     menu.appendChild(separator);
 
     for (const item of extraActions) {
+      if (item.children && item.children.length > 0) {
+        const wrap = document.createElement("div");
+        wrap.className = "qj-app-menu-sub-wrap";
+        const trigger = document.createElement("button");
+        trigger.type = "button";
+        trigger.setAttribute("role", "menuitem");
+        trigger.setAttribute("aria-haspopup", "menu");
+        trigger.dataset.action = item.id;
+        trigger.disabled = Boolean(item.disabled);
+        trigger.innerHTML =
+          `<span class="qj-app-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${item.iconSvg || ""}</svg></span>` +
+          `<span class="qj-app-menu-label">${item.label}</span>` +
+          `<span class="qj-app-menu-shortcut" aria-hidden="true">›</span>`;
+
+        const sub = document.createElement("div");
+        sub.className = "qj-app-menu-sub";
+        sub.setAttribute("role", "menu");
+        for (const child of item.children) {
+          const childBtn = document.createElement("button");
+          childBtn.type = "button";
+          childBtn.setAttribute("role", "menuitem");
+          childBtn.dataset.action = child.id;
+          childBtn.disabled = Boolean(child.disabled);
+          childBtn.innerHTML =
+            `<span class="qj-app-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${child.iconSvg || ""}</svg></span>` +
+            `<span class="qj-app-menu-label">${child.label}</span>`;
+          childBtn.addEventListener("click", (event) => {
+            event.preventDefault();
+            hideMenu();
+            child.onSelect?.();
+          });
+          sub.appendChild(childBtn);
+        }
+
+        const positionSub = () => {
+          sub.style.top = "-6px";
+          sub.style.left = "calc(100% + 4px)";
+          sub.style.right = "auto";
+          const rect = sub.getBoundingClientRect();
+          const pad = 10;
+          if (rect.right > (window.innerWidth || 1024) - pad) {
+            sub.style.left = "auto";
+            sub.style.right = "calc(100% + 4px)";
+          }
+          if (rect.bottom > (window.innerHeight || 768) - pad) {
+            const overflow = rect.bottom - ((window.innerHeight || 768) - pad);
+            const shift = Math.min(overflow, Math.max(0, rect.top - pad));
+            sub.style.top = `${-6 - shift}px`;
+          }
+          sub.style.maxHeight = `${Math.max(160, (window.innerHeight || 768) - pad * 2)}px`;
+          sub.style.overflowY = "auto";
+        };
+        wrap.addEventListener("mouseenter", () => {
+          wrap.classList.add("is-open");
+          positionSub();
+        });
+        wrap.addEventListener("mouseleave", () => {
+          wrap.classList.remove("is-open");
+        });
+        trigger.addEventListener("click", (event) => {
+          event.preventDefault();
+          const open = wrap.classList.toggle("is-open");
+          if (open) positionSub();
+        });
+
+        wrap.appendChild(trigger);
+        wrap.appendChild(sub);
+        menu.appendChild(wrap);
+        continue;
+      }
       const button = document.createElement("button");
       button.type = "button";
       button.setAttribute("role", "menuitem");
@@ -454,7 +525,7 @@ function showMenu(x: number, y: number, state: SavedState) {
       button.addEventListener("click", (event) => {
         event.preventDefault();
         hideMenu();
-        item.onSelect();
+        item.onSelect?.();
       });
       menu.appendChild(button);
     }

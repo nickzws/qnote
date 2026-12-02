@@ -1,0 +1,611 @@
+/* ==========================================================================
+   Open-Artifact Aesthetic & Motion Layer — Desktop (macOS)
+   Grounded in JimLiu/open-artifact design & motion craft:
+   warm paper sidebar vs clean canvas, 0.5px hairline ring shadows,
+   frosted translucent chrome, deterministic spring curves, zero layout bloat.
+   ========================================================================== */
+
+:root {
+  --oa-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --oa-ease-pop: cubic-bezier(0.2, 0.7, 0.3, 1);
+  --oa-ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --oa-ring-subtle: 0 0 0 0.5px rgba(15, 23, 42, 0.09);
+  --oa-card-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.055),
+    0 1px 2px rgba(11, 11, 11, 0.035),
+    0 3px 10px -3px rgba(11, 11, 11, 0.05);
+  --oa-card-shadow-hover:
+    0 0 0 1px color-mix(in srgb, var(--accent) 26%, rgba(15, 23, 42, 0.08)),
+    0 8px 20px -8px rgba(15, 23, 42, 0.12),
+    0 2px 6px rgba(15, 23, 42, 0.04);
+  --oa-popup-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.08),
+    0 12px 34px -8px rgba(15, 23, 42, 0.18),
+    0 3px 8px rgba(15, 23, 42, 0.06);
+  --oa-tab-shadow:
+    0 0 0 0.5px rgba(15, 23, 42, 0.1),
+    0 1px 3px rgba(15, 23, 42, 0.07);
+}
+
+:root[data-theme="craft-pure"] {
+  --panel: #f5f4f0;
+  --bg-panel: #f5f4f0;
+  --paper: #f8f7f4;
+  --bg-paper: #f8f7f4;
+  --screen-bg: #f6f5f1;
+  --border: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.12);
+}
+
+:root[data-theme="craft-dark"] {
+  --oa-ring-subtle: 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+  --oa-card-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.065),
+    0 2px 6px rgba(0, 0, 0, 0.24);
+  --oa-card-shadow-hover:
+    0 0 0 1px color-mix(in srgb, var(--accent) 36%, rgba(255, 255, 255, 0.1)),
+    0 10px 24px -8px rgba(0, 0, 0, 0.45);
+  --oa-popup-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.1),
+    0 18px 44px -8px rgba(0, 0, 0, 0.62);
+  --oa-tab-shadow:
+    0 0 0 0.5px rgba(255, 255, 255, 0.12),
+    0 1px 4px rgba(0, 0, 0, 0.4);
+}
+
+/* ----- Keyframes ----- */
+@keyframes oa-surface-enter {
+  from {
+    opacity: 0.84;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes oa-card-stagger {
+  from {
+    opacity: 0;
+    transform: translateY(7px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes oa-tab-in {
+  from {
+    opacity: 0.55;
+    transform: translateY(2px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes oa-popup-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes oa-bubble-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 5px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes oa-check-pop {
+  0% {
+    transform: scale(0.86);
+  }
+  55% {
+    transform: scale(1.14);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* ----- Sidebar Warm Tactile Surface & Navigation Rhythm ----- */
+.sidebar,
+.qj-doc-panel {
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.library,
+.note,
+.qj-nav-row,
+.tree-note-btn {
+  transition:
+    background-color 0.16s var(--oa-ease-spring),
+    color 0.15s ease,
+    box-shadow 0.16s ease,
+    transform 0.14s var(--oa-ease-spring);
+}
+
+.note:hover:not(.active),
+.qj-nav-row:hover:not(.active),
+.tree-note-btn:hover:not(.active) {
+  background: color-mix(in srgb, var(--ink) 4.8%, transparent);
+}
+
+.note:active,
+.qj-nav-row:active,
+.tree-note-btn:active,
+.library:active {
+  transform: scale(0.988);
+}
+
+.note.active,
+.tree-note-btn.active {
+  background: var(--card);
+  color: var(--ink);
+  font-weight: 500;
+  box-shadow: var(--oa-ring-subtle), 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.tree-note-right-open,
+.qj-brand-search,
+.qj-brand-collapse-btn,
+.qj-collapse-btn,
+.qj-sidebar-expand {
+  transition:
+    opacity 0.16s var(--oa-ease-spring),
+    background-color 0.15s ease,
+    color 0.15s ease,
+    transform 0.14s var(--oa-ease-spring);
+}
+
+.qj-brand-search:active,
+.qj-brand-collapse-btn:active,
+.qj-collapse-btn:active,
+.qj-sidebar-expand:active {
+  transform: scale(0.93);
+}
+
+/* ----- Open-Artifact Tab Bar & Frosted Sticky Headers ----- */
+.qj-tabs-bar {
+  background: var(--screen-bg);
+  border-bottom: 1px solid var(--border);
+  padding-top: 6px;
+  padding-bottom: 5px;
+}
+
+.qj-main-column > .qj-tabs-bar {
+  background: var(--screen-bg);
+}
+
+.qj-tab-item {
+  border-radius: 8px;
+  animation: oa-tab-in 0.18s var(--oa-ease-spring);
+  transition:
+    background-color 0.16s var(--oa-ease-spring),
+    color 0.15s ease,
+    box-shadow 0.18s var(--oa-ease-spring),
+    transform 0.14s var(--oa-ease-spring);
+}
+
+.qj-tab-item:hover:not(.active) {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.qj-tab-item:active {
+  transform: scale(0.98);
+}
+
+.qj-tab-item.active {
+  background: var(--card);
+  box-shadow: var(--oa-tab-shadow);
+}
+
+.qj-tab-item.active::after {
+  bottom: 1px;
+  height: 2px;
+  opacity: 0.9;
+  transition: opacity 0.2s ease, transform 0.2s var(--oa-ease-spring);
+}
+
+.document-bar,
+.qj-note-doc > .document-bar {
+  background: color-mix(in srgb, var(--card) 86%, transparent);
+  backdrop-filter: blur(16px) saturate(1.25);
+  -webkit-backdrop-filter: blur(16px) saturate(1.25);
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.actions > button,
+.outline-menu > button,
+.qj-qa-collapse-all-btn,
+.qj-tape-trigger-btn,
+.qj-format-btn {
+  transition:
+    background-color 0.16s var(--oa-ease-spring),
+    color 0.15s ease,
+    border-color 0.16s ease,
+    transform 0.12s var(--oa-ease-spring);
+}
+
+.actions > button:active,
+.outline-menu > button:active,
+.qj-qa-collapse-all-btn:active,
+.qj-tape-trigger-btn:active,
+.qj-format-btn:active {
+  transform: scale(0.965);
+}
+
+/* ----- Paper Canvas & View Transitions ----- */
+.qj-note-doc {
+  border: 0;
+  box-shadow: var(--oa-card-shadow);
+  animation: oa-surface-enter 0.22s var(--oa-ease-spring);
+  transition: box-shadow 0.22s var(--oa-ease-spring);
+}
+
+.home-dir-container,
+.dir-page,
+.qj-qa-compare-shell,
+.recite-card,
+.qj-daily-hub-inner,
+.qj-tasks-wrap {
+  animation: oa-surface-enter 0.22s var(--oa-ease-spring);
+}
+
+.paper-title {
+  letter-spacing: -0.025em;
+}
+
+.prose h1 {
+  letter-spacing: -0.02em;
+}
+
+.prose h2 {
+  letter-spacing: -0.015em;
+}
+
+.prose h3 {
+  letter-spacing: -0.01em;
+}
+
+.prose :not(pre) > code {
+  border-radius: 5px;
+  padding: 0.12em 0.38em;
+  box-shadow: inset 0 0 0 0.5px rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme="craft-dark"] .prose :not(pre) > code {
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+}
+
+.prose a {
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2.5px;
+  transition: color 0.14s ease, opacity 0.14s ease;
+}
+
+.prose ul[data-type="taskList"] input[type="checkbox"]:checked {
+  animation: oa-check-pop 0.22s var(--oa-ease-pop);
+}
+
+/* ----- Elevated Cards & Staggered Reveal ----- */
+.home-chapter-card,
+.dir-card,
+.dir-folder-card,
+.page-card-row,
+.qa-block,
+.qj-suiji-card,
+.qj-hub-card,
+.qj-task-group-card,
+.qj-qa-compare-item {
+  border-color: transparent;
+  box-shadow: var(--oa-card-shadow);
+  transition:
+    transform 0.2s var(--oa-ease-pop),
+    box-shadow 0.2s var(--oa-ease-spring),
+    background-color 0.16s ease,
+    border-color 0.18s ease;
+}
+
+:root:not([data-theme="craft-dark"]) .home-chapter-card {
+  background: var(--card);
+}
+
+.home-chapter-card:hover,
+.dir-card:hover,
+.dir-folder-card:hover,
+.page-card-row:hover,
+.qj-suiji-card:hover,
+.qj-hub-card:hover,
+.qj-qa-compare-item:hover {
+  box-shadow: var(--oa-card-shadow-hover);
+  transform: translateY(-1.5px);
+}
+
+.dir-folder-card:active,
+.page-card-row:active,
+.qj-qa-compare-item:active {
+  transform: translateY(0) scale(0.99);
+}
+
+.home-chapter-list > .home-chapter-card:nth-child(-n + 8),
+.dir-list > .dir-card:nth-child(-n + 8),
+.dir-subfolders > .dir-folder-card:nth-child(-n + 8) {
+  animation: oa-card-stagger 0.28s var(--oa-ease-spring) backwards;
+}
+
+.home-chapter-list > .home-chapter-card:nth-child(2),
+.dir-list > .dir-card:nth-child(2),
+.dir-subfolders > .dir-folder-card:nth-child(2) {
+  animation-delay: 24ms;
+}
+.home-chapter-list > .home-chapter-card:nth-child(3),
+.dir-list > .dir-card:nth-child(3),
+.dir-subfolders > .dir-folder-card:nth-child(3) {
+  animation-delay: 48ms;
+}
+.home-chapter-list > .home-chapter-card:nth-child(4),
+.dir-list > .dir-card:nth-child(4),
+.dir-subfolders > .dir-folder-card:nth-child(4) {
+  animation-delay: 72ms;
+}
+.home-chapter-list > .home-chapter-card:nth-child(n + 5),
+.dir-list > .dir-card:nth-child(n + 5),
+.dir-subfolders > .dir-folder-card:nth-child(n + 5) {
+  animation-delay: 96ms;
+}
+
+/* QA Card Focus & Memory Tape Tactile Motion (方案 B：极简纯白轻卡片，去灰头、去厚蓝框) */
+.qa-block {
+  border-color: var(--hairline, rgba(15, 23, 42, 0.07));
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.qa-block:hover {
+  border-color: var(--border-strong, rgba(15, 23, 42, 0.12));
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
+}
+
+.qa-block:focus-within {
+  border-color: rgba(15, 23, 42, 0.15);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+}
+
+.qa-block-head {
+  background: transparent;
+}
+
+.qa-answer-toggle,
+.qa-step-btn {
+  transition:
+    background-color 0.16s var(--oa-ease-spring),
+    border-color 0.16s ease,
+    color 0.16s ease,
+    opacity 0.16s ease,
+    transform 0.14s var(--oa-ease-spring);
+}
+
+.qa-answer-toggle:active,
+.qa-step-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.qj-memory-tape {
+  transition:
+    background-color 0.18s var(--oa-ease-spring),
+    color 0.16s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    transform 0.16s var(--oa-ease-pop);
+}
+
+.qj-memory-tape[data-memory-tape="cover"]:hover,
+.qj-memory-tape[data-memory-tape="cloze"]:hover {
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+/* ----- Floating Glass Toolbars, Menus & Popovers ----- */
+.qj-bubble-toolbar,
+.qj-formula-popover,
+.qj-format-popover,
+.qj-app-context-menu,
+.qj-review-mask-popover,
+.qj-tape-quick-menu,
+.insert-menu,
+.qj-lib-popover,
+.qj-tag-picker,
+.qj-folder-context-menu,
+.qj-table-menu {
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  backdrop-filter: blur(20px) saturate(1.3);
+  -webkit-backdrop-filter: blur(20px) saturate(1.3);
+  border-color: transparent !important;
+  box-shadow: var(--oa-popup-shadow) !important;
+}
+
+.qj-bubble-toolbar,
+.qj-formula-popover {
+  animation: oa-bubble-in 0.18s var(--oa-ease-spring);
+}
+
+.qj-format-popover,
+.qj-review-mask-popover,
+.qj-app-context-menu,
+.qj-lib-popover,
+.qj-tag-picker,
+.insert-menu {
+  animation: oa-popup-in 0.18s var(--oa-ease-spring);
+}
+
+.qj-bubble-actions button,
+.qj-app-context-menu button {
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease,
+    transform 0.12s var(--oa-ease-spring);
+}
+
+.qj-bubble-actions button:active,
+.qj-app-context-menu button:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.qj-dialog {
+  border-color: transparent;
+  box-shadow: var(--oa-popup-shadow);
+  animation: oa-popup-in 0.24s var(--oa-ease-spring);
+}
+
+.qj-dialog-btn,
+.qj-btn-primary,
+.qj-btn-secondary {
+  transition:
+    background-color 0.15s ease,
+    filter 0.15s ease,
+    transform 0.12s var(--oa-ease-spring);
+}
+
+.qj-dialog-btn:active:not(:disabled),
+.qj-btn-primary:active,
+.qj-btn-secondary:active {
+  transform: scale(0.97);
+}
+
+/* Save indicator pulse */
+.save-pill {
+  transition:
+    background-color 0.2s ease,
+    color 0.2s ease,
+    transform 0.2s var(--oa-ease-spring);
+}
+
+/* ----- Global Foundation: Scales, Selection, Scroll, Focus, Controls ----- */
+:root {
+  --oa-radius-xs: 4px;
+  --oa-radius-sm: 6px;
+  --oa-radius-md: 8px;
+  --oa-radius-lg: 12px;
+  --oa-space-1: 4px;
+  --oa-space-2: 8px;
+  --oa-space-3: 12px;
+  --oa-space-4: 16px;
+  --oa-space-5: 20px;
+  --oa-dur-1: 0.12s;
+  --oa-dur-2: 0.18s;
+  --oa-dur-3: 0.26s;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: inherit;
+}
+
+/* 细滚动条：静止时几乎隐形，悬停加深，避免打断阅读 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink) 16%, transparent) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--ink) 14%, transparent);
+  background-clip: content-box;
+  border: 2.5px solid transparent;
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--ink) 28%, transparent);
+}
+
+/* 键盘焦点统一：不改变既有组件自定义的 focus 样式（:where 优先级为 0） */
+:where(button, a, input, select, textarea, [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 52%, transparent);
+  outline-offset: 2px;
+}
+
+/* 表单控件：过渡与禁用态统一，具体组件的边框样式仍可覆盖 */
+:where(
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    textarea,
+    select
+  ) {
+  transition:
+    border-color var(--oa-dur-2) ease,
+    box-shadow var(--oa-dur-2) ease,
+    background-color var(--oa-dur-2) ease;
+}
+
+:where(input, textarea, select):hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--border-strong) 88%, transparent);
+}
+
+:where(input, textarea, select):disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+:where(input, textarea)::placeholder {
+  color: var(--faint);
+  opacity: 1;
+}
+
+/* 排版：标题断行平衡、正文避免孤字，中文字距保持默认 */
+.paper-title,
+.prose h1,
+.prose h2,
+.prose h3 {
+  text-wrap: balance;
+}
+
+.prose p,
+.prose li,
+.prose blockquote {
+  text-wrap: pretty;
+}
+
+.prose table {
+  font-variant-numeric: tabular-nums;
+}
+
+.prose img {
+  border-radius: var(--oa-radius-md);
+}
+
+/* 轻提示进场：与弹层共用弹簧曲线，避免突兀弹出 */
+.qj-suiji-toast {
+  animation: oa-popup-in var(--oa-dur-2) var(--oa-ease-spring);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

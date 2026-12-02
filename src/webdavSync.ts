@@ -14,7 +14,7 @@ import {
   readNote,
   writeAndroidNote,
 } from "./storage";
-import { isOpenNoteDirty } from "./openNotesRegistry";
+import { flushAllOpenNotes, isOpenNoteDirty } from "./openNotesRegistry";
 import {
   loadSyncBase,
   saveSyncBase,
@@ -144,6 +144,17 @@ export function loadDirtyQueue(root: string): string[] {
   }
 }
 
+function emitDirtyChanged(root: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent("qingji-dirty-changed", { detail: { root } }),
+    );
+  } catch {
+    /* ignore */
+  }
+}
+
 export function markSyncDirty(root: string, relPath: string): void {
   if (!root || !relPath) return;
   const normalized = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
@@ -153,6 +164,7 @@ export function markSyncDirty(root: string, relPath: string): void {
     if (!prev.includes(normalized)) {
       prev.push(normalized);
       localStorage.setItem(dirtyStorageKey(root), JSON.stringify(prev));
+      emitDirtyChanged(root);
     }
   } catch {
     // ignore
@@ -164,8 +176,12 @@ export function clearDirtyPaths(root: string, paths: Iterable<string>): void {
   const removeSet = new Set(Array.from(paths));
   if (removeSet.size === 0) return;
   try {
-    const next = loadDirtyQueue(root).filter((p) => !removeSet.has(p));
-    localStorage.setItem(dirtyStorageKey(root), JSON.stringify(next));
+    const prev = loadDirtyQueue(root);
+    const next = prev.filter((p) => !removeSet.has(p));
+    if (next.length !== prev.length) {
+      localStorage.setItem(dirtyStorageKey(root), JSON.stringify(next));
+      emitDirtyChanged(root);
+    }
   } catch {
     // ignore
   }
@@ -537,6 +553,8 @@ export async function runWebDavSync(params: {
   config: WebDavSyncConfig;
   mode?: SyncMode;
   forceFullScan?: boolean;
+  /** true 时跳过全盘目录扫描，仅推送 dirtyQueue 改动并按云端 ETag 增量拉取 */
+  fastDelta?: boolean;
   onProgress?: (label: string) => void;
   onProgressDetail?: (detail: SyncProgressDetail) => void;
 }): Promise<SyncResult> {
@@ -546,6 +564,7 @@ export async function runWebDavSync(params: {
     config,
     mode = "sync",
     forceFullScan = false,
+    fastDelta = false,
     onProgress,
     onProgressDetail,
   } = params;
@@ -575,6 +594,10 @@ export async function runWebDavSync(params: {
       percent: Math.max(0, Math.min(100, Math.round(percent))),
     });
   };
+
+  if (mode !== "restore") {
+    await flushAllOpenNotes(root);
+  }
 
   const now = Date.now();
   const manifest = loadSyncManifest(root);
@@ -616,41 +639,80 @@ export async function runWebDavSync(params: {
     }
   }
 
-  // 2. 获取本地文件元数据列表（仅列目录元数据，不读正文！）
-  const [localNotes, localAssets] = await Promise.all([
-    listNotes(android, root, { includeTaskFiles: true }),
-    listLocalAssetsSafe(android, root),
-  ]);
+  // 2. 判定是否可走「跳过全盘扫描」的极速增量通道（仅读 dirtyQueue + 云端索引差异）
+  const canSkipLocalScan =
+    fastDelta &&
+    mode === "sync" &&
+    !forceFullScan &&
+    shouldTryFastIndex &&
+    (remoteUnchanged304 || remoteIndex !== null);
+
+  let localNotes: Array<{ path: string; modifiedMs?: number }> = [];
+  let localAssets: LocalAssetInfo[] = [];
+
+  if (!canSkipLocalScan) {
+    [localNotes, localAssets] = await Promise.all([
+      listNotes(android, root, { includeTaskFiles: true }),
+      listLocalAssetsSafe(android, root),
+    ]);
+  }
 
   const localNoteByPath = new Map<string, { modifiedMs?: number }>();
   for (const n of localNotes) {
     localNoteByPath.set(n.path, { modifiedMs: n.modifiedMs });
   }
   const localAssetByPath = new Map<string, LocalAssetInfo>();
-  for (const a of localAssets) {
-    localAssetByPath.set(a.path, a);
+  if (canSkipLocalScan) {
+    for (const [p, entry] of Object.entries(manifest)) {
+      if (isSyncableAssetPath(p)) {
+        localAssetByPath.set(p, {
+          path: p,
+          size: 0,
+          modifiedMs: entry.localMtime || entry.syncedAt || 0,
+        });
+      }
+    }
+  } else {
+    for (const a of localAssets) {
+      localAssetByPath.set(a.path, a);
+    }
+  }
+
+  // 清理已不存在于本地的过期脏路径（如已删除或重命名的笔记），避免状态点永久停留在黄色
+  if (!canSkipLocalScan) {
+    for (const p of dirtyList) {
+      if (!localNoteByPath.has(p) && !localAssetByPath.has(p)) {
+        syncedDirtyPaths.add(p);
+      }
+    }
   }
 
   // 3. 判定本地哪些笔记真的需要读取正文（脏队列 / 新文件 / modifiedMs 变化 / 无缓存 mtime）
   const localNotesToRead: string[] = [];
-  for (const note of localNotes) {
-    const prev = manifest[note.path];
-    const hasReliableMtime =
-      typeof note.modifiedMs === "number" &&
-      note.modifiedMs > 0 &&
-      typeof prev?.localMtime === "number" &&
-      prev.localMtime > 0;
-    const mtimeChanged = hasReliableMtime
-      ? note.modifiedMs !== prev!.localMtime
-      : true;
-    if (
-      dirtySet.has(note.path) ||
-      !prev ||
-      mtimeChanged ||
-      forceFullScan ||
-      mode === "restore"
-    ) {
-      localNotesToRead.push(note.path);
+  if (canSkipLocalScan) {
+    for (const p of dirtyList) {
+      if (!isSyncableAssetPath(p)) localNotesToRead.push(p);
+    }
+  } else {
+    for (const note of localNotes) {
+      const prev = manifest[note.path];
+      const hasReliableMtime =
+        typeof note.modifiedMs === "number" &&
+        note.modifiedMs > 0 &&
+        typeof prev?.localMtime === "number" &&
+        prev.localMtime > 0;
+      const mtimeChanged = hasReliableMtime
+        ? note.modifiedMs !== prev!.localMtime
+        : true;
+      if (
+        dirtySet.has(note.path) ||
+        !prev ||
+        mtimeChanged ||
+        forceFullScan ||
+        mode === "restore"
+      ) {
+        localNotesToRead.push(note.path);
+      }
     }
   }
 
@@ -662,7 +724,9 @@ export async function runWebDavSync(params: {
     dirtySet.size === 0 &&
     newLocalAssets.length === 0
   ) {
-    const unchangedCount = localNotes.length;
+    const unchangedCount = canSkipLocalScan
+      ? Object.keys(manifest).filter((p) => !isSyncableAssetPath(p)).length
+      : localNotes.length;
     const summary = `已是最新（${unchangedCount} 篇）`;
     saveWebDavConfig(root, {
       ...config,
@@ -685,13 +749,24 @@ export async function runWebDavSync(params: {
     string,
     { content?: string; hash: string; modifiedMs?: number }
   >();
-  for (const note of localNotes) {
-    const prev = manifest[note.path];
-    if (prev && !localNotesToRead.includes(note.path)) {
-      localMap.set(note.path, {
-        hash: prev.localHash,
-        modifiedMs: note.modifiedMs,
-      });
+  if (canSkipLocalScan) {
+    for (const [p, prev] of Object.entries(manifest)) {
+      if (!isSyncableAssetPath(p) && !dirtySet.has(p)) {
+        localMap.set(p, {
+          hash: prev.localHash,
+          modifiedMs: prev.localMtime,
+        });
+      }
+    }
+  } else {
+    for (const note of localNotes) {
+      const prev = manifest[note.path];
+      if (prev && !localNotesToRead.includes(note.path)) {
+        localMap.set(note.path, {
+          hash: prev.localHash,
+          modifiedMs: note.modifiedMs,
+        });
+      }
     }
   }
   const readTotal = localNotesToRead.length;
@@ -767,9 +842,15 @@ export async function runWebDavSync(params: {
     }
   }
 
+  // 优先上传本地 dirtyQueue 改动（Fast Push），再拉取云端增量（Delta Pull）
   const allPaths = Array.from(
     new Set([...localMap.keys(), ...remoteNoteMap.keys()]),
-  ).sort();
+  ).sort((a, b) => {
+    const aDirty = dirtySet.has(a) ? 0 : 1;
+    const bDirty = dirtySet.has(b) ? 0 : 1;
+    if (aDirty !== bDirty) return aDirty - bDirty;
+    return a.localeCompare(b);
+  });
   const totalPaths = allPaths.length;
 
   let uploaded = 0;
@@ -867,8 +948,9 @@ export async function runWebDavSync(params: {
       // 3. 本地与云端均存在
       if (local && remote) {
         const rSig = remoteSignature(remote);
+        const contentChanged = !prev || prev.localHash !== local.hash;
         const localChanged =
-          !prev || prev.localHash !== local.hash || dirtySet.has(relPath);
+          contentChanged || (mode === "upload" && dirtySet.has(relPath));
         const remoteChanged = usedFastIndex
           ? Boolean(remote.etag && remote.etag !== prev?.localHash && remote.etag !== prev?.remoteEtag)
           : !prev || prev.remoteEtag !== rSig;
@@ -939,6 +1021,9 @@ export async function runWebDavSync(params: {
               localMtime: local.modifiedMs,
             };
             manifestDirty = true;
+          }
+          if (dirtySet.has(relPath)) {
+            syncedDirtyPaths.add(relPath);
           }
           unchanged++;
           continue;
@@ -1063,10 +1148,13 @@ export async function runWebDavSync(params: {
             syncedAt: now,
             localMtime: localAsset.modifiedMs,
           };
+          syncedDirtyPaths.add(assetPath);
           manifestDirty = true;
           remoteIndexDirty = true;
           uploaded++;
         }
+      } else if (localAsset && remoteAsset && dirtySet.has(assetPath)) {
+        syncedDirtyPaths.add(assetPath);
       } else if (!localAsset && remoteAsset && mode !== "upload") {
         report("transferring", `下载图片 ${assetPath.split("/").pop() || assetPath}`, 1, 1, 95);
         try {

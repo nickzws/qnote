@@ -56,3 +56,29 @@ export async function flushOpenNote(
   }
   return !entry.isDirty();
 }
+
+/**
+ * 同步前冲刷当前笔记库下所有打开且有未落盘改动的笔记，确保本地内容最新。
+ */
+export async function flushAllOpenNotes(root: string): Promise<void> {
+  if (!root) return;
+  const prefix = `${root}::`;
+  const tasks: Promise<void>[] = [];
+  for (const [id, entry] of openNotes.entries()) {
+    if (!id.startsWith(prefix)) continue;
+    try {
+      if (entry.isDirty() && entry.flush) {
+        tasks.push(
+          Promise.resolve(entry.flush()).catch(() => {
+            /* ignore flush errors; isOpenNoteDirty will still guard */
+          }),
+        );
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
+  }
+}

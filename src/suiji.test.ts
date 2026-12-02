@@ -41,7 +41,7 @@ import {
   serializeSuijiDay,
   type SuijiDayGroup,
 } from "./suiji";
-import { suijiPlainText } from "./suijiShareImage";
+import { paginateShareFlow, suijiPlainText } from "./suijiShareImage";
 
 describe("Suiji tag collection and aggregation summary", () => {
   beforeEach(() => {
@@ -287,6 +287,57 @@ describe("Suiji tag collection and aggregation summary", () => {
         stripTags: false,
       }),
     ).toBe("小标题\n加粗 和 code\n#灵感");
+  });
+
+  it("长图分页按高度装页，且不丢任何一行", () => {
+    // 空内容不分页
+    expect(paginateShareFlow([], 1000, 0)).toEqual([]);
+
+    // 一页装得下就只分一页
+    expect(
+      paginateShareFlow(
+        [{ height: 50 }, { height: 50 }, { height: 50 }],
+        1000,
+        300,
+      ),
+    ).toEqual([3]);
+
+    // 200 行 × 50px：每页都要扣 300px 固定高度，每页装 14 行
+    const counts = paginateShareFlow(
+      Array.from({ length: 200 }, () => ({ height: 50 })),
+      1000,
+      300,
+    );
+    expect(counts.slice(0, -1).every((n) => n === 14)).toBe(true);
+    expect(counts[counts.length - 1]).toBe(4);
+    expect(counts.reduce((sum, n) => sum + n, 0)).toBe(200);
+
+    // 首页额外扣掉引文高度
+    expect(
+      paginateShareFlow(
+        Array.from({ length: 20 }, () => ({ height: 50 })),
+        1000,
+        300,
+        150,
+      ),
+    ).toEqual([11, 9]);
+
+    // 区块首项只在当页计一次额外高度，换页后重新计入
+    const withSection = [
+      { height: 50 },
+      { height: 150, sectionExtra: 100 },
+    ];
+    expect(paginateShareFlow(withSection, 300, 0)).toEqual([2]);
+    expect(paginateShareFlow(withSection, 290, 0)).toEqual([1, 1]);
+
+    // 单个单元超过整页预算时也独占一页，保证内容不被丢弃
+    expect(
+      paginateShareFlow(
+        [{ height: 3000 }, { height: 50 }, { height: 50 }],
+        1000,
+        0,
+      ),
+    ).toEqual([1, 2]);
   });
 
   it("碎碎念置顶标记可以解析并原样序列化", () => {

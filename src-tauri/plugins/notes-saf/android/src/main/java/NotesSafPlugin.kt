@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import android.util.Base64
 import androidx.activity.result.ActivityResult
 import androidx.documentfile.provider.DocumentFile
@@ -399,6 +400,44 @@ class NotesSafPlugin(private val activity: Activity) : Plugin(activity) {
                 out.flush()
             } ?: throw Exception("写入图片失败：$fileName")
             JSObject().put("ok", true)
+        }
+    }
+
+    @Command fun saveImageToGallery(invoke: Invoke) {
+        val args = invoke.parseArgs(PathArgs::class.java)
+        thread {
+            try {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    throw Exception("系统版本过低，请长按图片手动保存")
+                }
+                val raw = Base64.decode(args.data, Base64.DEFAULT)
+                val fileName = args.name.ifBlank { "轻记闪念-${System.currentTimeMillis()}.png" }
+                val resolver = activity.contentResolver
+                val pending = android.content.ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/轻记")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, pending)
+                    ?: throw Exception("无法在相册中创建图片")
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        out.write(raw)
+                        out.flush()
+                    } ?: throw Exception("写入相册失败")
+                    val done = android.content.ContentValues().apply {
+                        put(MediaStore.Images.Media.IS_PENDING, 0)
+                    }
+                    resolver.update(uri, done, null, null)
+                } catch (e: Exception) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw e
+                }
+                activity.runOnUiThread { invoke.resolve(JSObject().put("ok", true).put("uri", uri.toString())) }
+            } catch (e: Exception) {
+                activity.runOnUiThread { invoke.reject("保存到相册失败：${e.message}") }
+            }
         }
     }
 

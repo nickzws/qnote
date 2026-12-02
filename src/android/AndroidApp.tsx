@@ -26,11 +26,14 @@ import {
   ListTree,
   Lock,
   MessageSquare,
+  MoreHorizontal,
   Plus,
   Search,
   Shuffle,
+  SlidersHorizontal,
   Sparkles,
   Tag,
+  Trash2,
   Underline as UnderlineIcon,
   Unlock,
   User,
@@ -50,11 +53,12 @@ import { SyncFloatingToast } from "../components/SyncFloatingToast";
 import {
   formatSyncClock,
   isSyncConfigReady,
+  loadDirtyQueue,
   loadWebDavConfig,
-  markSyncDirty,
 } from "../webdavSync";
 import {
   clearSyncUnreadBadge,
+  enqueueNoteSync,
   getSyncSnapshot,
   scheduleForegroundSyncCheck,
   startBackgroundWebDavSync,
@@ -121,6 +125,7 @@ import { AndroidFilesView } from "./AndroidFilesView";
 import { useAndroidScrollSync } from "./scrollSync";
 import { isAndroidWebPreview, MOCK_ANDROID_ROOT } from "./mockStorage";
 import "./android.css";
+import "../openArtifactMobile.css";
 
 const EditorPane = lazy(() => import("../EditorPane"));
 
@@ -249,6 +254,8 @@ export function AndroidApp() {
   // Create bottom sheet
   const [createOpen, setCreateOpen] = useState(false);
   const [createError, setCreateError] = useState("");
+  const [noteMoreOpen, setNoteMoreOpen] = useState(false);
+  const [noteDeleteConfirm, setNoteDeleteConfirm] = useState(false);
 
   // Suiji state
   const [suijiFilter, setSuijiFilter] = useState<SuijiFilterState>({
@@ -518,62 +525,34 @@ export function AndroidApp() {
         });
       }
     };
+    const onSyncCompleted = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ root?: string }>).detail;
+      if (detail?.root && detail.root !== root) return;
+      noteCacheRef.current.clear();
+      void refreshTree(root);
+      setLibraryVersion((v) => v + 1);
+    };
     document.addEventListener("visibilitychange", onForeground);
+    window.addEventListener("qingji-sync-completed", onSyncCompleted);
     return () => {
       if (syncTimer !== null) window.clearTimeout(syncTimer);
       document.removeEventListener("visibilitychange", onForeground);
+      window.removeEventListener("qingji-sync-completed", onSyncCompleted);
     };
   }, [root, refreshTree]);
 
-  /* ---------------- 手机端上下滑动 → 保存 / 云同步 ---------------- */
+  /* ---------------- 手机端上下滑动 → 仅本地落盘（云同步统一走 15s 防抖队列） ---------------- */
 
-  const scrollSyncCooldownRef = useRef(0);
   const pendingEditorScrollSyncRef = useRef(false);
-
-  const triggerScrollWebDavSync = useCallback(() => {
-    if (!root) return;
-    const now = Date.now();
-    const syncSnapshot = getSyncSnapshot();
-    if (syncSnapshot.activeTask) return;
-    // 手动/冷启动同步刚结束也不重复请求，统一走冷却窗口
-    const lastActivity = Math.max(
-      scrollSyncCooldownRef.current,
-      syncSnapshot.lastCompletedAt,
-    );
-    if (now - lastActivity < SCROLL_SYNC_COOLDOWN_MS) return;
-    const cfg = loadWebDavConfig(root);
-    if (!cfg.connected || !cfg.username || !cfg.password) return;
-    scrollSyncCooldownRef.current = now;
-    void startBackgroundWebDavSync({
-      android: true,
-      root,
-      config: cfg,
-      mode: "sync",
-      silent: true,
-      onSynced: () => {
-        // 滑动同步只刷新文件树与缓存，不 remount 当前页，避免把阅读位置顶回顶部
-        noteCacheRef.current.clear();
-        void refreshTree(root);
-      },
-    }).catch(() => {
-      /* 失败由全局同步胶囊与通知提示 */
-    });
-  }, [root, refreshTree]);
 
   const handlePageScrollEnd = useCallback(() => {
     if (!root) return;
     if (overlayRef.current.kind === "note") {
-      // 已经干净时直接查云端；有未保存内容时先落盘，等 onSaveSettled 再同步
-      if (noteSaveStatusRef.current === "已保存") {
-        triggerScrollWebDavSync();
-        return;
-      }
+      if (noteSaveStatusRef.current === "已保存") return;
       pendingEditorScrollSyncRef.current = true;
       setSaveSignal((s) => s + 1);
-      return;
     }
-    triggerScrollWebDavSync();
-  }, [root, triggerScrollWebDavSync]);
+  }, [root]);
 
   useAndroidScrollSync({
     enabled: Boolean(root),
@@ -582,17 +561,15 @@ export function AndroidApp() {
 
   const handleSaveSettled = useCallback(
     (saved: boolean, wrote: boolean) => {
-      if (!pendingEditorScrollSyncRef.current) return;
       pendingEditorScrollSyncRef.current = false;
       if (!saved) return;
       const current = overlayRef.current;
       if (wrote && current.kind === "note") {
-        // 明确标脏，避免文件系统 mtime 粒度导致刚保存的内容漏同步
-        markSyncDirty(root, current.note.path);
+        // 笔记落盘后统一纳入 15s 防抖自动云同步队列（与 Mac 端一致）
+        enqueueNoteSync(true, root, current.note.path);
       }
-      triggerScrollWebDavSync();
     },
-    [root, triggerScrollWebDavSync],
+    [root],
   );
 
   const handlePickLibrary = async () => {
@@ -984,6 +961,9 @@ export function AndroidApp() {
               className="and-back-btn"
               onClick={() => {
                 setOutlineOpen(false);
+                setMaskSheetOpen(false);
+                setNoteMoreOpen(false);
+                setNoteDeleteConfirm(false);
                 setMobileLocked(false);
                 if (prevEntry) {
                   setNoteStack((s) => s.slice(0, -1));
@@ -996,9 +976,9 @@ export function AndroidApp() {
                   setOverlay({ kind: "none" });
                 }
               }}
+              aria-label="返回"
             >
-              <ChevronLeft size={18} />
-              <span>返回</span>
+              <ChevronLeft size={20} />
             </button>
             <span
               className={
@@ -1020,7 +1000,7 @@ export function AndroidApp() {
                 {saveFlash ? (
                   <>
                     <Check size={13} />
-                    <span>已自动保存</span>
+                    <span>已存</span>
                   </>
                 ) : (
                   <span>
@@ -1041,32 +1021,10 @@ export function AndroidApp() {
               >
                 {mobileLocked ? <Lock size={15} /> : <Unlock size={15} />}
               </button>
-              <div
-                className="and-width-pill"
-                role="group"
-                aria-label="阅读宽度"
-              >
-                {(
-                  [
-                    ["narrow", "窄"],
-                    ["standard", "标准"],
-                    ["wide", "宽"],
-                  ] as const
-                ).map(([w, label]) => (
-                  <button
-                    key={w}
-                    type="button"
-                    className={contentWidth === w ? "active" : ""}
-                    onClick={() => handleWidthChange(w)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
               <button
                 type="button"
                 className={
-                  "and-outline-trigger " +
+                  "and-outline-trigger is-icon-only " +
                   (maskSheetOpen ||
                   tapeSettings.highlightMask !== "transparent" ||
                   tapeSettings.underlineMask !== "transparent"
@@ -1077,11 +1035,11 @@ export function AndroidApp() {
                 title="复习遮盖"
                 onClick={() => {
                   setOutlineOpen(false);
+                  setNoteMoreOpen(false);
                   setMaskSheetOpen((v) => !v);
                 }}
               >
                 <Layers size={15} />
-                <span>遮盖</span>
               </button>
               <button
                 type="button"
@@ -1092,11 +1050,29 @@ export function AndroidApp() {
                 title="文章目录"
                 onClick={() => {
                   setMaskSheetOpen(false);
+                  setNoteMoreOpen(false);
                   setOutlineOpen((v) => !v);
                 }}
               >
-                <ListTree size={16} />
+                <ListTree size={15} />
                 <span>目录</span>
+              </button>
+              <button
+                type="button"
+                className={
+                  "and-outline-trigger is-icon-only " +
+                  (noteMoreOpen ? "active" : "")
+                }
+                aria-label="更多设置与操作"
+                title="更多设置与操作"
+                onClick={() => {
+                  setMaskSheetOpen(false);
+                  setOutlineOpen(false);
+                  setNoteDeleteConfirm(false);
+                  setNoteMoreOpen((v) => !v);
+                }}
+              >
+                <MoreHorizontal size={16} />
               </button>
             </div>
           </div>
@@ -1416,6 +1392,168 @@ export function AndroidApp() {
             </div>
           )}
 
+          {noteMoreOpen && (
+            <div
+              className="and-sheet-backdrop"
+              role="dialog"
+              aria-modal="true"
+              aria-label="页面设置与操作"
+              onClick={() => {
+                setNoteMoreOpen(false);
+                setNoteDeleteConfirm(false);
+              }}
+            >
+              <div
+                className="and-sheet and-note-more-sheet"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="and-sheet-handle">
+                  <span />
+                </div>
+                <div className="and-sheet-head">
+                  <strong>
+                    <SlidersHorizontal size={15} /> 页面设置与操作
+                  </strong>
+                  <button
+                    type="button"
+                    className="and-sheet-close"
+                    aria-label="关闭页面设置"
+                    onClick={() => {
+                      setNoteMoreOpen(false);
+                      setNoteDeleteConfirm(false);
+                    }}
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+                <div className="and-note-more-body">
+                  <div className="and-note-more-row">
+                    <span className="and-note-more-label">阅读宽度</span>
+                    <div
+                      className="and-width-pill"
+                      role="group"
+                      aria-label="阅读宽度"
+                    >
+                      {(
+                        [
+                          ["narrow", "窄"],
+                          ["standard", "标准"],
+                          ["wide", "宽"],
+                        ] as const
+                      ).map(([w, label]) => (
+                        <button
+                          key={w}
+                          type="button"
+                          className={contentWidth === w ? "active" : ""}
+                          onClick={() => handleWidthChange(w)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="and-note-more-row">
+                    <span className="and-note-more-label">点击遮盖揭晓</span>
+                    <div
+                      className="and-width-pill"
+                      role="group"
+                      aria-label="点击遮盖揭晓方式"
+                    >
+                      {(
+                        [
+                          ["toggle", "两态"],
+                          ["ladder", "三阶"],
+                        ] as const
+                      ).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          className={
+                            tapeSettings.click === mode ? "active" : ""
+                          }
+                          onClick={() => saveTapeSettings({ click: mode })}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="and-note-more-divider" />
+                  {!noteDeleteConfirm ? (
+                    <button
+                      type="button"
+                      className="and-note-more-danger-btn"
+                      onClick={() => setNoteDeleteConfirm(true)}
+                    >
+                      <Trash2 size={15} />
+                      <span>删除当前笔记</span>
+                    </button>
+                  ) : (
+                    <div className="and-note-more-confirm">
+                      <span>确认删除「{overlay.note.name}」？此操作不可撤销</span>
+                      <div className="and-note-more-confirm-actions">
+                        <button
+                          type="button"
+                          className="and-note-more-cancel"
+                          onClick={() => setNoteDeleteConfirm(false)}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          className="and-note-more-delete-go"
+                          onClick={() => {
+                            const target = overlay.note;
+                            setNoteMoreOpen(false);
+                            setNoteDeleteConfirm(false);
+                            noteCacheRef.current.delete(target.path);
+                            setNotes((prev) =>
+                              prev.filter((item) => item.path !== target.path),
+                            );
+                            if (target.folder) {
+                              setFolderChildren((prev) => {
+                                const entry = prev[target.folder];
+                                if (!entry) return prev;
+                                return {
+                                  ...prev,
+                                  [target.folder]: {
+                                    ...entry,
+                                    notes: entry.notes.filter(
+                                      (item) => item.path !== target.path,
+                                    ),
+                                  },
+                                };
+                              });
+                            }
+                            setLibraryVersion((v) => v + 1);
+                            if (prevEntry) {
+                              setNoteStack((s) => s.slice(0, -1));
+                              setOverlay({
+                                kind: "note",
+                                note: prevEntry.note,
+                                data: prevEntry.data,
+                              });
+                            } else {
+                              setOverlay({ kind: "none" });
+                            }
+                            void deleteAndroidNote(root, target.path).catch(
+                              (e) => {
+                                setError(errorText(e));
+                                void refreshTree(root, target.folder);
+                              },
+                            );
+                          }}
+                        >
+                          确认删除
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {outlineOpen && (
             <div
               className="and-sheet-backdrop"
@@ -1483,10 +1621,10 @@ export function AndroidApp() {
             <button
               type="button"
               className="and-back-btn"
+              aria-label="返回"
               onClick={() => setOverlay({ kind: "none" })}
             >
-              <ChevronLeft size={18} />
-              <span>返回</span>
+              <ChevronLeft size={20} />
             </button>
             <span className="and-sub-title and-sub-title-scroll visible">
               标签
@@ -1606,19 +1744,30 @@ export function AndroidApp() {
     if (overlay.kind === "settings") {
       const visibleFolderCount = folders.filter((f) => !isSuijiPath(f)).length;
       const syncCfg = loadWebDavConfig(root);
+      const dirtyCount = root ? loadDirtyQueue(root).length : 0;
+      const engineLabel =
+        syncCfg.backend === "s3"
+          ? "S3 对象存储"
+          : syncCfg.preset === "jianguoyun"
+            ? "坚果云"
+            : "WebDAV";
       const syncStatusText = syncCfg.connected
-        ? `${syncCfg.preset === "jianguoyun" ? "坚果云" : "WebDAV"} · ${syncCfg.lastSyncAt ? formatSyncClock(syncCfg.lastSyncAt) : "已连接"}`
-        : "接入坚果云或 WebDAV，与电脑端互通";
+        ? syncStatus.activeTask
+          ? `${engineLabel} · 后台同步中…`
+          : dirtyCount > 0
+            ? `${engineLabel} · ${dirtyCount} 项待同步`
+            : `${engineLabel} · 已是最新（${syncCfg.lastSyncAt ? formatSyncClock(syncCfg.lastSyncAt) : "已连接"}）`
+        : "接入坚果云、WebDAV 或 S3，与电脑端互通";
       return (
         <div className="and-shell and-overlay-layer">
           <div className="and-sub-bar">
             <button
               type="button"
               className="and-back-btn"
+              aria-label="返回"
               onClick={() => setOverlay({ kind: "none" })}
             >
-              <ChevronLeft size={18} />
-              <span>返回</span>
+              <ChevronLeft size={20} />
             </button>
             <span className="and-sub-title and-sub-title-scroll visible">
               我
@@ -1930,15 +2079,28 @@ export function AndroidApp() {
                   setOverlay({ kind: "directory", folder: f })
                 }
                 onOpenNote={(n) => void handleOpenNote(n)}
-                onDeleteNote={async (n) => {
-                  try {
-                    await deleteAndroidNote(root, n.path);
-                    noteCacheRef.current.delete(n.path);
-                    await refreshTree(root, n.folder);
-                    setLibraryVersion((v) => v + 1);
-                  } catch (e) {
-                    setError(errorText(e));
+                onDeleteNote={(n) => {
+                  // 乐观更新：瞬间移除列表项，后台异步删除 SAF 文件，不阻塞全量 refreshTree
+                  noteCacheRef.current.delete(n.path);
+                  setNotes((prev) => prev.filter((item) => item.path !== n.path));
+                  if (n.folder) {
+                    setFolderChildren((prev) => {
+                      const entry = prev[n.folder];
+                      if (!entry) return prev;
+                      return {
+                        ...prev,
+                        [n.folder]: {
+                          ...entry,
+                          notes: entry.notes.filter((item) => item.path !== n.path),
+                        },
+                      };
+                    });
                   }
+                  setLibraryVersion((v) => v + 1);
+                  void deleteAndroidNote(root, n.path).catch((e) => {
+                    setError(errorText(e));
+                    void refreshTree(root, n.folder);
+                  });
                 }}
                 onOpenSearch={() => void handleOpenSearch()}
                 onOpenTags={() => setOverlay({ kind: "tags" })}
@@ -2120,15 +2282,37 @@ export function AndroidApp() {
         >
           <User size={19} />
           <span>我</span>
-          {(syncStatus.activeTask || syncStatus.unreadBadge) && (
-            <span
-              className={
-                "and-nav-sync-dot" +
-                (syncStatus.activeTask ? " is-syncing" : "")
-              }
-              aria-hidden="true"
-            />
-          )}
+          {(() => {
+            const cfg = root ? loadWebDavConfig(root) : null;
+            const hasDirty = root ? loadDirtyQueue(root).length > 0 : false;
+            const isSyncing = Boolean(syncStatus.activeTask);
+            const isSynced = Boolean(cfg?.connected && !hasDirty && !isSyncing);
+            if (!isSyncing && !syncStatus.unreadBadge && !hasDirty && !isSynced) {
+              return null;
+            }
+            return (
+              <span
+                className={
+                  "and-nav-sync-dot" +
+                  (isSyncing
+                    ? " is-syncing"
+                    : hasDirty
+                      ? " is-dirty"
+                      : isSynced
+                        ? " is-synced"
+                        : "")
+                }
+                title={
+                  isSyncing
+                    ? "后台同步中"
+                    : hasDirty
+                      ? "有本地修改待同步"
+                      : "云同步已是最新"
+                }
+                aria-hidden="true"
+              />
+            );
+          })()}
         </button>
       </nav>
 

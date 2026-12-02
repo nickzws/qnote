@@ -17,6 +17,7 @@ Read and write access to a user-selected Android document tree
 - `allow-list-assets`
 - `allow-read-asset-b64`
 - `allow-write-asset-b64`
+- `allow-save-image-to-gallery`
 
 ## Permission Table
 
@@ -309,6 +310,32 @@ Enables the read_note command without any pre-configured scope.
 <td>
 
 Denies the read_note command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`notes-saf:allow-save-image-to-gallery`
+
+</td>
+<td>
+
+Enables the save_image_to_gallery command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`notes-saf:deny-save-image-to-gallery`
+
+</td>
+<td>
+
+Denies the save_image_to_gallery command without any pre-configured scope.
 
 </td>
 </tr>

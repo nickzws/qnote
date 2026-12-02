@@ -155,6 +155,17 @@ async fn write_asset_b64<R: Runtime>(
         )
         .map_err(|e| e.to_string())
 }
+#[tauri::command]
+async fn save_image_to_gallery<R: Runtime>(
+    app: AppHandle<R>,
+    data: String,
+    name: String,
+) -> Result<Value, String> {
+    app.state::<Saf<R>>()
+        .0
+        .run_mobile_plugin("saveImageToGallery", json!({"data": data, "name": name}))
+        .map_err(|e| e.to_string())
+}
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("notes-saf")
         .invoke_handler(tauri::generate_handler![
@@ -170,7 +181,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             pick_and_import_image,
             list_assets,
             read_asset_b64,
-            write_asset_b64
+            write_asset_b64,
+            save_image_to_gallery
         ])
         .setup(|app: &AppHandle<R>, api: PluginApi<R, ()>| {
             let handle = api.register_android_plugin("app.qingji.notessaf", "NotesSafPlugin")?;

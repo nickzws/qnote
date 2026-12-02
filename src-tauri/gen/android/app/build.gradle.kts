@@ -24,12 +24,16 @@ val keystoreProperties = Properties().apply {
 }
 val hasReleaseKeystore = keystoreProperties.containsKey("storeFile")
 
+// 通过环境变量区分 beta 构建：独立 applicationId，可与正式版在同一台手机共存
+val isBetaBuild = System.getenv("QINGJI_BETA") == "1"
+
 android {
     compileSdk = 36
     namespace = "app.qingji.notes"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "app.qingji.notes"
+        manifestPlaceholders["appLabel"] = if (isBetaBuild) "轻记 Beta" else "轻记"
+        applicationId = if (isBetaBuild) "app.qingji.notes.beta" else "app.qingji.notes"
         minSdk = 24
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

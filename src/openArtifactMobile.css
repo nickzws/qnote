@@ -1,0 +1,405 @@
+/* ==========================================================================
+   Open-Artifact Aesthetic & Motion Layer — Mobile (Android)
+   Grounded in JimLiu/open-artifact + qingji-craft-design rules:
+   pure crisp canvas, tactile hairline cards, frosted sticky bars & dock,
+   spring bottom-sheets, and zero horizontal swipe conflicts.
+   ========================================================================== */
+
+.and-shell {
+  --oa-m-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --oa-m-ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --oa-m-ease-pop: cubic-bezier(0.2, 0.7, 0.3, 1);
+  --oa-m-card-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.055),
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 4px 12px -4px rgba(15, 23, 42, 0.06);
+  --oa-m-popup-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.08),
+    0 -8px 32px -6px rgba(15, 23, 42, 0.18);
+  --oa-m-dock-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.08),
+    0 10px 28px -6px rgba(15, 23, 42, 0.18),
+    0 2px 6px rgba(15, 23, 42, 0.06);
+  --paper: #f7f6f3;
+  --screen-bg: #f4f3ef;
+  --border: rgba(15, 23, 42, 0.075);
+  --border-strong: rgba(15, 23, 42, 0.13);
+}
+
+:root[data-theme="craft-dark"] .and-shell {
+  --card: #1b1e25;
+  --paper: #191c22;
+  --panel: #181b21;
+  --screen-bg: #14161b;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --oa-m-card-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.07),
+    0 3px 10px rgba(0, 0, 0, 0.32);
+  --oa-m-popup-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.1),
+    0 -12px 36px rgba(0, 0, 0, 0.56);
+  --oa-m-dock-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.1),
+    0 12px 30px rgba(0, 0, 0, 0.55);
+  background: var(--screen-bg);
+}
+
+:root[data-theme="craft-dark"] .and-note-shell,
+:root[data-theme="craft-dark"] .and-note-pane-host {
+  background: var(--doc-bg, #14161b);
+}
+
+:root[data-theme="craft-dark"] .and-me-hero {
+  background: linear-gradient(135deg, var(--green-tint), var(--card));
+}
+
+/* ----- Keyframes ----- */
+@keyframes oa-m-pane-reveal {
+  from {
+    opacity: 0.78;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes oa-m-overlay-push {
+  from {
+    opacity: 0.74;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes oa-m-sheet-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes oa-m-sheet-up {
+  from {
+    opacity: 0.65;
+    transform: translateY(44px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes oa-m-tab-icon-pop {
+  0% {
+    transform: scale(0.84);
+  }
+  55% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes oa-m-dock-up {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+/* ----- Frosted Sticky Chrome & Elevated Bottom Nav ----- */
+.and-top-bar,
+.and-sub-bar,
+.and-search-bar {
+  background: color-mix(in srgb, var(--card) 88%, transparent);
+  backdrop-filter: blur(18px) saturate(1.3);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  border-bottom: 1px solid var(--border);
+}
+
+.and-bottom-nav {
+  background: color-mix(in srgb, var(--card) 90%, transparent);
+  backdrop-filter: blur(20px) saturate(1.35);
+  -webkit-backdrop-filter: blur(20px) saturate(1.35);
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -2px 12px rgba(15, 23, 42, 0.04);
+}
+
+.and-segmented-nav button,
+.and-nav-settings-btn {
+  transition:
+    background-color 0.2s var(--oa-m-ease-spring),
+    color 0.16s ease,
+    transform 0.15s var(--oa-m-ease-spring);
+}
+
+.and-segmented-nav button:active,
+.and-nav-settings-btn:active {
+  transform: scale(0.93);
+}
+
+.and-segmented-nav button.active svg,
+.and-nav-settings-btn.active svg {
+  animation: oa-m-tab-icon-pop 0.24s var(--oa-m-ease-pop);
+}
+
+.and-icon-btn,
+.and-back-btn,
+.and-save-btn,
+.and-lock-btn {
+  transition:
+    background-color 0.16s var(--oa-m-ease-spring),
+    color 0.15s ease,
+    transform 0.14s var(--oa-m-ease-spring);
+}
+
+.and-icon-btn:active,
+.and-back-btn:active,
+.and-save-btn:active,
+.and-lock-btn:active {
+  transform: scale(0.93);
+}
+
+/* ----- Tab Panes & Overlay Transitions ----- */
+.and-tab-pane:not(.is-hidden) {
+  animation: oa-m-pane-reveal 0.2s var(--oa-m-ease-spring);
+}
+
+.and-overlay-layer {
+  animation: oa-m-overlay-push 0.24s var(--oa-m-ease-spring);
+}
+
+/* ----- Tactile Cards, Rows & File Tree ----- */
+.and-tree-card,
+.and-search-item,
+.and-cal-top-card,
+.and-me-hero,
+.and-shell .qj-suiji-card,
+.and-shell .qj-suiji-tl-day-card,
+.and-shell .qj-task-group-card,
+.and-shell .qa-block,
+.and-shell .qj-hub-card,
+.and-shell .qj-hub-daily-card {
+  border-color: transparent;
+  box-shadow: var(--oa-m-card-shadow);
+  transition:
+    transform 0.18s var(--oa-m-ease-spring),
+    box-shadow 0.18s ease,
+    background-color 0.15s ease;
+}
+
+.and-tree-note-btn,
+.and-tree-folder-btn,
+.and-search-item,
+.and-sheet-option,
+.and-font-pill,
+.and-primary-cta,
+.and-sheet-submit {
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    transform 0.15s var(--oa-m-ease-spring);
+}
+
+.and-tree-note-btn:active,
+.and-tree-folder-btn:active,
+.and-search-item:active,
+.and-sheet-option:active,
+.and-font-pill:active,
+.and-primary-cta:active,
+.and-sheet-submit:active:not(:disabled) {
+  transform: scale(0.982);
+}
+
+.and-tree-chevron svg {
+  transition: transform 0.2s var(--oa-m-ease-spring);
+}
+
+/* Note typography optical spacing on mobile */
+.and-note-pane-host .paper-title {
+  letter-spacing: -0.025em;
+}
+
+.and-note-pane-host .prose h1 {
+  letter-spacing: -0.02em;
+}
+
+.and-note-pane-host .prose h2 {
+  letter-spacing: -0.015em;
+}
+
+/* ----- FAB & Frosted Floating Dock ----- */
+.and-tasks-header {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.and-tasks-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.and-tasks-controls .qj-task-groupby {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--screen-bg);
+  border: 1px solid var(--border);
+}
+
+.and-tasks-controls .qj-task-groupby-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.and-tasks-controls .qj-task-groupby-btn.is-active {
+  background: var(--card);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 0 0 0.5px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+.and-tasks-controls .qj-task-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.and-fab,
+.and-shell .qj-suiji-fab {
+  box-shadow:
+    0 8px 22px -4px color-mix(in srgb, var(--accent) 42%, rgba(15, 23, 42, 0.2)),
+    0 2px 6px rgba(15, 23, 42, 0.12);
+  transition:
+    transform 0.2s var(--oa-m-ease-spring),
+    box-shadow 0.2s ease,
+    filter 0.16s ease;
+}
+
+.and-fab:active,
+.and-shell .qj-suiji-fab:active {
+  transform: scale(0.9);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.18);
+}
+
+.and-shell .qj-mobile-feishu-dock {
+  background: color-mix(in srgb, var(--card) 90%, transparent);
+  backdrop-filter: blur(18px) saturate(1.3);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  border-color: transparent;
+  box-shadow: var(--oa-m-dock-shadow);
+  animation: oa-m-dock-up 0.22s var(--oa-m-ease-spring);
+}
+
+/* ----- Spring Bottom Sheets & Confirm Dialogs ----- */
+.and-sheet-backdrop {
+  background: color-mix(in srgb, #0b1220 34%, transparent);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  animation: oa-m-sheet-backdrop-in 0.18s ease-out;
+}
+
+.and-sheet {
+  background: var(--card);
+  box-shadow: var(--oa-m-popup-shadow);
+  animation: oa-m-sheet-up 0.28s var(--oa-m-ease-sheet);
+}
+
+.and-confirm-backdrop {
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  animation: oa-m-sheet-backdrop-in 0.16s ease-out;
+}
+
+.and-confirm-card {
+  box-shadow: var(--oa-m-popup-shadow);
+  animation: oa-m-pane-reveal 0.2s var(--oa-m-ease-spring);
+}
+
+.and-shell .error.qj-conflict-banner {
+  padding: 12px 14px;
+  gap: 10px;
+}
+
+.and-shell .qj-conflict-banner-actions {
+  gap: 8px;
+}
+
+.and-shell .qj-conflict-btn {
+  min-height: 34px;
+  padding: 0 13px;
+  font-size: 13px;
+  border-radius: 9px;
+}
+
+/* ----- Global Foundation: Selection, Type Wrapping, Focus, Toast ----- */
+.and-shell ::selection {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: inherit;
+}
+
+/* 窄屏排版：标题平衡断行、正文避免孤字 */
+.and-shell .paper-title,
+.and-shell .prose h1,
+.and-shell .prose h2,
+.and-shell .prose h3 {
+  text-wrap: balance;
+}
+
+.and-shell .prose p,
+.and-shell .prose li,
+.and-shell .prose blockquote {
+  text-wrap: pretty;
+}
+
+.and-shell .prose table {
+  font-variant-numeric: tabular-nums;
+}
+
+:where(.and-shell) :where(button, a, input, select, textarea, [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 48%, transparent);
+  outline-offset: 2px;
+}
+
+.and-shell .qj-suiji-toast {
+  animation: oa-m-sheet-up 0.22s var(--oa-m-ease-spring);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .and-shell *,
+  .and-shell *::before,
+  .and-shell *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -227,8 +227,14 @@ describe("外部 Markdown 智能粘贴", () => {
       true,
     );
 
-    const toggle = (json.content || []).find((n) => n.type === "toggleBlock");
-    expect(toggle?.attrs?.title).toBe("展开细节");
+    const toggle = (json.content || []).find((n) => n.type === "toggleBlock") as
+      | { content?: { content?: { text?: string }[] }[] }
+      | undefined;
+    // 折叠块标题现在就是首段
+    const toggleTitle = (toggle?.content?.[0]?.content || [])
+      .map((n) => n.text || "")
+      .join("");
+    expect(toggleTitle).toBe("展开细节");
 
     const serialized = JSON.stringify(json);
     expect(serialized).toContain('"type":"highlight"');

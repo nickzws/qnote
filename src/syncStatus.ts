@@ -57,6 +57,10 @@ export interface GlobalSyncSnapshot {
   toast: SyncToast | null;
   lastCompletedAt: number;
   unreadBadge: boolean;
+  /** 本地脏队列变化版本号：每次标记/清理待同步文件时递增，驱动状态点实时刷新 */
+  dirtyVersion: number;
+  /** 若因防限流冷却而自动排队等待，记录预计自动执行的时间戳（ms） */
+  scheduledSyncAt: number | null;
 }
 
 const listeners = new Set<() => void>();
@@ -66,10 +70,77 @@ let snapshot: GlobalSyncSnapshot = {
   toast: null,
   lastCompletedAt: 0,
   unreadBadge: false,
+  dirtyVersion: 0,
+  scheduledSyncAt: null,
 };
 
 let inflightWebDav: Promise<WebDavSyncResult> | null = null;
 let inflightCalDav: Promise<CalDavSyncResult> | null = null;
+
+// ── 坚果云防限流统一节流器（所有手动/自动 WebDAV 同步入口共享） ──
+const MIN_SYNC_INTERVAL_MS = 15_000;
+const BURST_WINDOW_MS = 60_000;
+const MAX_BURST_SYNCS = 3;
+
+let lastWebDavAttemptAt = 0;
+const recentWebDavTimestamps: number[] = [];
+let deferredSyncTimer: number | null = null;
+let deferredSyncParams: {
+  android: boolean;
+  root: string;
+  config: WebDavSyncConfig;
+  mode?: SyncMode;
+  silent?: boolean;
+  onSynced?: (res: WebDavSyncResult) => void;
+} | null = null;
+let pendingFollowUpParams: {
+  android: boolean;
+  root: string;
+  config: WebDavSyncConfig;
+  mode?: SyncMode;
+  silent?: boolean;
+  onSynced?: (res: WebDavSyncResult) => void;
+} | null = null;
+
+function getNextWebDavAllowedAt(now = Date.now()): number {
+  while (
+    recentWebDavTimestamps.length > 0 &&
+    now - recentWebDavTimestamps[0] >= BURST_WINDOW_MS
+  ) {
+    recentWebDavTimestamps.shift();
+  }
+  const intervalUnlock =
+    lastWebDavAttemptAt > 0 ? lastWebDavAttemptAt + MIN_SYNC_INTERVAL_MS : 0;
+  const burstUnlock =
+    recentWebDavTimestamps.length >= MAX_BURST_SYNCS
+      ? recentWebDavTimestamps[0] + BURST_WINDOW_MS
+      : 0;
+  return Math.max(now, intervalUnlock, burstUnlock);
+}
+
+function clearDeferredSync(): void {
+  if (deferredSyncTimer !== null && typeof window !== "undefined") {
+    window.clearTimeout(deferredSyncTimer);
+  }
+  deferredSyncTimer = null;
+  deferredSyncParams = null;
+  if (snapshot.scheduledSyncAt !== null) {
+    emit({ scheduledSyncAt: null });
+  }
+}
+
+export function resetSyncRateLimitState(): void {
+  lastWebDavAttemptAt = 0;
+  recentWebDavTimestamps.length = 0;
+  pendingFollowUpParams = null;
+  clearDeferredSync();
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("qingji-dirty-changed", () => {
+    emit({ dirtyVersion: snapshot.dirtyVersion + 1 });
+  });
+}
 
 function emit(patch: Partial<GlobalSyncSnapshot>) {
   snapshot = { ...snapshot, ...patch };
@@ -180,6 +251,12 @@ export function startBackgroundWebDavSync(params: {
     silent = false,
     onSynced,
   } = params;
+
+  clearDeferredSync();
+  const attemptAt = Date.now();
+  lastWebDavAttemptAt = attemptAt;
+  recentWebDavTimestamps.push(attemptAt);
+
   const taskId = ++seq;
   const title = webDavModeTitle(mode);
 
@@ -218,6 +295,7 @@ export function startBackgroundWebDavSync(params: {
     root,
     config,
     mode,
+    fastDelta: silent && mode === "sync",
     onProgressDetail: (detail) => {
       if (snapshot.activeTask?.id !== taskId) return;
       emit({
@@ -246,15 +324,14 @@ export function startBackgroundWebDavSync(params: {
     },
   })
     .then((res) => {
-      const hasChanges =
-        res.uploaded > 0 || res.downloaded > 0 || res.conflicts > 0;
       const doneTitle = webDavDoneTitle(mode, res.conflicts);
-      const shouldNotify = !silent || hasChanges;
+      // 仅在手动触发同步或出现需要处理的冲突时才弹浮层/系统通知；后台静默同步零打扰
+      const shouldNotify = !silent || res.conflicts > 0;
 
       emit({
         activeTask: snapshot.activeTask?.id === taskId ? null : snapshot.activeTask,
         lastCompletedAt: res.at,
-        unreadBadge: shouldNotify ? true : snapshot.unreadBadge,
+        unreadBadge: res.conflicts > 0 ? true : snapshot.unreadBadge,
         ...(shouldNotify
           ? {
               toast: {
@@ -264,7 +341,7 @@ export function startBackgroundWebDavSync(params: {
                 title: doneTitle,
                 detail: res.summary,
                 createdAt: Date.now(),
-                durationMs: res.conflicts > 0 ? 5200 : 3600,
+                durationMs: res.conflicts > 0 ? 5200 : 3200,
               },
             }
           : {}),
@@ -301,29 +378,34 @@ export function startBackgroundWebDavSync(params: {
     })
     .catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
+      const isAuthErr = msg.includes("鉴权") || msg.includes("401") || msg.includes("403") || msg.includes("密码");
       emit({
         activeTask: snapshot.activeTask?.id === taskId ? null : snapshot.activeTask,
-        toast: {
-          id: ++seq,
-          channel: "webdav",
-          kind: "error",
-          title: mode === "upload" ? "云备份失败" : "云同步失败",
-          detail: msg,
-          createdAt: Date.now(),
-          durationMs: 6500,
-          retry: () => {
-            void startBackgroundWebDavSync({
-              android,
-              root,
-              config,
-              mode,
-              silent: false,
-              onSynced,
-            });
-          },
-        },
+        ...(!silent || isAuthErr
+          ? {
+              toast: {
+                id: ++seq,
+                channel: "webdav",
+                kind: "error",
+                title: mode === "upload" ? "云备份失败" : "云同步失败",
+                detail: msg,
+                createdAt: Date.now(),
+                durationMs: 6500,
+                retry: () => {
+                  void startBackgroundWebDavSync({
+                    android,
+                    root,
+                    config,
+                    mode,
+                    silent: false,
+                    onSynced,
+                  });
+                },
+              },
+            }
+          : {}),
       });
-      if (android) {
+      if (android && (!silent || isAuthErr)) {
         void sendAndroidSystemNotification({
           title: mode === "upload" ? "轻记 · 云备份失败" : "轻记 · 云同步失败",
           body: msg,
@@ -334,10 +416,76 @@ export function startBackgroundWebDavSync(params: {
     })
     .finally(() => {
       inflightWebDav = null;
+      const followUp = pendingFollowUpParams;
+      pendingFollowUpParams = null;
+      if (followUp && typeof window !== "undefined") {
+        // 若同步期间又有新修改或用户手动点击，按防限流规则自动排入下一轮
+        window.setTimeout(() => {
+          void requestSmartWebDavSync(followUp).catch(() => {
+            /* ignore */
+          });
+        }, 50);
+      }
     });
 
   inflightWebDav = promise;
   return promise;
+}
+
+export interface SmartSyncResponse {
+  status: "started" | "running" | "deferred";
+  waitMs?: number;
+  scheduledAt?: number;
+  result?: WebDavSyncResult;
+}
+
+/**
+ * 智能触发 WebDAV 双向同步（防坚果云短时间频繁请求限流）：
+ * - 若当前已有同步在进行，标记后续跟进（有新改动时完成后自动续同步）；
+ * - 若距离上次请求已满足最小间隔与窗口配额，立即发起同步；
+ * - 若处于冷却期，不丢弃请求也不直接打云端，而是自动排队并在冷却结束后自行发起同步。
+ */
+export async function requestSmartWebDavSync(params: {
+  android: boolean;
+  root: string;
+  config: WebDavSyncConfig;
+  mode?: SyncMode;
+  silent?: boolean;
+  onSynced?: (res: WebDavSyncResult) => void;
+}): Promise<SmartSyncResponse> {
+  if (inflightWebDav) {
+    if (!params.silent || loadDirtyQueue(params.root).length > 0) {
+      pendingFollowUpParams = params;
+    }
+    return { status: "running" };
+  }
+
+  const now = Date.now();
+  const allowedAt = getNextWebDavAllowedAt(now);
+
+  if (allowedAt <= now) {
+    const result = await startBackgroundWebDavSync(params);
+    return { status: "started", result };
+  }
+
+  const waitMs = Math.max(200, allowedAt - now);
+  deferredSyncParams = params;
+
+  if (deferredSyncTimer === null && typeof window !== "undefined") {
+    emit({ scheduledSyncAt: allowedAt });
+    deferredSyncTimer = window.setTimeout(() => {
+      const nextParams = deferredSyncParams;
+      deferredSyncTimer = null;
+      deferredSyncParams = null;
+      emit({ scheduledSyncAt: null });
+      if (!nextParams) return;
+      void startBackgroundWebDavSync(nextParams).catch(() => {
+        /* 失败时 dirtyQueue 仍保留，状态点保持黄色并弹出错误提示 */
+      });
+    }, waitMs);
+  }
+
+  return { status: "deferred", waitMs, scheduledAt: allowedAt };
 }
 
 /**
@@ -374,7 +522,7 @@ export function startBackgroundCalDavSync(params: {
   const promise = runCalDavSyncNow(cfg)
     .then((res) => {
       const hasErr = res.errors.length > 0;
-      const shouldNotify = !silent || hasErr || res.fetched > 0;
+      const shouldNotify = !silent || hasErr;
       const title = hasErr ? "日历同步失败" : "日历同步完成";
       const detail = hasErr
         ? res.errors.join("；")
@@ -423,23 +571,27 @@ export function startBackgroundCalDavSync(params: {
       const msg = err instanceof Error ? err.message : String(err);
       emit({
         activeTask: snapshot.activeTask?.id === taskId ? null : snapshot.activeTask,
-        toast: {
-          id: ++seq,
-          channel: "caldav",
-          kind: "error",
-          title: "日历同步失败",
-          detail: msg,
-          createdAt: Date.now(),
-          durationMs: 6000,
-          retry: () => {
-            void startBackgroundCalDavSync({
-              cfg,
-              android,
-              silent: false,
-              onSynced,
-            });
-          },
-        },
+        ...(!silent
+          ? {
+              toast: {
+                id: ++seq,
+                channel: "caldav",
+                kind: "error",
+                title: "日历同步失败",
+                detail: msg,
+                createdAt: Date.now(),
+                durationMs: 6000,
+                retry: () => {
+                  void startBackgroundCalDavSync({
+                    cfg,
+                    android,
+                    silent: false,
+                    onSynced,
+                  });
+                },
+              },
+            }
+          : {}),
       });
       throw err;
     })
@@ -472,6 +624,14 @@ function flushCoalescedSyncNow(): void {
   if (dirty.length === 0) return;
   const cfg = loadWebDavConfig(target.root);
   if (!cfg.autoSync || !cfg.connected || !isSyncConfigReady(cfg)) return;
+  const now = Date.now();
+  const allowedAt = getNextWebDavAllowedAt(now);
+  if (allowedAt > now) {
+    coalesceTimer = window.setTimeout(() => {
+      flushCoalescedSyncNow();
+    }, allowedAt - now);
+    return;
+  }
   void startBackgroundWebDavSync({
     android: target.android,
     root: target.root,

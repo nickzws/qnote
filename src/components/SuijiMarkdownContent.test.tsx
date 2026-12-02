@@ -129,4 +129,65 @@ describe("碎碎念 Markdown 渲染", () => {
       "https://example.com/a.png",
     );
   });
+
+  it("渲染 > [!NOTE] 提示块，并保留内部列表", () => {
+    const el = render(
+      <SuijiMarkdownContent
+        entryId="entry-callout"
+        readOnly
+        content={[
+          "> [!TIP]",
+          "> 先备份",
+          "> - 导出 md",
+          "> - 关闭同步",
+        ].join("\n")}
+      />,
+    );
+
+    const callout = el.querySelector(".qj-suiji-callout");
+    expect(callout).not.toBeNull();
+    expect(callout?.getAttribute("data-callout")).toBe("tip");
+    expect(callout?.textContent).toContain("建议");
+    expect(callout?.textContent).toContain("先备份");
+    expect(callout?.querySelectorAll("li").length).toBe(2);
+  });
+
+  it("渲染 <details> 折叠块，内部格式与父级一致", () => {
+    const el = render(
+      <SuijiMarkdownContent
+        entryId="entry-details"
+        readOnly
+        content={[
+          "<details>",
+          "<summary>展开看细节</summary>",
+          "",
+          "**重点**内容",
+          "",
+          "- [ ] 待办一",
+          "</details>",
+        ].join("\n")}
+      />,
+    );
+
+    const details = el.querySelector("details.qj-suiji-details");
+    expect(details).not.toBeNull();
+    expect(details?.querySelector("summary")?.textContent).toBe("展开看细节");
+    expect(details?.querySelector("strong")?.textContent).toBe("重点");
+    expect(details?.querySelectorAll(".qj-suiji-todo").length).toBe(1);
+  });
+
+  it("渲染 <span style> 的文字颜色与字号", () => {
+    const el = render(
+      <SuijiMarkdownContent
+        entryId="entry-color"
+        readOnly
+        content={'普通 <span style="color: #E60012; font-size: 20px">重点</span> 收尾'}
+      />,
+    );
+
+    const colored = el.querySelector<HTMLElement>("span[style]");
+    expect(colored?.textContent).toBe("重点");
+    expect(colored?.style.color).toBe("rgb(230, 0, 18)");
+    expect(colored?.style.fontSize).toBe("20px");
+  });
 });

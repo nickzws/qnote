@@ -14,7 +14,6 @@ import {
   DEFAULT_REMOTE_DIR,
   JIANGUOYUN_WEBDAV_URL,
   formatSyncClock,
-  loadDirtyQueue,
   loadWebDavConfig,
   saveWebDavConfig,
   testWebDavConnection,
@@ -26,13 +25,9 @@ import {
 } from "../webdavSync";
 import { loadPendingConflicts, type PendingSyncConflict } from "../syncMerge";
 import { SyncConflictModal } from "./SyncConflictModal";
-
-const SYNC_COOLDOWN_MS = 20_000;
-const BURST_WINDOW_MS = 60_000;
-const MAX_BURST_SYNCS = 3;
-const recentSyncTimestamps: number[] = [];
 import {
   clearSyncUnreadBadge,
+  requestSmartWebDavSync,
   startBackgroundWebDavSync,
   useSyncStatus,
 } from "../syncStatus";
@@ -162,36 +157,42 @@ export function CloudSyncPanel({
       setNotice({ kind: "error", text: "请先选择本地笔记文件夹" });
       return;
     }
-    // 20 秒防连点冷却保护（若本地有新修改则立即放行，避免误触坚果云 503 限流）
-    const now = Date.now();
-    const hasLocalDirty = loadDirtyQueue(root).length > 0;
-    const sinceLast = now - (config.lastSyncAt || 0);
-    if (mode === "sync" && !hasLocalDirty && config.lastSyncAt > 0 && sinceLast < SYNC_COOLDOWN_MS) {
-      const waitSec = Math.max(1, Math.ceil((SYNC_COOLDOWN_MS - sinceLast) / 1000));
-      setNotice({
-        kind: "ok",
-        text: `刚刚已同步，暂无本地新改动（${waitSec} 秒后可再次检查云端）`,
-      });
-      return;
-    }
-    // 1 分钟内连续手动同步超过 3 次时自动节流，保护坚果云配额
-    while (recentSyncTimestamps.length > 0 && now - recentSyncTimestamps[0] > BURST_WINDOW_MS) {
-      recentSyncTimestamps.shift();
-    }
-    if (recentSyncTimestamps.length >= MAX_BURST_SYNCS && !hasLocalDirty) {
-      const waitSec = Math.max(
-        1,
-        Math.ceil((BURST_WINDOW_MS - (now - recentSyncTimestamps[0])) / 1000),
-      );
-      setNotice({
-        kind: "ok",
-        text: `短时间内同步较频繁，为避免触发云盘限流，请 ${waitSec} 秒后再试`,
-      });
-      return;
-    }
-    recentSyncTimestamps.push(now);
     setNotice(null);
     try {
+      if (mode === "sync") {
+        const smart = await requestSmartWebDavSync({
+          android,
+          root,
+          config,
+          mode,
+          silent: false,
+          onSynced: () => onSynced?.(),
+        });
+        if (smart.status === "deferred" && smart.waitMs) {
+          const waitSec = Math.max(1, Math.ceil(smart.waitMs / 1000));
+          setNotice({
+            kind: "ok",
+            text: `为避免坚果云频繁请求限流，已自动排队，将在 ${waitSec} 秒后自动同步`,
+          });
+          return;
+        }
+        if (smart.status === "running") {
+          setNotice({
+            kind: "ok",
+            text: "正在同步中，如有新改动将在本轮结束后自动续同步",
+          });
+          return;
+        }
+        const res = smart.result;
+        if (res) {
+          setConfig(loadWebDavConfig(root));
+          setNotice({
+            kind: "ok",
+            text: `同步完成：${res.summary}`,
+          });
+        }
+        return;
+      }
       const res = await startBackgroundWebDavSync({
         android,
         root,
@@ -206,9 +207,7 @@ export function CloudSyncPanel({
         text:
           mode === "upload"
             ? `备份完成：${res.summary}`
-            : mode === "restore"
-              ? `恢复完成：${res.summary}`
-              : `同步完成：${res.summary}`,
+            : `恢复完成：${res.summary}`,
       });
     } catch (e) {
       setNotice({

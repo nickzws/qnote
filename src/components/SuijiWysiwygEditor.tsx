@@ -11,6 +11,12 @@ import Placeholder from "@tiptap/extension-placeholder";
 import Code from "@tiptap/extension-code";
 import Image from "@tiptap/extension-image";
 import { TableKit } from "@tiptap/extension-table";
+import {
+  Color,
+  FontFamily,
+  FontSize,
+  TextStyle,
+} from "@tiptap/extension-text-style";
 import { Markdown } from "@tiptap/markdown";
 import {
   handleAndroidBeforeInputMarkdown,
@@ -23,6 +29,10 @@ import { Highlight } from "../extensions/Highlight";
 import { Underline } from "../extensions/Underline";
 import { CodeHighlight } from "../extensions/CodeHighlight";
 import { mathBlock, mathFormula } from "../extensions/MathFormula";
+import { ToggleBlock } from "../extensions/ToggleBlock";
+import { Callout } from "../Callout";
+import { decorateMarkdownAlerts } from "../markdownAlerts";
+import { SuijiFormatBar } from "./SuijiFormatBar";
 
 /**
  * Feishu-compatible Markdown input rules for Chinese IME users:
@@ -111,6 +121,60 @@ const SuijiUnderline = Underline.extend({
 const SuijiInlineCode = Code.extend({ excludes: "" });
 
 /**
+ * 文字颜色 / 字号 / 字体：碎碎念以 Markdown 落盘，
+ * 这些属性没有原生 Markdown 语法，必须显式写成 <span style>，否则保存即丢失。
+ */
+const SuijiTextStyle = TextStyle.extend({
+  renderMarkdown(node, helpers) {
+    const attrs = (node.attrs || {}) as {
+      color?: string | null;
+      fontSize?: string | null;
+      fontFamily?: string | null;
+    };
+    const children = helpers.renderChildren(node.content || []);
+    const style = [
+      attrs.color ? `color: ${attrs.color}` : "",
+      attrs.fontSize ? `font-size: ${attrs.fontSize}` : "",
+      attrs.fontFamily ? `font-family: ${attrs.fontFamily}` : "",
+    ]
+      .filter(Boolean)
+      .join("; ");
+    if (!style) return children;
+    return `<span style="${style}">${children}</span>`;
+  },
+});
+
+/**
+ * 把 Markdown 写进编辑器：先解析成 JSON，再把 GitHub/Obsidian 风格的
+ * `> [!NOTE]` 提示块还原成 callout 节点，保证「保存 → 重开」格式不退化。
+ */
+function applyMarkdownContent(editor: Editor, markdown: string) {
+  const normalized = markdown
+    .split(/\r?\n/)
+    .map(normalizeFeishuMarkdownLine)
+    .join("\n");
+  try {
+    const manager = (editor as unknown as {
+      markdown?: { parse?: (md: string) => unknown };
+    }).markdown;
+    const json = manager?.parse?.(normalized);
+    if (json && typeof json === "object") {
+      editor.commands.setContent(
+        decorateMarkdownAlerts(json as never) as never,
+        { emitUpdate: false },
+      );
+      return;
+    }
+  } catch {
+    // 解析失败时退回 tiptap 自带的 markdown 内容类型
+  }
+  editor.commands.setContent(normalized, {
+    emitUpdate: false,
+    contentType: "markdown",
+  });
+}
+
+/**
  * useEditor 在 StrictMode 双挂载或编辑器重建后，ref 可能仍指向已销毁的实例。
  * 以当前 EditorView.dom 上标记的编辑器为准，保证粘贴/快捷键总是作用在活的编辑器上。
  */
@@ -156,6 +220,8 @@ type Props = {
   className?: string;
   /** 碎碎念等快速录入场景：回车发送，Shift+回车换行（列表/引用/标题内仍保持编辑器默认行为） */
   submitOnEnter?: boolean;
+  /** 在编辑区上方显示格式工具条（闪念详情页使用） */
+  toolbar?: boolean;
   onChange: (markdown: string) => void;
   onFocus?: () => void;
   onSubmit?: () => void;
@@ -207,6 +273,7 @@ export const SuijiWysiwygEditor = forwardRef<SuijiWysiwygHandle, Props>(
       minHeight = 68,
       className = "",
       submitOnEnter = false,
+      toolbar = false,
       onChange,
       onFocus,
       onSubmit,
@@ -237,6 +304,10 @@ export const SuijiWysiwygEditor = forwardRef<SuijiWysiwygHandle, Props>(
           underline: false,
           code: false,
         }),
+        SuijiTextStyle,
+        Color,
+        FontSize,
+        FontFamily,
         SuijiInlineCode,
         TaskList,
         TaskItem.configure({ nested: true }),
@@ -245,6 +316,8 @@ export const SuijiWysiwygEditor = forwardRef<SuijiWysiwygHandle, Props>(
         SuijiHighlight,
         SuijiUnderline,
         CodeHighlight,
+        Callout,
+        ToggleBlock,
         mathFormula(),
         mathBlock(),
         Placeholder.configure({ placeholder }),
@@ -337,6 +410,14 @@ export const SuijiWysiwygEditor = forwardRef<SuijiWysiwygHandle, Props>(
       onCreate: ({ editor: ed }) => {
         editorRef.current = ed;
         (ed.view.dom as unknown as { __qjEditor?: Editor }).__qjEditor = ed;
+        // 提示块在 Markdown 里是 `> [!NOTE]`，创建后需要还原成 callout 节点
+        if (value.includes("[!")) {
+          try {
+            applyMarkdownContent(ed, value);
+          } catch {
+            /* 还原失败时保持 blockquote 形态，不影响编辑 */
+          }
+        }
         if (autoFocus && !disabled) {
           try {
             (ed.view.dom as HTMLElement).focus({ preventScroll: true });
@@ -400,14 +481,7 @@ export const SuijiWysiwygEditor = forwardRef<SuijiWysiwygHandle, Props>(
       if (!editor) return;
       if (value === lastEmittedRef.current) return;
       lastEmittedRef.current = value;
-      const normalized = value
-        .split(/\r?\n/)
-        .map(normalizeFeishuMarkdownLine)
-        .join("\n");
-      editor.commands.setContent(normalized, {
-        emitUpdate: false,
-        contentType: "markdown",
-      });
+      applyMarkdownContent(editor, value);
     }, [editor, value]);
 
     useImperativeHandle(
@@ -423,14 +497,8 @@ export const SuijiWysiwygEditor = forwardRef<SuijiWysiwygHandle, Props>(
         },
         setMarkdown: (md: string) => {
           lastEmittedRef.current = md;
-          const normalized = md
-            .split(/\r?\n/)
-            .map(normalizeFeishuMarkdownLine)
-            .join("\n");
-          editor?.commands.setContent(normalized, {
-            emitUpdate: false,
-            contentType: "markdown",
-          });
+          if (!editor) return;
+          applyMarkdownContent(editor, md);
         },
         getMarkdown: () => serializeEditorMarkdown(editor),
         toggleHeading: (level = 2) => {
@@ -463,7 +531,14 @@ export const SuijiWysiwygEditor = forwardRef<SuijiWysiwygHandle, Props>(
     );
 
     return (
-      <div className={`qj-suiji-wysiwyg ${className}`}>
+      <div
+        className={
+          "qj-suiji-wysiwyg" + (toolbar ? " has-toolbar" : "") + ` ${className}`
+        }
+      >
+        {toolbar && editor && !disabled && (
+          <SuijiFormatBar editor={editor} />
+        )}
         <EditorContent editor={editor} />
       </div>
     );

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  ArrowUpDown,
   CalendarDays,
   Check,
   ChevronDown,
@@ -50,11 +51,11 @@ function formatDiaryDateLabel(key: string, today: string): string {
 }
 
 const GROUP_ORDER: TaskBucket[] = [
+  "undated",
   "overdue",
   "today",
   "active",
   "planned",
-  "undated",
 ];
 
 const GROUP_LABELS: Record<TaskBucket, string> = {
@@ -62,7 +63,7 @@ const GROUP_LABELS: Record<TaskBucket, string> = {
   today: "今天",
   active: "进行中",
   planned: "计划中",
-  undated: "无日期",
+  undated: "未分类",
 };
 
 type TaskGroup = {
@@ -96,22 +97,31 @@ function draftDateLabel(dates: TaskDates, today: string): string {
   return time ? `${base} ${time}` : base;
 }
 
-function sortGroup(key: TaskBucket, items: LibraryTaskItem[]): LibraryTaskItem[] {
-  if (key === "undated") return items;
-  if (key === "planned") {
-    return [...items].sort(
-      (a, b) =>
-        (a.startDate ?? "9999-99-99").localeCompare(
-          b.startDate ?? "9999-99-99",
-        ) || a.text.localeCompare(b.text, "zh"),
-    );
-  }
-  return [...items].sort(
-    (a, b) =>
-      (itemDueKey(a) || "9999-99-99").localeCompare(
-        itemDueKey(b) || "9999-99-99",
-      ) || a.text.localeCompare(b.text, "zh"),
-  );
+function itemSortKey(key: TaskBucket | "source", item: LibraryTaskItem): string {
+  if (key === "planned") return item.startDate ?? "";
+  return item.dueDate ?? item.startDate ?? item.dateKey ?? "";
+}
+
+function sortItemsByOrder(
+  key: TaskBucket | "source",
+  items: LibraryTaskItem[],
+  order: "desc" | "asc",
+): LibraryTaskItem[] {
+  return [...items].sort((a, b) => {
+    const ka = itemSortKey(key, a);
+    const kb = itemSortKey(key, b);
+    if (ka && !kb) return -1;
+    if (!ka && kb) return 1;
+    if (ka && kb && ka !== kb) {
+      return order === "desc" ? kb.localeCompare(ka) : ka.localeCompare(kb);
+    }
+    if (a.note.path === b.note.path && a.index !== b.index) {
+      return order === "desc" ? b.index - a.index : a.index - b.index;
+    }
+    return order === "desc"
+      ? b.note.name.localeCompare(a.note.name, "zh-CN") || b.index - a.index
+      : a.note.name.localeCompare(b.note.name, "zh-CN") || a.index - b.index;
+  });
 }
 
 const tasksMemoryCache = new Map<string, LibraryTaskItem[]>();
@@ -153,6 +163,7 @@ export function TasksAggregatePane({
   onToggleSidebar,
   onOpenNote,
   composerSignal,
+  focusedTask,
 }: {
   root: string;
   android: boolean;
@@ -161,6 +172,8 @@ export function TasksAggregatePane({
   onOpenNote: (note: Note, targetHeading?: string) => void;
   /** ⌘N 触发：数值自增时把焦点放到新建输入框 */
   composerSignal?: number;
+  /** 从侧边栏「未归档」点击任务时自动定位展开并高亮 */
+  focusedTask?: { id: string; seq: number } | null;
 }) {
   const cacheKey = `${android ? "and" : "mac"}:${root}`;
   const [tasks, setTasks] = useState<LibraryTaskItem[]>(
@@ -174,6 +187,10 @@ export function TasksAggregatePane({
     Record<string, boolean>
   >({});
   const [groupBy, setGroupBy] = useState<"date" | "source">("date");
+  const [sortOrder, setSortOrder] = useState<"desc" | "asc">("desc");
+  const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null);
+  // 新建任务后临时置顶，保证立刻可见
+  const [pinnedTaskId, setPinnedTaskId] = useState<string | null>(null);
   const [expandedGroupLimits, setExpandedGroupLimits] = useState<
     Record<string, boolean>
   >({});
@@ -349,15 +366,29 @@ export function TasksAggregatePane({
       if (updated === null) {
         throw new Error("未能在原文件中定位该任务项，请刷新后重试。");
       }
+      let savedRevision = latest.revision;
       if (android) {
-        await writeAndroidNote(root, item.note.path, updated);
+        const res = await writeAndroidNote(root, item.note.path, updated);
+        savedRevision = res.revision;
       } else {
-        await invoke<string>("save_note", {
+        savedRevision = await invoke<string>("save_note", {
           root,
           path: item.note.path,
           content: updated,
           expectedRevision: latest.revision,
         });
+      }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("qingji:local-note-saved", {
+            detail: {
+              root,
+              path: item.note.path,
+              content: updated,
+              revision: savedRevision,
+            },
+          }),
+        );
       }
       invalidateTaskIndex(root);
       const nextChecked = !item.checked;
@@ -397,6 +428,68 @@ export function TasksAggregatePane({
     void handleToggle(item);
   };
 
+  // 新建任务后把它钉在所属分组首位并高亮，避免在长列表里找不到
+  const pinnedTimer = useRef<number | undefined>(undefined);
+  const revealHighlightTimer = useRef<number | undefined>(undefined);
+  useEffect(
+    () => () => {
+      if (pinnedTimer.current) window.clearTimeout(pinnedTimer.current);
+      if (revealHighlightTimer.current) {
+        window.clearTimeout(revealHighlightTimer.current);
+      }
+    },
+    [],
+  );
+
+  const revealTask = useCallback(
+    (item: LibraryTaskItem) => {
+      const bucket = taskBucket(
+        {
+          startDate: item.startDate ?? null,
+          dueDate: item.dueDate ?? null,
+          dateKey: item.dateKey ?? null,
+        },
+        today,
+      );
+      const groupKey =
+        groupBy === "source"
+          ? item.source === "tasklib" || !item.note?.path
+            ? "source:unarchived"
+            : item.source === "diary"
+              ? "source:diary"
+              : `doc:${item.note.path}`
+          : bucket;
+      setCollapsedGroups((prev) =>
+        prev[groupKey] ? { ...prev, [groupKey]: false } : prev,
+      );
+      setExpandedGroupLimits((prev) =>
+        prev[groupKey] ? prev : { ...prev, [groupKey]: true },
+      );
+      setPinnedTaskId(item.id);
+      setHighlightedTaskId(item.id);
+      if (pinnedTimer.current) window.clearTimeout(pinnedTimer.current);
+      if (revealHighlightTimer.current) {
+        window.clearTimeout(revealHighlightTimer.current);
+      }
+      pinnedTimer.current = window.setTimeout(
+        () => setPinnedTaskId(null),
+        4000,
+      );
+      revealHighlightTimer.current = window.setTimeout(
+        () => setHighlightedTaskId((cur) => (cur === item.id ? null : cur)),
+        2600,
+      );
+      // 等分组展开、手机端新建弹层收起后再滚动定位
+      window.setTimeout(() => {
+        const row = document.querySelector<HTMLElement>(
+          `[data-task-id="${item.id}"]`,
+        );
+        row?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      }, android ? 280 : 60);
+    },
+    [android, groupBy, today],
+  );
+
   const handleCreate = async () => {
     const text = draft.trim();
     if (!text || creating) return;
@@ -404,9 +497,10 @@ export function TasksAggregatePane({
     setError("");
     try {
       const created = await createTask(android, root, text, draftDates);
-      setTasks((prev) => [...prev, created]);
+      setTasks((prev) => [created, ...prev]);
       setDraft("");
       setDraftDates({ startDate: null, dueDate: null });
+      revealTask(created);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -578,6 +672,22 @@ export function TasksAggregatePane({
   }, [tasks]);
 
   const groups = useMemo(() => {
+    // 新建任务在 4 秒内固定在该分组首位
+    const pinFirst = (list: TaskGroup[]) => {
+      if (!pinnedTaskId) return list;
+      for (const group of list) {
+        const idx = group.items.findIndex((item) => item.id === pinnedTaskId);
+        if (idx > 0) {
+          group.items = [
+            group.items[idx],
+            ...group.items.slice(0, idx),
+            ...group.items.slice(idx + 1),
+          ];
+          break;
+        }
+      }
+      return list;
+    };
     if (groupBy === "source") {
       const unarchived: LibraryTaskItem[] = [];
       const diary: LibraryTaskItem[] = [];
@@ -596,18 +706,30 @@ export function TasksAggregatePane({
       }
       const result: TaskGroup[] = [];
       if (unarchived.length > 0) {
-        result.push({ key: "source:unarchived", label: "未归档", items: unarchived });
+        result.push({
+          key: "source:unarchived",
+          label: "未归档",
+          items: sortItemsByOrder("source", unarchived, sortOrder),
+        });
       }
       if (diary.length > 0) {
-        result.push({ key: "source:diary", label: "日历日记", items: diary });
+        result.push({
+          key: "source:diary",
+          label: "日历日记",
+          items: sortItemsByOrder("source", diary, sortOrder),
+        });
       }
       const docGroups = Array.from(byDoc.entries()).sort((a, b) =>
         a[1].label.localeCompare(b[1].label, "zh-CN"),
       );
       for (const [key, val] of docGroups) {
-        result.push({ key, label: val.label, items: val.items });
+        result.push({
+          key,
+          label: val.label,
+          items: sortItemsByOrder("source", val.items, sortOrder),
+        });
       }
-      return result;
+      return pinFirst(result);
     }
 
     const buckets = new Map<TaskBucket, LibraryTaskItem[]>();
@@ -632,11 +754,53 @@ export function TasksAggregatePane({
         key,
         label: GROUP_LABELS[key],
         isOverdue: key === "overdue",
-        items: sortGroup(key, items),
+        items: sortItemsByOrder(key, items, sortOrder),
       });
     }
-    return result;
-  }, [visibleTasks, today, groupBy]);
+    return pinFirst(result);
+  }, [visibleTasks, today, groupBy, sortOrder, pinnedTaskId]);
+
+  // 侧边栏点击「未归档」某条任务后，自动定位到所属分组并滚入视野高亮
+  const lastFocusedSeqRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!focusedTask || focusedTask.seq === lastFocusedSeqRef.current) return;
+    const targetGroup = groups.find((g) =>
+      g.items.some((item) => item.id === focusedTask.id),
+    );
+    if (!targetGroup) return;
+    lastFocusedSeqRef.current = focusedTask.seq;
+    setCollapsedGroups((prev) =>
+      prev[targetGroup.key] ? { ...prev, [targetGroup.key]: false } : prev,
+    );
+    const idx = targetGroup.items.findIndex((i) => i.id === focusedTask.id);
+    if (idx >= INITIAL_TASK_BATCH) {
+      setExpandedGroupLimits((prev) =>
+        prev[targetGroup.key] ? prev : { ...prev, [targetGroup.key]: true },
+      );
+    }
+    setHighlightedTaskId(focusedTask.id);
+    const timer = window.setTimeout(() => {
+      setHighlightedTaskId((cur) => (cur === focusedTask.id ? null : cur));
+    }, 2200);
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const rows = document.querySelectorAll<HTMLElement>("[data-task-id]");
+        for (const row of Array.from(rows)) {
+          if (row.getAttribute("data-task-id") === focusedTask.id) {
+            row.scrollIntoView?.({ behavior: "smooth", block: "center" });
+            break;
+          }
+        }
+      });
+    });
+    return () => {
+      window.clearTimeout(timer);
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [focusedTask, groups]);
 
   const hasVisible = groups.length > 0;
 
@@ -656,10 +820,12 @@ export function TasksAggregatePane({
     return (
       <div
         key={item.id}
+        data-task-id={item.id}
         className={
           "qj-task-row" +
           (item.checked ? " is-done" : "") +
-          (recentlyCompleted[item.id] ? " is-vanishing" : "")
+          (recentlyCompleted[item.id] ? " is-vanishing" : "") +
+          (highlightedTaskId === item.id ? " is-jump-highlight" : "")
         }
       >
         <button
@@ -776,21 +942,44 @@ export function TasksAggregatePane({
               <h1>任务</h1>
               <span className="and-tasks-subtitle">未完成 {stats.todo} 项</span>
             </div>
-            <div className="qj-task-groupby" role="group" aria-label="任务分组方式">
+            <div className="and-tasks-controls">
               <button
                 type="button"
-                className={groupBy === "date" ? "active" : ""}
-                onClick={() => setGroupBy("date")}
+                className="qj-task-sort-btn"
+                title={
+                  sortOrder === "desc"
+                    ? "当前时间从新到旧，点击切换为从旧到新"
+                    : "当前时间从旧到新，点击切换为从新到旧"
+                }
+                onClick={() =>
+                  setSortOrder((prev) => (prev === "desc" ? "asc" : "desc"))
+                }
               >
-                按时间
+                <ArrowUpDown size={12} />
+                <span>{sortOrder === "desc" ? "新→旧" : "旧→新"}</span>
               </button>
-              <button
-                type="button"
-                className={groupBy === "source" ? "active" : ""}
-                onClick={() => setGroupBy("source")}
-              >
-                按来源
-              </button>
+              <div className="qj-task-groupby" role="group" aria-label="任务分组方式">
+                <button
+                  type="button"
+                  className={
+                    "qj-task-groupby-btn" +
+                    (groupBy === "date" ? " is-active active" : "")
+                  }
+                  onClick={() => setGroupBy("date")}
+                >
+                  按时间
+                </button>
+                <button
+                  type="button"
+                  className={
+                    "qj-task-groupby-btn" +
+                    (groupBy === "source" ? " is-active active" : "")
+                  }
+                  onClick={() => setGroupBy("source")}
+                >
+                  按来源
+                </button>
+              </div>
             </div>
           </header>
         ) : (
@@ -804,17 +993,38 @@ export function TasksAggregatePane({
               </p>
             </div>
             <div className="qj-task-head-right">
+              <button
+                type="button"
+                className="qj-task-sort-btn"
+                title={
+                  sortOrder === "desc"
+                    ? "当前时间从新到旧，点击切换为从旧到新"
+                    : "当前时间从旧到新，点击切换为从新到旧"
+                }
+                onClick={() =>
+                  setSortOrder((prev) => (prev === "desc" ? "asc" : "desc"))
+                }
+              >
+                <ArrowUpDown size={13} />
+                <span>{sortOrder === "desc" ? "新→旧" : "旧→新"}</span>
+              </button>
               <div className="qj-task-groupby" role="group" aria-label="任务分组方式">
                 <button
                   type="button"
-                  className={groupBy === "date" ? "active" : ""}
+                  className={
+                    "qj-task-groupby-btn" +
+                    (groupBy === "date" ? " is-active active" : "")
+                  }
                   onClick={() => setGroupBy("date")}
                 >
                   按时间
                 </button>
                 <button
                   type="button"
-                  className={groupBy === "source" ? "active" : ""}
+                  className={
+                    "qj-task-groupby-btn" +
+                    (groupBy === "source" ? " is-active active" : "")
+                  }
                   onClick={() => setGroupBy("source")}
                 >
                   按来源

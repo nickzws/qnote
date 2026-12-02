@@ -258,3 +258,45 @@ export function readNoteSnapshot(root: string, path: string, id: string) {
 export function recordNoteSnapshot(root: string, path: string, content: string) {
   return invoke<boolean>("record_note_snapshot", { root, path, content });
 }
+
+export type NoteHistoryEntry = {
+  id: string;
+  createdAtMs: number;
+  kind: "keyframe" | "delta";
+  baseId?: string | null;
+  trigger: "auto" | "manual" | "pre_qa" | "pre_sync" | "pre_restore" | "pre_ai" | string;
+  label: string;
+  pinned: boolean;
+  sha256: string;
+  wordCount: number;
+  deltaChars: number;
+  bytes: number;
+};
+
+export function listNoteHistory(root: string, path: string) {
+  return invoke<NoteHistoryEntry[]>("list_note_history", { root, path });
+}
+
+export function readNoteHistoryVersion(root: string, path: string, id: string) {
+  return invoke<string>("read_note_history_version", { root, path, id });
+}
+
+export function recordNoteHistoryVersion(
+  root: string,
+  path: string,
+  content: string,
+  trigger: string,
+  label?: string,
+) {
+  return invoke<NoteHistoryEntry | null>("record_note_history_version", {
+    root,
+    path,
+    content,
+    trigger,
+    label,
+  });
+}
+
+export function deleteNoteHistoryVersion(root: string, path: string, id: string) {
+  return invoke<boolean>("delete_note_history_version", { root, path, id });
+}
