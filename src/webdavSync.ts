@@ -8,6 +8,7 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import {
+  deleteAndroidNote,
   invalidateLibraryCache,
   invalidateNoteCache,
   listNotes,
@@ -21,6 +22,12 @@ import {
   threeWayMergeNote,
   upsertPendingConflict,
 } from "./syncMerge";
+import {
+  loadTombstones,
+  saveTombstones,
+  isSyncableNotePath,
+  type Tombstones,
+} from "./syncTombstones";
 
 export type SyncBackend = "webdav" | "s3";
 export type WebDavPreset = "jianguoyun" | "custom";
@@ -111,6 +118,8 @@ export type SyncResult = {
   downloaded: number;
   conflicts: number;
   unchanged: number;
+  /** 本次同步执行掉的删除数（本地删 → 删云端、云端删 → 删本地） */
+  deleted: number;
   summary: string;
   at: number;
 };
@@ -448,6 +457,8 @@ function createTransport(config: WebDavSyncConfig) {
         invoke<[string, string | null]>("s3_get_bytes_b64", { cfg, relPath }),
       putBytesB64: (relPath: string, dataB64: string) =>
         invoke<string | null>("s3_put_bytes_b64", { cfg, relPath, dataB64 }),
+      deleteFile: (relPath: string) =>
+        invoke<void>("s3_delete_file", { cfg, relPath }),
     };
   }
   const cfg = toBackendCfg(config);
@@ -466,7 +477,29 @@ function createTransport(config: WebDavSyncConfig) {
       invoke<[string, string | null]>("webdav_get_bytes_b64", { cfg, relPath }),
     putBytesB64: (relPath: string, dataB64: string) =>
       invoke<string | null>("webdav_put_bytes_b64", { cfg, relPath, dataB64 }),
+    deleteFile: (relPath: string) => invoke<void>("webdav_delete_file", { cfg, relPath }),
   };
+}
+
+/** 云端已删除某篇笔记时，把本地这份也清掉（桌面端进废纸篓，Android 直接删） */
+async function deleteLocalSyncedNote(
+  android: boolean,
+  root: string,
+  path: string,
+): Promise<void> {
+  if (android) {
+    await deleteAndroidNote(root, path, { recordTombstone: false });
+  } else {
+    // 桌面端移入系统废纸篓：先取当前 revision，改动过就放弃（交给上层回退成上传）
+    const current = await readNote(false, root, path);
+    await invoke("trash_note", {
+      root,
+      path,
+      expectedRevision: current.revision,
+    });
+    invalidateNoteCache(root, path);
+    invalidateLibraryCache(root);
+  }
 }
 
 async function writeLocalSyncedNote(
@@ -602,6 +635,9 @@ export async function runWebDavSync(params: {
   const now = Date.now();
   const manifest = loadSyncManifest(root);
   const nextManifest: SyncManifest = { ...manifest };
+  // 本地删除的墓碑：同步时把云端那份也删掉，实现真正的双向删除
+  const tombstones: Tombstones = loadTombstones(root);
+  const nextTombstones: Tombstones = { ...tombstones };
   const dirtyList = loadDirtyQueue(root);
   const dirtySet = new Set(dirtyList);
   const cursor = loadIndexCursor(root);
@@ -722,7 +758,9 @@ export async function runWebDavSync(params: {
     remoteUnchanged304 &&
     localNotesToRead.length === 0 &&
     dirtySet.size === 0 &&
-    newLocalAssets.length === 0
+    newLocalAssets.length === 0 &&
+    // 有待传播的删除时必须走完整流程，否则云端 304 会让删除永远同步不出去
+    Object.keys(tombstones).length === 0
   ) {
     const unchangedCount = canSkipLocalScan
       ? Object.keys(manifest).filter((p) => !isSyncableAssetPath(p)).length
@@ -739,6 +777,7 @@ export async function runWebDavSync(params: {
       downloaded: 0,
       conflicts: 0,
       unchanged: unchangedCount,
+      deleted: 0,
       summary,
       at: now,
     };
@@ -857,6 +896,8 @@ export async function runWebDavSync(params: {
   let downloaded = 0;
   let conflicts = 0;
   let unchanged = 0;
+  let deleted = 0;
+  let tombstonesDirty = false;
   let manifestDirty = false;
   let remoteIndexDirty = !usedFastIndex;
 
@@ -896,8 +937,100 @@ export async function runWebDavSync(params: {
       // 正在编辑且未落盘的笔记：本轮不做自动覆盖，留给下一次同步
       const openDirty = isOpenNoteDirty(root, relPath);
 
+      // 0. 本地删除传播：之前删掉的笔记，这次把云端那份也删掉（真正的双向删除）
+      const tomb = nextTombstones[relPath];
+      if (tomb) {
+        if (local) {
+          // 本地又出现了这个文件（从废纸篓恢复 / 重新创建）→ 撤销墓碑，按正常流程走
+          delete nextTombstones[relPath];
+          tombstonesDirty = true;
+        } else if (mode === "restore") {
+          // 恢复模式以云端为准：撤销墓碑，按正常流程把云端那份拉回来
+          delete nextTombstones[relPath];
+          tombstonesDirty = true;
+        } else if (mode === "upload") {
+          // 仅上传模式不动云端，留着墓碑等下次双向同步
+          continue;
+        } else {
+          if (openDirty) {
+            unchanged++;
+            continue;
+          }
+          if (!remote) {
+            // 云端也没有了，墓碑可以退休
+            delete nextTombstones[relPath];
+            tombstonesDirty = true;
+            continue;
+          }
+          const rSigDeleted = remoteSignature(remote);
+          const remoteUntouched =
+            Boolean(prev) &&
+            (rSigDeleted === prev.remoteEtag ||
+              (remote.etag || "").trim() === prev.remoteEtag);
+          if (prev && remoteUntouched) {
+            // 云端自上次同步后没被改过 → 删除云端
+            reportPath(idx, "删除云端", relPath);
+            try {
+              await transport.deleteFile(relPath);
+              await saveSyncBase(root, relPath, "");
+              delete nextManifest[relPath];
+              delete nextTombstones[relPath];
+              manifestDirty = true;
+              tombstonesDirty = true;
+              remoteIndexDirty = true;
+              deleted++;
+            } catch {
+              // 删除失败（网络 / 权限）：保留墓碑，下次同步再试
+            }
+            continue;
+          }
+          if (!prev) {
+            // 从没同步过：云端这份不是我们删的那一份，撤销墓碑，交给下面正常流程
+            delete nextTombstones[relPath];
+            tombstonesDirty = true;
+          } else {
+            // 删除之后云端又被别的设备改过 → 以云端为准拉回来，绝不误删别人的内容
+            const [content, etag] = await transport.getFile(relPath);
+            await writeLocalSyncedNote(android, root, relPath, content);
+            await saveSyncBase(root, relPath, content);
+            const tombHash = hashSyncContent(content);
+            nextManifest[relPath] = {
+              localHash: tombHash,
+              remoteEtag: (etag || rSigDeleted).trim(),
+              syncedAt: now,
+            };
+            manifestDirty = true;
+            conflicts++;
+            delete nextTombstones[relPath];
+            tombstonesDirty = true;
+            continue;
+          }
+        }
+      }
+
       // 1. 仅本地存在
       if (local && !remote) {
+        // 云端已删除（可能是另一台设备删的）：本地这份自上次同步后没改过就跟着删
+        if (
+          mode === "sync" &&
+          !usedFastIndex &&
+          prev &&
+          !openDirty &&
+          prev.localHash === local.hash
+        ) {
+          reportPath(idx, "删除本地", relPath);
+          try {
+            await deleteLocalSyncedNote(android, root, relPath);
+            await saveSyncBase(root, relPath, "");
+            delete nextManifest[relPath];
+            manifestDirty = true;
+            remoteIndexDirty = true;
+            deleted++;
+            continue;
+          } catch {
+            // 删除失败（只读 / 权限）：退回到上传逻辑，不让状态卡住
+          }
+        }
         if (mode === "restore") {
           unchanged++;
           continue;
@@ -1214,12 +1347,18 @@ export async function runWebDavSync(params: {
     if (manifestDirty) {
       saveSyncManifest(root, nextManifest);
     }
+    if (tombstonesDirty) {
+      saveTombstones(root, nextTombstones);
+    }
     if (syncedDirtyPaths.size > 0) {
       clearDirtyPaths(root, syncedDirtyPaths);
     }
   }
 
   saveSyncManifest(root, nextManifest);
+  if (tombstonesDirty) {
+    saveTombstones(root, nextTombstones);
+  }
   if (syncedDirtyPaths.size > 0) {
     clearDirtyPaths(root, syncedDirtyPaths);
   }
@@ -1227,6 +1366,7 @@ export async function runWebDavSync(params: {
   const parts: string[] = [];
   if (uploaded > 0) parts.push(`上传 ${uploaded}`);
   if (downloaded > 0) parts.push(`下载 ${downloaded}`);
+  if (deleted > 0) parts.push(`删除 ${deleted}`);
   if (conflicts > 0) parts.push(`冲突副本 ${conflicts}`);
   const summary =
     parts.length > 0 ? parts.join(" · ") : `已是最新（${unchanged} 篇）`;
@@ -1238,5 +1378,5 @@ export async function runWebDavSync(params: {
     lastSyncSummary: summary,
   });
 
-  return { uploaded, downloaded, conflicts, unchanged, summary, at: now };
+  return { uploaded, downloaded, conflicts, unchanged, deleted, summary, at: now };
 }

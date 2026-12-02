@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckSquare, FileText, Square, Trash2, X } from "lucide-react";
 import { listNotes } from "../storage";
+import { trashCopy } from "../platformTerms";
 import { MAX_GLOBAL_TAGS, normalizeTagName } from "../tags";
 import type { Note } from "../types";
 import { SidebarExpandButton } from "./SidebarExpandButton";
@@ -415,7 +416,11 @@ export function TagViewPane({
                                 "qj-tv-row-act danger" +
                                 (confirmingDelete ? " confirm" : "")
                               }
-                              title={confirmingDelete ? "再次点击移入回收站" : "移入回收站"}
+                              title={
+                                confirmingDelete
+                                  ? `再次点击${trashCopy().menu}`
+                                  : trashCopy().menu
+                              }
                               aria-label={
                                 confirmingDelete
                                   ? `确认删除 ${note.name}`

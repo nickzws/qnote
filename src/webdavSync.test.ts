@@ -9,10 +9,12 @@ vi.mock("@tauri-apps/api/core", () => ({
 const listNotesMock = vi.fn();
 const readNoteMock = vi.fn();
 const writeAndroidNoteMock = vi.fn();
+const deleteAndroidNoteMock = vi.fn();
 vi.mock("./storage", () => ({
   listNotes: (...args: unknown[]) => listNotesMock(...args),
   readNote: (...args: unknown[]) => readNoteMock(...args),
   writeAndroidNote: (...args: unknown[]) => writeAndroidNoteMock(...args),
+  deleteAndroidNote: (...args: unknown[]) => deleteAndroidNoteMock(...args),
   invalidateNoteCache: vi.fn(),
   invalidateLibraryCache: vi.fn(),
 }));
@@ -24,6 +26,7 @@ import {
   runWebDavSync,
   saveSyncManifest,
 } from "./webdavSync";
+import { recordDeletedNote } from "./syncTombstones";
 
 describe("WebDAV 云同步引擎", () => {
   const store = new Map<string, string>();
@@ -33,6 +36,7 @@ describe("WebDAV 云同步引擎", () => {
     listNotesMock.mockReset();
     readNoteMock.mockReset();
     writeAndroidNoteMock.mockReset();
+    deleteAndroidNoteMock.mockReset();
     vi.stubGlobal("localStorage", {
       getItem: (k: string) => store.get(k) ?? null,
       setItem: (k: string, v: string) => store.set(k, v),
@@ -118,5 +122,96 @@ describe("WebDAV 云同步引擎", () => {
     expect(pending.length).toBe(1);
     expect(pending[0].path).toBe("冲突.qn");
     expect(pending[0].remoteContent).toBe("云端修改版");
+  });
+  it("本地删除后同步会把云端那份也删掉（双向删除）", async () => {
+    const cfg = {
+      ...defaultWebDavConfig(),
+      username: "user@example.com",
+      password: "app-password",
+    };
+    // 这篇笔记之前同步过，云端 etag 与清单一致
+    saveSyncManifest("/vault", {
+      "要删的.qn": {
+        localHash: hashSyncContent("旧内容"),
+        remoteEtag: "etag-del-1",
+        syncedAt: 1000,
+      },
+    });
+    recordDeletedNote("/vault", "要删的.qn");
+    listNotesMock.mockResolvedValue([
+      { path: "保留.qn", name: "保留", folder: "", format: "qingji" },
+    ]);
+
+    invokeMock.mockImplementation(
+      async (cmd: string, payload: Record<string, unknown>) => {
+        if (cmd === "webdav_get_index") return null;
+        if (cmd === "webdav_list_remote") {
+          return [
+            { path: "要删的.qn", size: 10, etag: "etag-del-1" },
+            { path: "保留.qn", size: 10, etag: "etag-keep" },
+          ];
+        }
+        if (cmd === "webdav_delete_file") return null;
+        if (cmd === "webdav_put_file") return "etag-up";
+        if (cmd === "webdav_get_file") return ["远端内容", "etag-del-1"];
+        return null;
+      },
+    );
+
+    const result = await runWebDavSync({
+      android: false,
+      root: "/vault",
+      config: cfg,
+      mode: "sync",
+    });
+
+    expect(result.deleted).toBe(1);
+    expect(invokeMock).toHaveBeenCalledWith(
+      "webdav_delete_file",
+      expect.objectContaining({ relPath: "要删的.qn" }),
+    );
+    // 墓碑用掉后要清掉，清单里也不再保留
+    const { loadTombstones } = await import("./syncTombstones");
+    expect(loadTombstones("/vault")["要删的.qn"]).toBeUndefined();
+  });
+
+  it("云端删除后同步会把本地那份也删掉（反方向）", async () => {
+    const cfg = {
+      ...defaultWebDavConfig(),
+      username: "user@example.com",
+      password: "app-password",
+    };
+    const content = "别处已经删掉的内容";
+    saveSyncManifest("/vault", {
+      "别处删的.qn": {
+        localHash: hashSyncContent(content),
+        remoteEtag: "etag-gone",
+        syncedAt: 1000,
+      },
+    });
+    listNotesMock.mockResolvedValue([
+      { path: "别处删的.qn", name: "别处删的", folder: "", format: "qingji" },
+    ]);
+    readNoteMock.mockResolvedValue({ content, revision: "r1" });
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "webdav_get_index") return null;
+      if (cmd === "webdav_list_remote") return []; // 云端已经没有这篇了
+      if (cmd === "trash_note") return null;
+      return null;
+    });
+
+    const result = await runWebDavSync({
+      android: false,
+      root: "/vault",
+      config: cfg,
+      mode: "sync",
+    });
+
+    expect(result.deleted).toBe(1);
+    expect(invokeMock).toHaveBeenCalledWith(
+      "trash_note",
+      expect.objectContaining({ path: "别处删的.qn" }),
+    );
   });
 });

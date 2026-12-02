@@ -22,7 +22,7 @@ import { createTable, TableKit } from "@tiptap/extension-table";
 import {
   decodeDocument,
   encodeDocument,
-  isSameDocumentContent,
+  isEquivalentDocumentContent,
   preservesOriginal,
 } from "./model";
 import type { Data, Note, SaveState } from "./types";
@@ -273,6 +273,7 @@ import type {
 import { toggleZoomOnDoubleClick } from "./windowZoom";
 import { autoFitSingleColumn } from "./tableOperations";
 import { POLISH_RULES } from "./documentPolish";
+import { fileManagerName, trashCopy } from "./platformTerms";
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
@@ -1284,6 +1285,13 @@ export default function EditorPane({
       onSaveSettledRef.current?.(true, false);
       return;
     }
+    // 编辑器补默认属性、合并相邻文本等序列化噪音不算改动，不重写文件
+    if (isEquivalentDocumentContent(latest.current, saved.current)) {
+      clearNoteDraft(root, note.path);
+      setSaveState("已保存");
+      onSaveSettledRef.current?.(true, false);
+      return;
+    }
     saving.current = true;
     const value = latest.current;
     inFlightSaveValue.current = value;
@@ -1434,7 +1442,8 @@ export default function EditorPane({
       }, 700);
       if (draftTimer.current) clearTimeout(draftTimer.current);
       draftTimer.current = setTimeout(() => {
-        if (isSameDocumentContent(value, saved.current)) {
+        // 打开笔记时编辑器会补默认属性、合并相邻文本节点，这类序列化噪音不该留下草稿
+        if (isEquivalentDocumentContent(value, saved.current)) {
           clearNoteDraft(root, note.path);
           return;
         }
@@ -1549,6 +1558,11 @@ export default function EditorPane({
       clearTimeout(timer.current);
       if (latest.current === saved.current) return;
       if (saving.current && inFlightSaveValue.current === latest.current) return;
+      // 只有序列化噪音时不必留下草稿，避免下次打开误弹「恢复草稿」
+      if (isEquivalentDocumentContent(latest.current, saved.current)) {
+        clearNoteDraft(root, note.path);
+        return;
+      }
       const value = latest.current;
       onImmediateSaveRef.current?.(value);
       // 先把草稿同步落进 localStorage：即使下面的异步写没跑完，下次打开也能恢复
@@ -2274,7 +2288,7 @@ export default function EditorPane({
     const sameBase = initial.revision
       ? draft.baseRevision === initial.revision
       : !draft.baseRevision;
-    const hasRealChanges = !isSameDocumentContent(
+    const hasRealChanges = !isEquivalentDocumentContent(
       draft.content,
       initial.content,
     );
@@ -7076,7 +7090,7 @@ export default function EditorPane({
                         }).catch((e) => setExportMessage(errorText(e)));
                       }}
                     >
-                      在访达中显示
+                      在{fileManagerName()}中显示
                     </button>
                     <button
                       onMouseEnter={() => setFileMenuSub(null)}
@@ -7120,7 +7134,7 @@ export default function EditorPane({
                         setConfirmTrash(true);
                       }}
                     >
-                      移入废纸篓
+                      {trashCopy().menu}
                     </button>
                   </>
                 )}
@@ -7449,10 +7463,9 @@ export default function EditorPane({
             className="settings"
             onMouseDown={(e) => e.stopPropagation()}
           >
-            <h2>移入废纸篓？</h2>
+            <h2>{trashCopy().title}</h2>
             <p>
-              “{note.name}
-              ”将移入系统废纸篓，可在访达中恢复。附件会保留；指向此笔记的链接可能失效。
+              {`“${note.name}”将${trashCopy().destination}，${trashCopy().recovery}。附件会保留；指向此笔记的链接可能失效。`}
             </p>
             <div className="dialog-actions">
               <button
@@ -7469,7 +7482,7 @@ export default function EditorPane({
                 disabled={reloading}
                 onClick={() => void moveToTrash()}
               >
-                {reloading ? "正在移动…" : "移入废纸篓"}
+                {reloading ? trashCopy().busy : trashCopy().menu}
               </button>
             </div>
           </section>

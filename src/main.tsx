@@ -110,6 +110,7 @@ import {
 import { readLastOpened } from "./lastOpened";
 import { guardedSelection } from "./guardedSelection";
 import { enqueueNoteIo, noteIoKey, pendingNoteIo } from "./noteSaveQueue";
+import { fileManagerName, setPlatformKind, trashCopy } from "./platformTerms";
 import {
   installDeepDragRegionSupport,
   toggleZoomOnDoubleClick,
@@ -165,8 +166,13 @@ import {
   formatSyncClock,
   isSyncConfigReady,
   loadDirtyQueue,
+  loadSyncManifest,
   loadWebDavConfig,
 } from "./webdavSync";
+import {
+  recordDeletedNote,
+  recordDeletedNotes,
+} from "./syncTombstones";
 import {
   requestSmartWebDavSync,
   scheduleForegroundSyncCheck,
@@ -489,7 +495,7 @@ const SHORTCUTS: { id: string; label: string; keys: string[][] }[] = [
   { id: "new-folder", label: "新建文件夹", keys: [["⌘", "⇧", "N"]] },
   { id: "close", label: "关闭当前文件", keys: [["⌘", "W"]] },
   { id: "reopen", label: "重新打开刚关闭的文件", keys: [["⌘", "⇧", "T"]] },
-  { id: "trash", label: "当前笔记移到废纸篓", keys: [["⌘", "⌫"]] },
+  { id: "trash", label: "删除当前笔记", keys: [["⌘", "⌫"]] },
   { id: "quick-tab", label: "切到第 1~9 个文件", keys: [["⌘", "1~9"]] },
   {
     id: "prev-tab",
@@ -1664,6 +1670,7 @@ export function App() {
           path: target.path,
           expectedRevision: latest.revision,
         });
+        recordDeletedNote(root, target.path);
         removeNoteMeta(root, target.path);
         affectedFolders.add(target.folder);
       }
@@ -3013,6 +3020,7 @@ export function App() {
     if (isTauri())
       void invoke<string>("platform")
         .then((p) => {
+          setPlatformKind(p);
           setAndroid(p === "android");
           // macOS 使用原生标题栏叠层：红绿灯直接放进内容区，省掉整条标题栏
           setOverlayTitlebar(p === "macos");
@@ -4202,7 +4210,9 @@ export function App() {
       (selected.folder === trashingFolder ||
         selected.folder.startsWith(`${trashingFolder}/`))
     ) {
-      setFolderError("请先切换到此文件夹以外的笔记，再移入废纸篓。");
+      setFolderError(
+        `请先切换到此文件夹以外的笔记，再${trashCopy().menu}。`,
+      );
       return;
     }
     writePending.current = true;
@@ -4210,6 +4220,13 @@ export function App() {
     setFolderError("");
     try {
       await invoke("trash_folder", { root, path: trashingFolder });
+      // 文件夹里的笔记也要传播删除：按同步清单取出该目录下已同步的笔记
+      {
+        const synced = Object.keys(loadSyncManifest(root)).filter(
+          (p) => p === trashingFolder || p.startsWith(`${trashingFolder}/`),
+        );
+        recordDeletedNotes(root, synced);
+      }
       setPageReturnStack((stack) =>
         stack.filter(
           ({ note }) =>
@@ -4245,6 +4262,7 @@ export function App() {
         path: trashingNote.path,
         expectedRevision: latest.revision,
       });
+      recordDeletedNote(root, trashingNote.path);
       removeNoteMeta(root, trashingNote.path);
       if (selected?.path === trashingNote.path) {
         setSelected(null);
@@ -5524,7 +5542,7 @@ export function App() {
                             path: "",
                           }).catch((err) => setError(errorText(err)));
                         }}
-                        title="根目录（右键在访达中打开）"
+                        title={`根目录（右键在${fileManagerName()}中打开）`}
                       >
                         <Files size={15} />
                         <span>根目录</span>
@@ -7846,17 +7864,15 @@ export function App() {
             onMouseDown={(e) => e.stopPropagation()}
           >
             <h2>
-              {isSuijiPath(trashingFolder) ? "删除闪念文件夹" : "移入废纸篓"}
+              {isSuijiPath(trashingFolder) ? "删除闪念文件夹" : trashCopy().title}
             </h2>
             {isSuijiPath(trashingFolder) && (
               <p className="qj-suiji-delete-warn">
-                这是「闪念」的记录目录，移入废纸篓后「闪念」页中对应日期的全部闪念记录将被一并移除。
+                {`这是「闪念」的记录目录，${trashCopy().afterVerb}「闪念」页中对应日期的全部闪念记录将被一并移除。`}
               </p>
             )}
             <p>
-              “{trashingFolder.split("/").pop()}
-              ”及其中全部文件夹、笔记、附件和其他文件将一起移入 Mac
-              废纸篓。其他笔记中指向这些内容的链接可能失效；云盘也可能同步此操作。
+              {`“${trashingFolder.split("/").pop()}”及其中全部文件夹、笔记、附件和其他文件将一起${trashCopy().destination}。其他笔记中指向这些内容的链接可能失效；云盘也可能同步此操作。`}
             </p>
             {folderError && <p role="alert">{folderError}</p>}
             <div className="dialog-actions">
@@ -7874,7 +7890,7 @@ export function App() {
                 disabled={busy}
                 onClick={() => void trashFolder()}
               >
-                {busy ? "正在移动…" : "移入废纸篓"}
+                {busy ? trashCopy().busy : trashCopy().menu}
               </button>
             </div>
           </section>
@@ -7890,17 +7906,15 @@ export function App() {
             onMouseDown={(e) => e.stopPropagation()}
           >
             <h2>
-              {isSuijiPath(trashingNote.path) ? "删除闪念文件" : "移入废纸篓"}
+              {isSuijiPath(trashingNote.path) ? "删除闪念文件" : trashCopy().title}
             </h2>
             {isSuijiPath(trashingNote.path) ? (
               <p className="qj-suiji-delete-warn">
-                “{trashingNote.name}
-                .md”是「闪念」的每日记录文件。移入废纸篓后，「闪念」页中该日期的全部闪念内容将被移除，云盘也可能同步此操作。
+                {`“${trashingNote.name}.md”是「闪念」的每日记录文件。${trashCopy().afterVerb}，「闪念」页中该日期的全部闪念内容将被移除，云盘也可能同步此操作。`}
               </p>
             ) : (
               <p>
-                “{trashingNote.name}”将移入 Mac
-                废纸篓。其他笔记中指向此文件的链接可能失效；云盘也可能同步此操作。
+                {`“${trashingNote.name}”将${trashCopy().destination}。其他笔记中指向此文件的链接可能失效；云盘也可能同步此操作。`}
               </p>
             )}
             {folderError && <p role="alert">{folderError}</p>}
@@ -7919,7 +7933,7 @@ export function App() {
                 disabled={busy}
                 onClick={() => void trashNoteFromTree()}
               >
-                {busy ? "正在移动…" : "移入废纸篓"}
+                {busy ? trashCopy().busy : trashCopy().menu}
               </button>
             </div>
           </section>
@@ -8076,7 +8090,7 @@ export function App() {
               }}
             >
               <FolderOpen size={14} />
-              <span>在访达中打开</span>
+              <span>在{fileManagerName()}中打开</span>
             </button>
           )}
           {!isDialogPath(folderContextMenu.folder) && (
@@ -8147,7 +8161,7 @@ export function App() {
             type="button"
             role="menuitem"
             className="danger"
-            aria-label={`将文件夹 ${folderContextMenu.folder.split("/").pop() || folderContextMenu.folder} 移入废纸篓`}
+            aria-label={`将文件夹 ${folderContextMenu.folder.split("/").pop() || folderContextMenu.folder} ${trashCopy().menu}`}
             onClick={() => {
               const target = folderContextMenu.folder;
               setFolderContextMenu(null);
@@ -8157,7 +8171,7 @@ export function App() {
             }}
           >
             <Trash2 size={14} />
-            <span>移入废纸篓</span>
+            <span>{trashCopy().menu}</span>
           </button>
         </div>
       )}
@@ -8205,7 +8219,7 @@ export function App() {
               }}
             >
               <FolderOpen size={14} />
-              <span>在访达中打开</span>
+              <span>在{fileManagerName()}中打开</span>
             </button>
           )}
           <button
@@ -8303,7 +8317,7 @@ export function App() {
             type="button"
             role="menuitem"
             className="danger"
-            aria-label={`将文件 ${noteContextMenu.note.name} 移入废纸篓`}
+            aria-label={`将文件 ${noteContextMenu.note.name} ${trashCopy().menu}`}
             onClick={() => {
               const target = noteContextMenu.note;
               setNoteContextMenu(null);
@@ -8316,7 +8330,7 @@ export function App() {
             <span>
               {isSuijiPath(noteContextMenu.note.path)
                 ? "删除闪念文件"
-                : "移入废纸篓"}
+                : trashCopy().menu}
             </span>
           </button>
         </div>

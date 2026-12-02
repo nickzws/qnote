@@ -1,3 +1,4 @@
+import { recordDeletedNote } from "./syncTombstones";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
@@ -227,7 +228,11 @@ export function createAndroidDirectory(
     return res;
   });
 }
-export function deleteAndroidNote(root: string, path: string) {
+export function deleteAndroidNote(
+  root: string,
+  path: string,
+  options?: { recordTombstone?: boolean },
+) {
   const req = isAndroidWebPreview()
     ? Promise.resolve({ deleted: true })
     : invoke<{ deleted: boolean }>("plugin:notes-saf|delete_note", {
@@ -237,6 +242,8 @@ export function deleteAndroidNote(root: string, path: string) {
   return req.then((res) => {
     invalidateNoteCache(root, path);
     invalidateLibraryCache(root);
+    // 登记删除墓碑：下次同步把云端那份也删掉（同步引擎自己删本地时传 false，避免自我循环）
+    if (options?.recordTombstone !== false) recordDeletedNote(root, path);
     return res;
   });
 }

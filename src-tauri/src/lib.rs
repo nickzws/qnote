@@ -1551,7 +1551,7 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     fn rename_folder_keeps_contents_and_rejects_collisions() {
         let dir =
             std::env::temp_dir().join(format!("qingji-folder-rename-test-{}", std::process::id()));
@@ -1609,7 +1609,6 @@ mod tests {
         assert!(open_external_link_impl("not a url".into()).is_err());
     }
     #[test]
-    #[cfg(target_os = "macos")]
     fn rename_note_preserves_content_and_rejects_conflicts() {
         let dir = std::env::temp_dir().join(format!("qingji-rename-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -1632,6 +1631,49 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(dir.join("新笔记.md")).unwrap(), "原内容");
         assert!(!dir.join("原笔记.md").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn rename_entry_never_overwrites_and_supports_case_only_change() {
+        let dir = std::env::temp_dir().join(format!(
+            "qingji-rename-entry-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("alpha.md"), "正文").unwrap();
+        fs::write(dir.join("beta.md"), "另一篇").unwrap();
+
+        // 目标被别的笔记占用：报错，且两边内容都不许动
+        let error = rename_entry(&dir.join("alpha.md"), &dir.join("beta.md")).unwrap_err();
+        assert!(error.contains("已存在"), "实际错误：{error}");
+        assert_eq!(fs::read_to_string(dir.join("beta.md")).unwrap(), "另一篇");
+        assert_eq!(fs::read_to_string(dir.join("alpha.md")).unwrap(), "正文");
+
+        // 只改大小写：应当改名成功，内容不丢，临时名不残留
+        rename_entry(&dir.join("alpha.md"), &dir.join("Alpha.md")).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("Alpha.md")).unwrap(), "正文");
+        let names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.iter().any(|name| name == "Alpha.md"),
+            "目录项：{names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name == "alpha.md"),
+            "旧名字还在：{names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name.starts_with(".qnote-rename-")),
+            "临时文件没清干净：{names:?}"
+        );
+
+        // 普通改名
+        rename_entry(&dir.join("Alpha.md"), &dir.join("gamma.md")).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("gamma.md")).unwrap(), "正文");
+        assert!(!dir.join("Alpha.md").exists());
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
@@ -2646,7 +2688,7 @@ fn close_current_window(window: tauri::WebviewWindow) -> Result<(), String> {
 async fn reveal_in_finder(root: String, path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || reveal_in_finder_impl(root, path))
         .await
-        .map_err(|e| format!("无法打开访达：{e}"))?
+        .map_err(|e| format!("无法打开文件位置：{e}"))?
 }
 fn reveal_in_finder_impl(root: String, path: String) -> Result<(), String> {
     let root_dir = root_path(&root)?;
@@ -2770,7 +2812,34 @@ fn open_external_link_impl(href: String) -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        // 不走 cmd /C start：URL 里的 & 和 % 会被 cmd 再解析一遍，容易把链接截断。
+        // rundll32 url.dll,FileProtocolHandler 把 URL 当普通参数交给 ShellExecute，
+        // 链接里的 & % 原样保留（Go 标准库打开浏览器用的也是这一招）。
+        std::process::Command::new("rundll32")
+            .arg("url.dll,FileProtocolHandler")
+            .arg(url.as_str())
+            .spawn()
+            .map_err(|e| format!("无法打开链接：{e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::process::Command::new("xdg-open")
+            .arg(url.as_str())
+            .status()
+            .map_err(|e| format!("无法打开链接：{e}"))?;
+        if !status.success() {
+            return Err("无法打开链接".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux"
+    )))]
     Err("此平台暂不支持打开网页链接".into())
 }
 #[tauri::command]
@@ -2894,6 +2963,37 @@ async fn rename_note(
     history::migrate_note_history(&data_dir, &root_clone, &old_path, &new_path);
     Ok(new_path)
 }
+/// 非 macOS 的重命名。`fs::rename` 有两个坑，这里用「先挪到临时名再确认」绕开：
+/// 1. 目标名称已被另一篇笔记占用时必须报错——Unix 的 rename 会静默覆盖同名文件；
+/// 2. 仅大小写不同的改名，目标「已存在」的其实是自己，但要分两步才能真改掉大小写。
+///
+/// 判断「目标是不是自己」不比对路径字符串（大小写不敏感的文件系统上分不清），
+/// 而是先把源挪到同目录的临时名：源让位后目标仍然存在，就说明撞的是别人，挪回去报错。
+#[cfg(any(not(target_os = "macos"), test))]
+fn rename_entry(source: &Path, target: &Path) -> Result<(), String> {
+    if source == target {
+        return Ok(());
+    }
+    if !target.exists() {
+        return fs::rename(source, target).map_err(|e| format!("重命名失败：{e}"));
+    }
+    let parent = target.parent().ok_or("无法读取上级目录")?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let temp = parent.join(format!(".qnote-rename-{}-{stamp}", std::process::id()));
+    fs::rename(source, &temp).map_err(|e| format!("重命名失败：{e}"))?;
+    if target.exists() {
+        let _ = fs::rename(&temp, source);
+        return Err("重命名失败，目标名称已存在".into());
+    }
+    if let Err(error) = fs::rename(&temp, target) {
+        let _ = fs::rename(&temp, source);
+        return Err(format!("重命名失败：{error}"));
+    }
+    Ok(())
+}
 fn rename_note_file(
     root: &str,
     path: &str,
@@ -2937,8 +3037,8 @@ fn rename_note_file(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (parent, filename, dest);
-        Err("此平台暂不支持重命名笔记".into())
+        rename_entry(&file, &dest)?;
+        Ok(parent.join(filename).to_string_lossy().into_owned())
     }
 }
 #[tauri::command]
@@ -3008,8 +3108,8 @@ fn rename_folder_path(root: &str, path: &str, name: &str) -> Result<String, Stri
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (parent, target);
-        Err("此平台暂不支持重命名文件夹".into())
+        rename_entry(&source, &target)?;
+        Ok(parent.join(name).to_string_lossy().into_owned())
     }
 }
 

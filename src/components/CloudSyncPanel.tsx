@@ -496,7 +496,7 @@ export function CloudSyncPanel({
               <small>
                 {syncingMode === "sync"
                   ? progress
-                  : config.lastSyncSummary || "双向增量同步笔记与闪念，冲突自动留副本"}
+                  : config.lastSyncSummary || "双向增量同步：本地删除会同步删除云端，双端改动自动留冲突副本"}
               </small>
             </span>
           </span>

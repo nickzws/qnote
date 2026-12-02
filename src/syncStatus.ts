@@ -355,7 +355,7 @@ export function startBackgroundWebDavSync(params: {
         });
       }
 
-      if (res.downloaded > 0 || res.conflicts > 0) {
+      if (res.downloaded > 0 || res.conflicts > 0 || res.deleted > 0) {
         onSynced?.(res);
         if (typeof window !== "undefined") {
           try {
@@ -366,6 +366,7 @@ export function startBackgroundWebDavSync(params: {
                   downloaded: res.downloaded,
                   uploaded: res.uploaded,
                   conflicts: res.conflicts,
+                  deleted: res.deleted,
                 },
               }),
             );

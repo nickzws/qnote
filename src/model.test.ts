@@ -6,6 +6,7 @@ import {
   readEditorStyle,
   preservesOriginal,
   migrateDocument,
+  isEquivalentDocumentContent,
   NOTE_EXTENSION,
   isQNoteNoteFilename,
   noteFormatFromFilename,
@@ -33,6 +34,55 @@ describe("QNote 文件格式", () => {
   it("拒绝未知版本和损坏文件", () => {
     expect(() => decodeDocument('{"format":"qingji","version":2}')).toThrow();
     expect(() => decodeDocument("invalid")).toThrow();
+  });
+  it("忽视序列化噪音判断草稿是否真的改过内容", () => {
+    const fileContent = JSON.stringify({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "测试", marks: [{ type: "highlight", attrs: { color: "#FEF0C7" } }, { type: "bold" }] },
+            { type: "text", text: "数据", marks: [{ type: "bold" }, { type: "highlight", attrs: { color: "#FEF0C7" } }] },
+          ],
+        },
+      ],
+    });
+    // 编辑器会补默认属性、合并相邻文本、重排 marks、末尾追加空段落
+    const editorContent = JSON.stringify({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          attrs: {
+            textAlign: null,
+            indent: 0,
+            caption: false,
+            annotationId: null,
+            annotationColor: null,
+          },
+          content: [
+            {
+              type: "text",
+              text: "测试数据",
+              marks: [{ type: "bold" }, { type: "highlight", attrs: { color: "#FEF0C7" } }],
+            },
+          ],
+        },
+        { type: "paragraph" },
+      ],
+    });
+    expect(isEquivalentDocumentContent(fileContent, editorContent)).toBe(true);
+    const edited = JSON.stringify({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "测试数据（已修改）" }],
+        },
+      ],
+    });
+    expect(isEquivalentDocumentContent(fileContent, edited)).toBe(false);
   });
   it("编辑正文时保留整篇颜色和其他已有元信息", () => {
     const doc = {

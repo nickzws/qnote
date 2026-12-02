@@ -144,6 +144,149 @@ export function isSameDocumentContent(a: string, b: string): boolean {
   }
 }
 
+/** 属性值为空 / 默认值时视为与「没有这个属性」等价。 */
+function isDefaultAttrValue(value: unknown): boolean {
+  return (
+    value === null ||
+    value === undefined ||
+    value === "" ||
+    value === false ||
+    value === 0
+  );
+}
+
+/**
+ * 有些 schema 默认值不是空值：表格单元格默认跨 1 格，链接默认带 rel。
+ * 编辑器会把它们补全，序列化后多出来的默认值不算改动。
+ */
+const SCHEMA_DEFAULT_ATTR_VALUES: Record<string, unknown> = {
+  colspan: 1,
+  rowspan: 1,
+  rel: "noopener noreferrer nofollow",
+  start: 1,
+};
+
+function isSchemaDefaultAttr(attrKey: string, value: unknown): boolean {
+  if (isDefaultAttrValue(value)) return true;
+  return (
+    Object.prototype.hasOwnProperty.call(SCHEMA_DEFAULT_ATTR_VALUES, attrKey) &&
+    SCHEMA_DEFAULT_ATTR_VALUES[attrKey] === value
+  );
+}
+
+function sortRecord(value: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value).sort()) out[key] = value[key];
+  return out;
+}
+
+function canonicalizeNode(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return coalesceCanonicalText(value.map(canonicalizeNode));
+  }
+  if (!value || typeof value !== "object") return value;
+  const source = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [key, raw] of Object.entries(source)) {
+    if (key === "attrs" && raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const attrs: Record<string, unknown> = {};
+      for (const [attrKey, attrValue] of Object.entries(
+        raw as Record<string, unknown>,
+      )) {
+        // ProseMirror 会补全 schema 默认值，序列化时多出来的默认值不算改动
+        if (isSchemaDefaultAttr(attrKey, attrValue)) continue;
+        attrs[attrKey] = canonicalizeNode(attrValue);
+      }
+      if (Object.keys(attrs).length > 0) out.attrs = sortRecord(attrs);
+      continue;
+    }
+    if (key === "marks" && Array.isArray(raw)) {
+      const marks = raw
+        .map((mark) => canonicalizeNode(mark) as Record<string, unknown>)
+        .sort((left, right) =>
+          JSON.stringify(left).localeCompare(JSON.stringify(right)),
+        );
+      // schema 优先级会重排 marks，顺序不同不算改动
+      if (marks.length > 0) out.marks = marks;
+      continue;
+    }
+    if (key === "content" && Array.isArray(raw)) {
+      const children = coalesceCanonicalText(raw.map(canonicalizeNode));
+      if (children.length > 0) out.content = children;
+      continue;
+    }
+    out[key] = canonicalizeNode(raw);
+  }
+  return sortRecord(out);
+}
+
+/** 合并相邻、marks 完全等价的文本节点；丢掉空文本节点。 */
+function coalesceCanonicalText(items: unknown[]): unknown[] {
+  const result: unknown[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      result.push(item);
+      continue;
+    }
+    const node = item as Record<string, unknown>;
+    if (node.type !== "text") {
+      result.push(node);
+      continue;
+    }
+    const text = typeof node.text === "string" ? node.text : "";
+    if (text.length === 0) continue;
+    const previous = result[result.length - 1] as Record<string, unknown> | undefined;
+    if (
+      previous &&
+      previous.type === "text" &&
+      JSON.stringify(previous.marks ?? null) === JSON.stringify(node.marks ?? null)
+    ) {
+      result[result.length - 1] = {
+        ...previous,
+        text: `${String(previous.text || "")}${text}`,
+      };
+      continue;
+    }
+    result.push(node);
+  }
+  return result;
+}
+
+function isEmptyParagraph(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  const record = node as Record<string, unknown>;
+  return (
+    record.type === "paragraph" &&
+    !record.attrs &&
+    (!Array.isArray(record.content) || record.content.length === 0)
+  );
+}
+
+/**
+ * 语义等价比较：忽略序列化噪音（默认属性、marks 顺序、相邻文本节点拆分、
+ * 末尾自动补的空段落），但任何真实文字 / 属性变化仍然算不同。
+ * 用于「草稿是否值得提示」「这次改动是否需要落盘」这类判断。
+ */
+export function isEquivalentDocumentContent(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    const left = canonicalizeNode(JSON.parse(a)) as Record<string, unknown>;
+    const right = canonicalizeNode(JSON.parse(b)) as Record<string, unknown>;
+    const stripTrailingBlank = (node: Record<string, unknown>) => {
+      const content = node?.content;
+      if (!Array.isArray(content)) return;
+      while (content.length > 0 && isEmptyParagraph(content[content.length - 1])) {
+        content.pop();
+      }
+    };
+    stripTrailingBlank(left);
+    stripTrailingBlank(right);
+    return JSON.stringify(left) === JSON.stringify(right);
+  } catch {
+    return false;
+  }
+}
+
 function canonicalMarksKey(marks: unknown): string {
   if (!Array.isArray(marks) || marks.length === 0) return "";
   return marks

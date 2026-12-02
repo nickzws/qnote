@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { listDirectory, readNote } from "./storage";
+import { setPlatformKind } from "./platformTerms";
 
 const mocked = vi.hoisted(() => ({
   choose: vi.fn(),
@@ -648,5 +649,84 @@ it("当前笔记位于目标文件夹内时不移动文件夹", async () => {
     host.remove();
     vi.unstubAllGlobals();
     vi.mocked(invoke).mockReset();
+  }
+});
+
+it("Windows 上删除文件夹：文案为直接删除，不出现废纸篓和访达", async () => {
+  (
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true;
+  const storage = new Map<string, string>([["qingji.root", "/old"]]);
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
+  let finish!: () => void;
+  vi.mocked(invoke).mockImplementation((command) => {
+    if (command === "platform") return Promise.resolve("windows") as never;
+    if (command === "trash_folder")
+      return new Promise<void>((resolve) => {
+        finish = resolve;
+      }) as never;
+    throw new Error(`unexpected ${command}`);
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(<App />);
+    });
+    await act(async () => {
+      await vi.waitFor(() =>
+        expect(
+          Array.from(
+            host.querySelectorAll<HTMLButtonElement>("button.tree-folder-btn"),
+          ).find((b) => b.textContent?.includes("项目")),
+        ).toBeTruthy(),
+      );
+    });
+    await act(async () => {
+      const folderBtn = Array.from(
+        host.querySelectorAll<HTMLButtonElement>("button.tree-folder-btn"),
+      ).find((b) => b.textContent?.includes("项目"))!;
+      folderBtn.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+      );
+    });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>('[aria-label="将文件夹 项目 删除"]')!
+        .click();
+    });
+    expect(host.textContent).toContain("将一起被直接删除（不进入回收站）");
+    expect(host.textContent).toContain("云盘也可能同步此操作");
+    expect(host.textContent).not.toContain("废纸篓");
+    expect(host.textContent).not.toContain("访达");
+    await act(async () => {
+      Array.from(
+        host.querySelectorAll<HTMLButtonElement>(".dialog-actions button"),
+      )
+        .find((b) => b.textContent === "删除")!
+        .click();
+    });
+    expect(invoke).toHaveBeenCalledWith("trash_folder", {
+      root: "/old",
+      path: "项目",
+    });
+    expect(host.textContent).toContain("正在删除");
+    await act(async () => {
+      finish();
+    });
+    expect(host.textContent).not.toContain("正在删除");
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    vi.unstubAllGlobals();
+    vi.mocked(invoke).mockReset();
+    setPlatformKind("macos");
   }
 });

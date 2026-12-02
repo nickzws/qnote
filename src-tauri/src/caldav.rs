@@ -729,7 +729,7 @@ mod tests {
 
     #[test]
     fn test_unfold_ics_lines() {
-        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Qing\r\n ji//CN\r\nEND:VCALENDAR\r\n";
+        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//QNo\r\n te//CN\r\nEND:VCALENDAR\r\n";
         let unfolded = unfold_ics_lines(ics);
         assert!(unfolded.contains("PRODID:-//QNote//CN"));
     }

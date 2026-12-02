@@ -1490,7 +1490,12 @@ export function AndroidApp() {
                     </button>
                   ) : (
                     <div className="and-note-more-confirm">
-                      <span>确认删除「{overlay.note.name}」？此操作不可撤销</span>
+                      <span>
+                        确认删除「{overlay.note.name}」？此操作不可撤销
+                        {isSyncConfigReady(loadWebDavConfig(root))
+                          ? "，下次云同步会一并删除云端副本"
+                          : ""}
+                      </span>
                       <div className="and-note-more-confirm-actions">
                         <button
                           type="button"
