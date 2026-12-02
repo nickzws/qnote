@@ -1435,6 +1435,16 @@ button:disabled {
   align-items: center;
   margin-top: 4px;
   user-select: none;
+  position: relative;
+}
+/* 勾选命中区放大到 27×27（视觉尺寸不变）：不用精确点到 17px 的小方块，
+   鼠标/触屏都更容易切换完成状态 */
+.prose ul[data-type="taskList"] li > label::after,
+.prose li[data-checked] > label::after,
+.prose li[data-type="taskItem"] > label::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
 }
 .prose ul[data-type="taskList"] li > label input[type="checkbox"],
 .prose li[data-checked] > label input[type="checkbox"],
@@ -12929,13 +12939,16 @@ textarea {
   cursor: grab;
   touch-action: none;
 }
+/* 命中区只做纵向扩一点。原来向右扩 20px 会盖住正文列最左侧的
+   待办复选框（手柄在 -32~-6，扩 20 正好压到 +14），点复选框就会
+   变成抓手柄/拖块——Windows 上尤其明显。 */
 .qj-block-handle::after {
   content: "";
   position: absolute;
   top: -6px;
   bottom: -6px;
   left: -6px;
-  right: -20px;
+  right: -2px;
 }
 .qj-block-handle:active {
   cursor: grabbing;
