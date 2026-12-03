@@ -391,7 +391,7 @@ function loadOutlineColumnWidth(): number {
   return 232;
 }
 
-const APP_VERSION = "0.1.0";
+const APP_VERSION = "0.1.7";
 /** 仅开发模式显示 TestData 导入入口，正式构建不暴露测试数据工具。 */
 const IS_DEV = Boolean(
   (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV,

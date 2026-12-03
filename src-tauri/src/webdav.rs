@@ -147,7 +147,7 @@ where
         pace_if_needed(url).await;
         let resp = make_req(client)
             .header(AUTHORIZATION, auth.clone())
-            .header(USER_AGENT, "QNote/0.1.0 WebDAV")
+            .header(USER_AGENT, "QNote/0.1.7 WebDAV")
             .send()
             .await
             .map_err(map_http_error)?;
