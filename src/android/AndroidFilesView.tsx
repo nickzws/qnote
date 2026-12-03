@@ -1,21 +1,29 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
+  Clock,
   FileText,
   Folder,
   FolderOpen,
   LayoutGrid,
-  MessageSquare,
+  MessageCircleQuestion,
   Search,
+  Sparkles,
   Tag,
 } from "lucide-react";
 import { isDialogPath } from "../folderDirectory";
 import { isSuijiPath } from "../suiji";
+import {
+  loadRecentFiles,
+  subscribeRecentFiles,
+  type RecentFileEntry,
+} from "../recentFiles";
 import type { Note } from "../types";
 import { SwipeDeleteRow } from "./SwipeDeleteRow";
 
 export function AndroidFilesView({
+  root = "",
   folders,
   notes,
   expandedFolders,
@@ -27,6 +35,7 @@ export function AndroidFilesView({
   onOpenSearch,
   onOpenTags,
 }: {
+  root?: string;
   folders: string[];
   notes: Note[];
   expandedFolders: Record<string, boolean>;
@@ -38,6 +47,17 @@ export function AndroidFilesView({
   onOpenSearch?: () => void;
   onOpenTags?: () => void;
 }) {
+  const [recentOpen, setRecentOpen] = useState(false);
+  const [recentFiles, setRecentFiles] = useState<RecentFileEntry[]>(() =>
+    loadRecentFiles(root),
+  );
+  useEffect(() => {
+    setRecentFiles(loadRecentFiles(root));
+    return subscribeRecentFiles(() => {
+      setRecentFiles(loadRecentFiles(root));
+    });
+  }, [root]);
+
   const rootFolders = useMemo(
     () => folders.filter((f) => !isSuijiPath(f)),
     [folders],
@@ -73,7 +93,7 @@ export function AndroidFilesView({
           <span
             className={"and-tree-note-icon" + (dialog ? " is-dialog" : "")}
           >
-            {dialog ? <MessageSquare size={14} /> : <FileText size={14} />}
+            {dialog ? <MessageCircleQuestion size={14} /> : <FileText size={14} />}
           </span>
           <span className="and-tree-note-info">
             <span className="and-tree-note-name">{n.name}</span>
@@ -155,7 +175,7 @@ export function AndroidFilesView({
                     }
                   >
                     {dialog ? (
-                      <MessageSquare size={15} />
+                      <MessageCircleQuestion size={15} />
                     ) : isOpen ? (
                       <FolderOpen size={15} />
                     ) : (
@@ -202,17 +222,84 @@ export function AndroidFilesView({
             {stats.folderCount} 个文件夹 · {stats.noteCount} 篇笔记
           </span>
         </div>
-        {onOpenTags && (
-          <button
-            type="button"
-            className="and-files-tag-pill"
-            onClick={onOpenTags}
-          >
-            <Tag size={13} />
-            <span>标签</span>
-          </button>
-        )}
+        <div className="and-files-header-actions">
+          {root && (
+            <button
+              type="button"
+              className={"and-files-tag-pill" + (recentOpen ? " active" : "")}
+              onClick={() => setRecentOpen((v) => !v)}
+            >
+              <Clock size={13} />
+              <span>最近</span>
+            </button>
+          )}
+          {onOpenTags && (
+            <button
+              type="button"
+              className="and-files-tag-pill"
+              onClick={onOpenTags}
+            >
+              <Tag size={13} />
+              <span>标签</span>
+            </button>
+          )}
+        </div>
       </header>
+
+      {recentOpen && (
+        <div className="and-recent-files-card" aria-label="最近改动的文件">
+          <div className="and-recent-files-head">
+            <span>最近改动</span>
+            <span>{recentFiles.length}/20</span>
+          </div>
+          {recentFiles.length === 0 ? (
+            <div className="and-recent-files-empty">暂无最近改动记录</div>
+          ) : (
+            <div className="and-recent-files-list">
+              {recentFiles.map((item) => {
+                const suiji = isSuijiPath(item.path);
+                const dialog = isDialogPath(item.path);
+                return (
+                  <button
+                    key={item.path}
+                    type="button"
+                    className="and-tree-note-btn"
+                    onClick={() => {
+                      setRecentOpen(false);
+                      onOpenNote({
+                        path: item.path,
+                        name: item.name,
+                        folder: item.folder,
+                        format: item.format,
+                      });
+                    }}
+                  >
+                    <span className="and-tree-note-left">
+                      <span
+                        className={
+                          "and-tree-note-icon" + (dialog ? " is-dialog" : "")
+                        }
+                      >
+                        {suiji ? (
+                          <Sparkles size={14} />
+                        ) : dialog ? (
+                          <MessageCircleQuestion size={14} />
+                        ) : (
+                          <FileText size={14} />
+                        )}
+                      </span>
+                      <span className="and-tree-note-info">
+                        <span className="and-tree-note-name">{item.name}</span>
+                      </span>
+                    </span>
+                    <ChevronRight size={14} className="and-tree-note-arrow" />
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {onOpenSearch && (
         <button

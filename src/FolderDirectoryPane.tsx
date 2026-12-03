@@ -13,6 +13,8 @@ import {
   FileDown,
   FilePlus2,
   FolderOpen,
+  LayoutGrid,
+  ListTree,
   Loader2,
   MessageSquare,
   Pin,
@@ -68,6 +70,39 @@ const AUTO_ADVANCE_MAX_STEP_PX = 160;
 const AUTO_ADVANCE_NEXT_VISIBLE_PX = 72;
 const AUTO_ADVANCE_LOOKAHEAD = 6;
 const SCROLL_TOP_OFFSET = 76;
+const DIR_LAYOUT_KEY = "qingji.dir-layout-mode.v1";
+
+type DirectoryLayoutMode = "card" | "toc";
+
+function loadDirectoryLayoutMode(): DirectoryLayoutMode {
+  try {
+    return localStorage.getItem(DIR_LAYOUT_KEY) === "toc" ? "toc" : "card";
+  } catch {
+    return "card";
+  }
+}
+
+function formatNoteModifiedLabel(modifiedMs?: number): {
+  short: string;
+  full: string;
+} | null {
+  if (typeof modifiedMs !== "number" || !Number.isFinite(modifiedMs) || modifiedMs <= 0) {
+    return null;
+  }
+  const d = new Date(modifiedMs);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const full = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const now = new Date();
+  const sameYear = d.getFullYear() === now.getFullYear();
+  const sameDay =
+    sameYear && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  const short = sameDay
+    ? `今天 ${pad(d.getHours())}:${pad(d.getMinutes())}`
+    : sameYear
+      ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+      : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return { short, full };
+}
 
 function emptyEntry(note: Note): DirectoryEntry {
   return { note, headings: [], qaItems: [], steps: [] };
@@ -143,6 +178,9 @@ export function FolderDirectoryPane({
   const [loadingPaths, setLoadingPaths] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
   const [descending, setDescending] = useState(false);
+  const [layoutMode, setLayoutMode] = useState<DirectoryLayoutMode>(
+    loadDirectoryLayoutMode,
+  );
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [pinnedPath, setPinnedPath] = useState<string | null>(null);
   const [activePath, setActivePath] = useState<string | null>(null);
@@ -514,6 +552,30 @@ export function FolderDirectoryPane({
   summariesRef.current = summaries;
   activePathRef.current = activePath;
 
+  // 目录格式下后台渐进加载各篇摘要（小节/步骤/知识点），让右侧信息完整呈现
+  useEffect(() => {
+    if (layoutMode !== "toc" || visibleNotes.length === 0) return;
+    const token = folderTokenRef.current;
+    let cancelled = false;
+    const queue = visibleNotes.filter((n) => !summariesRef.current[n.path]);
+    if (queue.length === 0) return;
+    let cursor = 0;
+    const worker = async () => {
+      while (!cancelled && token === folderTokenRef.current) {
+        const idx = cursor++;
+        if (idx >= queue.length) return;
+        await ensureSummary(queue[idx], false).catch(() => null);
+      }
+    };
+    const count = Math.min(SUMMARY_CONCURRENCY, queue.length);
+    for (let i = 0; i < count; i++) {
+      void worker();
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [layoutMode, visibleNotes, ensureSummary]);
+
   useEffect(() => {
     const target = pendingScrollPathRef.current;
     if (!target) return;
@@ -720,7 +782,7 @@ export function FolderDirectoryPane({
   const parentFolder = folder ? folder.split("/").slice(0, -1).join("/") : null;
 
   return (
-    <main ref={mainRef} className="workspace-card">
+    <main ref={mainRef} className="workspace-card dir-workspace-card">
       <div
         className="pen-top-nav"
         data-tauri-drag-region="deep"
@@ -777,32 +839,72 @@ export function FolderDirectoryPane({
               {anyExpanded ? (
                 <>
                   <ChevronsDownUp size={13} />
-                  <span>全部收起</span>
+                  <span className="dir-action-label">全部收起</span>
                 </>
               ) : (
                 <>
                   <ChevronsUpDown size={13} />
-                  <span>{batchExpanding ? "正在读取…" : "一键展开"}</span>
+                  <span className="dir-action-label">
+                    {batchExpanding ? "正在读取…" : "一键展开"}
+                  </span>
                 </>
               )}
             </button>
           )}
           <button
             type="button"
+            className={layoutMode === "toc" ? "is-active" : undefined}
+            onClick={() => {
+              setLayoutMode((prev) => {
+                const next: DirectoryLayoutMode = prev === "toc" ? "card" : "toc";
+                try {
+                  localStorage.setItem(DIR_LAYOUT_KEY, next);
+                } catch {
+                  /* ignore */
+                }
+                return next;
+              });
+            }}
+            title={
+              layoutMode === "toc"
+                ? "当前为目录格式（点击切换为卡片格式）"
+                : "当前为卡片格式（点击切换为目录格式）"
+            }
+            aria-label={layoutMode === "toc" ? "切换为卡片格式" : "切换为目录格式"}
+            aria-pressed={layoutMode === "toc"}
+          >
+            {layoutMode === "toc" ? (
+              <LayoutGrid size={13} />
+            ) : (
+              <ListTree size={13} />
+            )}
+            <span className="dir-action-label">
+              {layoutMode === "toc" ? "目录格式" : "卡片格式"}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => setDescending((v) => !v)}
-            title="切换排序方向"
+            title={descending ? "自然倒序（点击切换）" : "自然排序（点击切换）"}
+            aria-label={descending ? "自然倒序" : "自然排序"}
           >
             <ArrowDownUp size={13} />
-            {descending ? "自然倒序" : "自然排序"}
+            <span className="dir-action-label">
+              {descending ? "自然倒序" : "自然排序"}
+            </span>
           </button>
           {!android && (
             <button
               type="button"
               disabled={exporting || visibleNotes.length === 0}
               onClick={() => void handleExport()}
+              title="导出当前目录笔记"
+              aria-label="导出目录笔记"
             >
               <FileDown size={13} />
-              {exporting ? "正在导出…" : "导出目录笔记"}
+              <span className="dir-action-label">
+                {exporting ? "正在导出…" : "导出目录笔记"}
+              </span>
             </button>
           )}
           {visibleNotes.length > 0 && (!allLoaded || allQAItems.length > 0) && (
@@ -813,16 +915,19 @@ export function FolderDirectoryPane({
               onClick={() => void handleStartRecitation()}
               title={
                 allLoaded
-                  ? `共 ${allQAItems.length} 个知识点`
-                  : "点击后统计全部目录中的知识点"
+                  ? `背诵模式（共 ${allQAItems.length} 个知识点）`
+                  : "背诵模式（点击统计全部知识点）"
               }
+              aria-label="背诵模式"
             >
               <BookOpen size={13} />
-              {reciting
-                ? "正在统计…"
-                : allLoaded
-                  ? `背诵模式 (${allQAItems.length})`
-                  : "背诵模式"}
+              <span className="dir-action-label">
+                {reciting
+                  ? "正在统计…"
+                  : allLoaded
+                    ? `背诵模式 (${allQAItems.length})`
+                    : "背诵模式"}
+              </span>
             </button>
           )}
         </div>
@@ -849,19 +954,23 @@ export function FolderDirectoryPane({
                 <button
                   type="button"
                   className="dir-create-btn"
+                  title="新建笔记"
+                  aria-label="新建笔记"
                   onClick={() => onCreateNote("normal")}
                 >
                   <FilePlus2 size={14} />
-                  <span>新建笔记</span>
+                  <span className="dir-action-label">新建笔记</span>
                 </button>
               )}
               <button
                 type="button"
                 className="dir-create-btn is-accent"
+                title="新建问答"
+                aria-label="新建问答"
                 onClick={() => onCreateNote("qa")}
               >
                 <MessageSquare size={14} />
-                <span>新建问答</span>
+                <span className="dir-action-label">新建问答</span>
               </button>
             </div>
           )}
@@ -882,7 +991,7 @@ export function FolderDirectoryPane({
               : "当前文件夹还没有笔记或子文件夹，点击左侧「+」新建第一篇笔记。"}
           </p>
         ) : (
-          <div className="dir-list">
+          <div className={`dir-list${layoutMode === "toc" ? " is-toc" : ""}`}>
             {sortedFolders.length > 0 && (
               <div className="dir-subfolders">
                 {sortedFolders.map((fPath) => {
@@ -913,6 +1022,7 @@ export function FolderDirectoryPane({
               const entryMastered = entry
                 ? entry.qaItems.filter((q) => masteredSet.has(q.id)).length
                 : 0;
+              const modifiedLabel = formatNoteModifiedLabel(note.modifiedMs);
               return (
                 <section
                   key={note.path}
@@ -920,7 +1030,7 @@ export function FolderDirectoryPane({
                     if (el) cardRefs.current.set(note.path, el);
                     else cardRefs.current.delete(note.path);
                   }}
-                  className={`dir-card ${isOpen ? "expanded" : ""}`}
+                  className={`dir-card ${layoutMode === "toc" ? "is-toc-row" : ""} ${isOpen ? "expanded" : ""}`}
                 >
                   <div className="dir-card-head">
                     <button
@@ -934,6 +1044,9 @@ export function FolderDirectoryPane({
                         <span className="format-pill">.md</span>
                       )}
                     </button>
+                    {layoutMode === "toc" && (
+                      <span className="dir-toc-leader" aria-hidden="true" />
+                    )}
                     <div className="dir-card-right">
                       {entry && (
                         <span className="dir-card-stats">
@@ -948,7 +1061,15 @@ export function FolderDirectoryPane({
                       )}
                       {entry && entry.qaItems.length > 0 && (
                         <span className="dir-mastered-pill">
-                          已掌握 {entryMastered}
+                          已掌握 {entryMastered}/{entry.qaItems.length}
+                        </span>
+                      )}
+                      {layoutMode === "toc" && modifiedLabel && (
+                        <span
+                          className="dir-toc-date"
+                          title={`最后修改：${modifiedLabel.full}`}
+                        >
+                          {modifiedLabel.short}
                         </span>
                       )}
                       <button

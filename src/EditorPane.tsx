@@ -22,10 +22,11 @@ import { createTable, TableKit } from "@tiptap/extension-table";
 import {
   decodeDocument,
   encodeDocument,
+  hasUnsupportedSchemaContent,
   isEquivalentDocumentContent,
-  preservesOriginal,
 } from "./model";
 import type { Data, Note, SaveState } from "./types";
+import { recordDeletedNotes } from "./syncTombstones";
 import { noteImage } from "./NoteImage";
 import { Callout } from "./Callout";
 import { QABlock } from "./QABlock";
@@ -220,7 +221,15 @@ import {
   QNoteCodeBlock,
   loadPageDefaultCodeLang,
   savePageDefaultCodeLang,
+  stripCodeBlockWrapperBrackets,
 } from "./extensions/QNoteCodeBlock";
+import {
+  formatRecentToolbarActionLabel,
+  isRecentToolbarActionAllowed,
+  loadRecentToolbarAction,
+  saveRecentToolbarAction,
+  type RecentToolbarAction,
+} from "./recentToolbarAction";
 import { CodeHighlight } from "./extensions/CodeHighlight";
 import { ToggleBlock } from "./extensions/ToggleBlock";
 import { TabGroup, TabPanel } from "./extensions/TabGroup";
@@ -249,6 +258,19 @@ import {
   type UnderlineExtractionResult,
 } from "./underlines";
 import { FormatPopover, type ContentWidth } from "./components/FormatPopover";
+import { ViewFilterPopover } from "./components/ViewFilterPopover";
+import {
+  VIEW_FILTER_PLUGIN_KEY,
+  ViewFilter,
+} from "./extensions/ViewFilter";
+import {
+  countActiveFilters,
+  countViewFilterTargets,
+  loadViewFilterState,
+  saveViewFilterState,
+  useViewFilterPrefs,
+  type ViewFilterState,
+} from "./viewFilterSettings";
 import { TaskDatePopover } from "./components/TaskDatePopover";
 import {
   TaskItemDates,
@@ -281,21 +303,6 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
  * 这个段落不是用户写的内容，比较「原文有没有被破坏」时应当忽略，
  * 否则尚未用当前版本保存过的旧文档会被误判为「包含不支持的内容」。
  */
-function withoutTrailingBlankParagraph(
-  original: JSONContent,
-  normalized: JSONContent,
-): JSONContent {
-  const before = original.content;
-  const after = normalized.content;
-  if (!Array.isArray(before) || !Array.isArray(after)) return normalized;
-  if (after.length !== before.length + 1) return normalized;
-  const tail = after[after.length - 1];
-  if (tail?.type !== "paragraph" || (tail.content && tail.content.length > 0)) {
-    return normalized;
-  }
-  return { ...normalized, content: after.slice(0, -1) };
-}
-
 /** 行内代码允许与划线等 mark 共存，划线经过代码时不会被跳过。 */
 const InlineCode = Code.extend({ excludes: "" });
 
@@ -467,6 +474,50 @@ export default function EditorPane({
   });
   const [pageDefaultCodeLang, setPageDefaultCodeLang] = useState(() =>
     loadPageDefaultCodeLang(note.path),
+  );
+  const viewFilterPrefs = useViewFilterPrefs();
+  const [viewFilterOpen, setViewFilterOpen] = useState(false);
+  const [viewFilterState, setViewFilterState] = useState<ViewFilterState>(() =>
+    loadViewFilterState(note.path, viewFilterPrefs.memoryScope),
+  );
+  const viewFilterWrapRef = useRef<HTMLDivElement>(null);
+  const viewFilterPopoverRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setViewFilterState(
+      loadViewFilterState(note.path, viewFilterPrefs.memoryScope),
+    );
+  }, [note.path, viewFilterPrefs.memoryScope]);
+  useEffect(() => {
+    if (!viewFilterOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        viewFilterWrapRef.current &&
+        !viewFilterWrapRef.current.contains(target)
+      ) {
+        setViewFilterOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setViewFilterOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [viewFilterOpen]);
+  const [mobileRecentAction, setMobileRecentAction] =
+    useState<RecentToolbarAction | null>(() =>
+      loadRecentToolbarAction("mobile"),
+    );
+  const recordMobileRecentAction = useCallback(
+    (action: RecentToolbarAction) => {
+      saveRecentToolbarAction("mobile", action);
+      setMobileRecentAction(action);
+    },
+    [],
   );
   useEffect(() => {
     setPageDefaultCodeLang(loadPageDefaultCodeLang(note.path));
@@ -1837,9 +1888,11 @@ export default function EditorPane({
         StarterKit.configure({
           underline: false,
           link: { openOnClick: false },
+          codeBlock: false,
           // QNote 笔记用自定义行内代码：允许叠加划线（默认 Code 会排斥所有其它 mark）
-          ...(note.format === "qingji" ? { codeBlock: false, code: false } : {}),
+          ...(note.format === "qingji" ? { code: false } : {}),
         }),
+        QNoteCodeBlock,
         Placeholder.configure({ placeholder: "开始写作…" }),
         ...(note.format === "qingji"
           ? [
@@ -1854,7 +1907,6 @@ export default function EditorPane({
               BlockAnnotation,
               InlineCode,
               BlockStyle,
-              QNoteCodeBlock,
               formulaExtension,
               formulaBlockExtension,
             ]
@@ -1868,7 +1920,6 @@ export default function EditorPane({
                 AnnotationMark,
                 BlockAnnotation,
                 InlineCode,
-                QNoteCodeBlock,
                 formulaExtension,
                 formulaBlockExtension,
               ]
@@ -1877,6 +1928,7 @@ export default function EditorPane({
         ClipMark,
         DocumentSearch,
         CodeHighlight,
+        ViewFilter,
         TaskList,
         TaskItemDates.configure({
           nested: true,
@@ -1941,6 +1993,51 @@ export default function EditorPane({
       },
       onCreate: ({ editor }) => {
         setEditorReady(true);
+        const codeStorage = (
+          editor.storage as unknown as Record<string, Record<string, unknown>>
+        ).codeBlock;
+        if (codeStorage) {
+          codeStorage.pageKey = note.path;
+          codeStorage.defaultLanguage = pageDefaultCodeLang;
+          codeStorage.onSetPageDefaultLanguage = (lang: string) => {
+            applyPageDefaultCodeLangRef.current(lang, false);
+          };
+        }
+        if (note.format === "qingji" && !readOnly) {
+          const bracketFixes: Array<{
+            from: number;
+            to: number;
+            cleaned: string;
+          }> = [];
+          editor.state.doc.descendants((node, pos) => {
+            if (node.type.name === "codeBlock") {
+              const raw = node.textContent;
+              const lang = String(node.attrs?.language || "");
+              const cleaned = stripCodeBlockWrapperBrackets(raw, lang);
+              if (cleaned !== raw) {
+                bracketFixes.push({
+                  from: pos + 1,
+                  to: pos + 1 + node.content.size,
+                  cleaned,
+                });
+              }
+              return false;
+            }
+            return true;
+          });
+          if (bracketFixes.length > 0) {
+            const tr = editor.state.tr.setMeta("addToHistory", false);
+            for (let i = bracketFixes.length - 1; i >= 0; i -= 1) {
+              const { from, to, cleaned } = bracketFixes[i];
+              if (cleaned) {
+                tr.replaceWith(from, to, editor.state.schema.text(cleaned));
+              } else {
+                tr.delete(from, to);
+              }
+            }
+            editor.view.dispatch(tr);
+          }
+        }
         if (note.format === "md") {
           if (/\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i.test(initialRef.current.content)) {
             editor.commands.setContent(decorateMarkdownAlerts(editor.getJSON()), {
@@ -1970,13 +2067,7 @@ export default function EditorPane({
         }
         if (
           originalDocument &&
-          !preservesOriginal(
-            originalDocument.content,
-            withoutTrailingBlankParagraph(
-              originalDocument.content,
-              editor.getJSON(),
-            ),
-          )
+          hasUnsupportedSchemaContent(originalDocument.content, editor.schema)
         ) {
           unsupportedRef.current = true;
           setUnsupported(true);
@@ -2266,37 +2357,119 @@ export default function EditorPane({
     [note.path],
   );
   editorInstanceRef.current = editor;
+  const applyPageDefaultCodeLang = useCallback(
+    (lang: string, updateActiveBlock = false) => {
+      const nextLang = lang || "plaintext";
+      savePageDefaultCodeLang(note.path, nextLang);
+      setPageDefaultCodeLang(nextLang);
+      if (!editor || editor.isDestroyed) return;
+      const storage = (
+        editor.storage as unknown as Record<string, Record<string, unknown>>
+      ).codeBlock;
+      if (storage) {
+        storage.defaultLanguage = nextLang;
+      }
+      if (readOnly || !editor.isEditable) return;
+      const tr = editor.state.tr;
+      let changed = false;
+      const { $from } = editor.state.selection;
+      const activeCodePos =
+        updateActiveBlock && $from.parent.type.name === "codeBlock"
+          ? $from.before()
+          : -1;
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === "codeBlock") {
+          const curLang = String(node.attrs.language || "plaintext");
+          if (
+            pos === activeCodePos ||
+            (nextLang !== "plaintext" && curLang === "plaintext")
+          ) {
+            if (curLang !== nextLang) {
+              tr.setNodeMarkup(pos, undefined, {
+                ...node.attrs,
+                language: nextLang,
+              });
+              changed = true;
+            }
+          }
+          return false;
+        }
+        return true;
+      });
+      if (changed) {
+        editor.view.dispatch(tr);
+      }
+    },
+    [editor, note.path, readOnly],
+  );
+  const applyPageDefaultCodeLangRef = useRef(applyPageDefaultCodeLang);
+  applyPageDefaultCodeLangRef.current = applyPageDefaultCodeLang;
+
   useEffect(() => {
     if (!editor) return;
     const storage = (
       editor.storage as unknown as Record<string, Record<string, unknown>>
     ).codeBlock;
     if (storage) {
+      storage.pageKey = note.path;
       storage.defaultLanguage = pageDefaultCodeLang;
       storage.onSetPageDefaultLanguage = (lang: string) => {
-        savePageDefaultCodeLang(note.path, lang);
-        setPageDefaultCodeLang(lang);
+        applyPageDefaultCodeLangRef.current(lang, false);
       };
     }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("qingji:page-default-code-lang", {
+          detail: { pageKey: note.path, lang: pageDefaultCodeLang },
+        }),
+      );
+    }
   }, [editor, note.path, pageDefaultCodeLang]);
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const storage = (
+      editor.storage as unknown as Record<string, Record<string, unknown>>
+    ).viewFilter;
+    if (storage) {
+      storage.filterState = viewFilterState;
+      storage.collapseEmptyBlocks = viewFilterPrefs.hideStyle === "collapse";
+      editor.view.dispatch(
+        editor.state.tr.setMeta(VIEW_FILTER_PLUGIN_KEY, true),
+      );
+    }
+  }, [editor, viewFilterState, viewFilterPrefs.hideStyle]);
   // 打开笔记时检查上次是否留下未保存草稿（进程被杀、SAF 写入失败等）
   useEffect(() => {
     if (!root || !note.path) return;
-    pruneNoteDrafts();
-    const draft = loadNoteDraft(root, note.path);
-    if (!draft) return;
-    const sameBase = initial.revision
-      ? draft.baseRevision === initial.revision
-      : !draft.baseRevision;
-    const hasRealChanges = !isEquivalentDocumentContent(
-      draft.content,
-      initial.content,
-    );
-    if (sameBase && hasRealChanges) {
-      setDraftPrompt(draft);
-    } else if (!sameBase || !hasRealChanges) {
-      clearNoteDraft(root, note.path);
+    let active = true;
+    const inspectDraft = () => {
+      if (!active) return;
+      pruneNoteDrafts();
+      const draft = loadNoteDraft(root, note.path);
+      if (!draft) return;
+      const sameBase = initial.revision
+        ? draft.baseRevision === initial.revision
+        : !draft.baseRevision;
+      const hasRealChanges = !isEquivalentDocumentContent(
+        draft.content,
+        initial.content,
+      );
+      if (sameBase && hasRealChanges) {
+        setDraftPrompt(draft);
+      } else if (!sameBase || !hasRealChanges) {
+        clearNoteDraft(root, note.path);
+      }
+    };
+    const inFlight = pendingNoteIo(noteIoKey(root, note.path));
+    if (inFlight) {
+      void inFlight.finally(inspectDraft);
+    } else {
+      inspectDraft();
     }
+    return () => {
+      active = false;
+    };
   }, [root, note.path, initial.revision, initial.content]);
 
   const restoreDraft = useCallback(() => {
@@ -5128,11 +5301,17 @@ export default function EditorPane({
     clearTimeout(timer.current);
     editor?.setEditable(false, false);
     try {
-      await invoke("trash_note", {
+      const trashedAssets = await invoke<string[]>("trash_note", {
         root,
         path: note.path,
         expectedRevision: revision.current,
       });
+      recordDeletedNotes(
+        root,
+        Array.isArray(trashedAssets)
+          ? [note.path, ...trashedAssets]
+          : [note.path],
+      );
       onDeleted();
     } catch (e) {
       setExportMessage(errorText(e));
@@ -6149,8 +6328,7 @@ export default function EditorPane({
         onDocumentColorChange={handleDocumentColorChange}
         defaultCodeLang={pageDefaultCodeLang}
         onDefaultCodeLangChange={(lang) => {
-          savePageDefaultCodeLang(note.path, lang);
-          setPageDefaultCodeLang(lang);
+          applyPageDefaultCodeLang(lang, true);
         }}
         onInsertImage={() => {
           if (!formatPinned) setFormatOpen(false);
@@ -6445,8 +6623,7 @@ export default function EditorPane({
                     onDocumentColorChange={handleDocumentColorChange}
                     defaultCodeLang={pageDefaultCodeLang}
                     onDefaultCodeLangChange={(lang) => {
-                      savePageDefaultCodeLang(note.path, lang);
-                      setPageDefaultCodeLang(lang);
+                      applyPageDefaultCodeLang(lang, true);
                     }}
                     onInsertImage={() => {
                       setFormatOpen(false);
@@ -6519,6 +6696,58 @@ export default function EditorPane({
                   />,
                   document.body,
                 )}
+            </div>
+          )}
+          {canVisualEdit && editor && !mobileMode && (
+            <div ref={viewFilterWrapRef} className="qj-vf-anchor">
+              <button
+                type="button"
+                className={
+                  "qj-format-btn qj-vf-trigger" +
+                  (viewFilterOpen || countActiveFilters(viewFilterState) > 0
+                    ? " is-active"
+                    : "")
+                }
+                title="隐藏或只显示高亮 / 划线 / 胶布 / 中划线 / 已完成待办"
+                aria-label="内容显示过滤"
+                aria-expanded={viewFilterOpen}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setViewFilterOpen((v) => !v)}
+              >
+                {viewFilterState.mode === "only" &&
+                countActiveFilters(viewFilterState) > 0 ? (
+                  <Eye size={15} />
+                ) : (
+                  <EyeOff size={15} />
+                )}
+                <span>
+                  {viewFilterState.mode === "only" &&
+                  countActiveFilters(viewFilterState) > 0
+                    ? "只显示"
+                    : "隐藏"}
+                </span>
+                {countActiveFilters(viewFilterState) > 0 && (
+                  <span className="qj-vf-badge">
+                    {countActiveFilters(viewFilterState)}
+                  </span>
+                )}
+              </button>
+              {viewFilterOpen && (
+                <ViewFilterPopover
+                  popoverRef={viewFilterPopoverRef}
+                  state={viewFilterState}
+                  prefs={viewFilterPrefs}
+                  counts={countViewFilterTargets(editor)}
+                  onChangeState={(next) => {
+                    const saved = saveViewFilterState(
+                      note.path,
+                      viewFilterPrefs.memoryScope,
+                      next,
+                    );
+                    setViewFilterState(saved);
+                  }}
+                />
+              )}
             </div>
           )}
           {canVisualEdit && editor && !mobileMode && (
@@ -7712,6 +7941,38 @@ export default function EditorPane({
           <div
             ref={paperRef}
             onMouseUp={handleClipSelectionMouseUp}
+            data-hide-style={viewFilterPrefs.hideStyle}
+            data-filter-mode={
+              viewFilterState.mode === "only" &&
+              countActiveFilters(viewFilterState) > 0
+                ? "only"
+                : "hide"
+            }
+            data-hide-highlight={
+              viewFilterState.mode !== "only" && viewFilterState.hideHighlight
+                ? "true"
+                : undefined
+            }
+            data-hide-underline={
+              viewFilterState.mode !== "only" && viewFilterState.hideUnderline
+                ? "true"
+                : undefined
+            }
+            data-hide-tape={
+              viewFilterState.mode !== "only" && viewFilterState.hideTape
+                ? "true"
+                : undefined
+            }
+            data-hide-strike={
+              viewFilterState.mode !== "only" && viewFilterState.hideStrike
+                ? "true"
+                : undefined
+            }
+            data-hide-done-tasks={
+              viewFilterState.mode !== "only" && viewFilterState.hideDoneTasks
+                ? "true"
+                : undefined
+            }
             className={
               "paper paper-" +
               contentWidth +
@@ -9813,6 +10074,14 @@ export default function EditorPane({
           const chain = editor.chain().setTextSelection(range);
           if (color) {
             chain.setHighlightColor(color).run();
+            const tier = HIGHLIGHT_TIERS.find(
+              (t) => t.bg.toLowerCase() === color.toLowerCase(),
+            );
+            recordMobileRecentAction({
+              kind: "highlight",
+              color,
+              label: tier ? `高亮：${tier.label}` : "高亮",
+            });
           } else {
             chain.unsetHighlightColor().run();
           }
@@ -9839,6 +10108,12 @@ export default function EditorPane({
             chain
               .setMark("underline", { color: "#161922", style, thickness })
               .run();
+            recordMobileRecentAction({
+              kind: "underline",
+              color: "#161922",
+              style,
+              thickness,
+            });
           } else {
             chain.unsetMark("underline").run();
           }
@@ -9860,6 +10135,11 @@ export default function EditorPane({
           const chain = editor.chain().setTextSelection(range);
           if (mode) {
             chain.setMemoryTape(mode, "cream").run();
+            recordMobileRecentAction({
+              kind: "tape",
+              mode,
+              color: "cream",
+            });
           } else {
             chain.unsetMemoryTape().run();
           }
@@ -9878,6 +10158,148 @@ export default function EditorPane({
             data-no-swipe="true"
             onTouchStart={(e) => e.stopPropagation()}
           >
+            {isRecentToolbarActionAllowed(mobileRecentAction, {
+              highlightOnly: editLocked,
+              isQNote: true,
+              hasTapeSupport: true,
+            }) && (() => {
+              const action = mobileRecentAction;
+              const label = formatRecentToolbarActionLabel(action);
+              const handleMobileRecent = () => {
+                if (action.kind === "highlight") {
+                  applyMobileHighlight(action.color);
+                } else if (action.kind === "underline") {
+                  applyMobileUnderline(action.style, action.thickness);
+                } else if (action.kind === "tape") {
+                  applyMobileTape(action.mode);
+                } else if (action.kind === "bold") {
+                  editor.chain().focus().toggleBold().run();
+                } else if (action.kind === "italic") {
+                  editor.chain().focus().toggleItalic().run();
+                } else if (action.kind === "strike") {
+                  editor.chain().focus().toggleStrike().run();
+                } else if (action.kind === "code") {
+                  editor.chain().focus().toggleCode().run();
+                } else if (action.kind === "link") {
+                  openLinkDialog();
+                } else if (action.kind === "formula") {
+                  insertBlock("formula");
+                } else if (action.kind === "heading") {
+                  editor.chain().focus().toggleHeading({ level: 2 }).run();
+                } else if (action.kind === "taskList") {
+                  editor.chain().focus().toggleTaskList().run();
+                } else if (action.kind === "bulletList") {
+                  editor.chain().focus().toggleBulletList().run();
+                } else if (action.kind === "outlineList") {
+                  editor.chain().focus().toggleOutlineList().run();
+                } else if (action.kind === "blockquote") {
+                  editor.chain().focus().toggleBlockquote().run();
+                } else if (action.kind === "codeBlock") {
+                  insertBlock("code");
+                } else if (action.kind === "table") {
+                  insertTable();
+                } else if (action.kind === "callout") {
+                  insertBlock("callout:note");
+                } else if (action.kind === "qa") {
+                  insertBlock("qa");
+                }
+              };
+
+              let icon: React.ReactNode = null;
+              if (action.kind === "highlight") {
+                const tier = HIGHLIGHT_TIERS.find(
+                  (t) => t.bg.toLowerCase() === action.color.toLowerCase(),
+                );
+                icon = (
+                  <span
+                    className="qj-mobile-dock-hl-dot"
+                    style={{
+                      background: action.color,
+                      borderColor: tier?.accent || "rgba(29, 36, 31, 0.25)",
+                    }}
+                  />
+                );
+              } else if (action.kind === "underline") {
+                icon = (
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      textDecorationLine: "underline",
+                      textDecorationStyle: action.style,
+                      textDecorationThickness:
+                        action.thickness === "bold" ? "2px" : "1px",
+                      textUnderlineOffset: 3,
+                      fontSize: 15,
+                      fontWeight: 600,
+                    }}
+                  >
+                    U
+                  </span>
+                );
+              } else if (action.kind === "tape") {
+                icon =
+                  action.mode === "cloze" ? (
+                    <Shuffle size={15} />
+                  ) : action.mode === "transparent" ? (
+                    <Eye size={15} />
+                  ) : (
+                    <EyeOff size={15} />
+                  );
+              } else if (action.kind === "bold") {
+                icon = <Bold size={16} />;
+              } else if (action.kind === "italic") {
+                icon = <Italic size={15} />;
+              } else if (action.kind === "strike") {
+                icon = <Strikethrough size={15} />;
+              } else if (action.kind === "code") {
+                icon = <CodeIcon size={15} />;
+              } else if (action.kind === "link") {
+                icon = <Link2 size={15} />;
+              } else if (action.kind === "formula") {
+                icon = <Sigma size={15} />;
+              } else if (action.kind === "heading") {
+                icon = <Heading2 size={17} />;
+              } else if (action.kind === "taskList") {
+                icon = <CheckSquare size={16} />;
+              } else if (action.kind === "bulletList") {
+                icon = <List size={16} />;
+              } else if (action.kind === "outlineList") {
+                icon = <ListTree size={16} />;
+              } else if (action.kind === "blockquote") {
+                icon = <Quote size={16} />;
+              } else if (action.kind === "codeBlock") {
+                icon = <Code2 size={15} />;
+              } else if (action.kind === "table") {
+                icon = <Table2 size={15} />;
+              } else if (action.kind === "callout") {
+                icon = <Lightbulb size={15} />;
+              } else if (action.kind === "qa") {
+                icon = <MessageCircle size={15} />;
+              }
+
+              return (
+                <>
+                  <div className="qj-mobile-dock-group">
+                    <button
+                      type="button"
+                      className="qj-mobile-dock-btn qj-mobile-dock-recent-slot"
+                      title={`最近使用：${label}`}
+                      aria-label={`最近使用：${label}`}
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        const r = resolveHighlightRange();
+                        if (r) lastMobileSelectionRef.current = r;
+                      }}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={handleMobileRecent}
+                    >
+                      {icon}
+                    </button>
+                  </div>
+                  <span className="qj-mobile-dock-sep" />
+                </>
+              );
+            })()}
             <div className="qj-mobile-dock-group">
               {HIGHLIGHT_TIERS.map((tier) => (
                 <button
@@ -10027,7 +10449,10 @@ export default function EditorPane({
                     title="加粗"
                     aria-label="加粗"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => editor.chain().focus().toggleBold().run()}
+                    onClick={() => {
+                      editor.chain().focus().toggleBold().run();
+                      recordMobileRecentAction({ kind: "bold" });
+                    }}
                   >
                     <Bold size={16} />
                   </button>
@@ -10039,7 +10464,10 @@ export default function EditorPane({
                     title="斜体"
                     aria-label="斜体"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => editor.chain().focus().toggleItalic().run()}
+                    onClick={() => {
+                      editor.chain().focus().toggleItalic().run();
+                      recordMobileRecentAction({ kind: "italic" });
+                    }}
                   >
                     <Italic size={15} />
                   </button>
@@ -10051,7 +10479,10 @@ export default function EditorPane({
                     title="删除线"
                     aria-label="删除线"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => editor.chain().focus().toggleStrike().run()}
+                    onClick={() => {
+                      editor.chain().focus().toggleStrike().run();
+                      recordMobileRecentAction({ kind: "strike" });
+                    }}
                   >
                     <Strikethrough size={15} />
                   </button>
@@ -10063,7 +10494,10 @@ export default function EditorPane({
                     title="行内代码"
                     aria-label="行内代码"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => editor.chain().focus().toggleCode().run()}
+                    onClick={() => {
+                      editor.chain().focus().toggleCode().run();
+                      recordMobileRecentAction({ kind: "code" });
+                    }}
                   >
                     <CodeIcon size={15} />
                   </button>
@@ -10073,7 +10507,10 @@ export default function EditorPane({
                     title="插入链接"
                     aria-label="插入链接"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => openLinkDialog()}
+                    onClick={() => {
+                      recordMobileRecentAction({ kind: "link" });
+                      openLinkDialog();
+                    }}
                   >
                     <Link2 size={15} />
                   </button>
@@ -10083,7 +10520,10 @@ export default function EditorPane({
                     title="插入公式"
                     aria-label="插入公式"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => insertBlock("formula")}
+                    onClick={() => {
+                      recordMobileRecentAction({ kind: "formula" });
+                      insertBlock("formula");
+                    }}
                   >
                     <Sigma size={15} />
                   </button>
@@ -10096,9 +10536,10 @@ export default function EditorPane({
                     title="标题"
                     aria-label="标题"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() =>
-                      editor.chain().focus().toggleHeading({ level: 2 }).run()
-                    }
+                    onClick={() => {
+                      editor.chain().focus().toggleHeading({ level: 2 }).run();
+                      recordMobileRecentAction({ kind: "heading", level: 2 });
+                    }}
                   >
                     <Heading2 size={17} />
                   </button>
@@ -10111,7 +10552,10 @@ export default function EditorPane({
                     title="任务清单"
                     aria-label="任务清单"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => editor.chain().focus().toggleTaskList().run()}
+                    onClick={() => {
+                      editor.chain().focus().toggleTaskList().run();
+                      recordMobileRecentAction({ kind: "taskList" });
+                    }}
                   >
                     <CheckSquare size={16} />
                   </button>
@@ -10124,7 +10568,10 @@ export default function EditorPane({
                     title="无序列表"
                     aria-label="无序列表"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => editor.chain().focus().toggleBulletList().run()}
+                    onClick={() => {
+                      editor.chain().focus().toggleBulletList().run();
+                      recordMobileRecentAction({ kind: "bulletList" });
+                    }}
                   >
                     <List size={16} />
                   </button>
@@ -10137,7 +10584,10 @@ export default function EditorPane({
                     title="大纲笔记"
                     aria-label="大纲笔记"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => editor.chain().focus().toggleOutlineList().run()}
+                    onClick={() => {
+                      editor.chain().focus().toggleOutlineList().run();
+                      recordMobileRecentAction({ kind: "outlineList" });
+                    }}
                   >
                     <ListTree size={16} />
                   </button>
@@ -10150,7 +10600,10 @@ export default function EditorPane({
                     title="引用"
                     aria-label="引用"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => editor.chain().focus().toggleBlockquote().run()}
+                    onClick={() => {
+                      editor.chain().focus().toggleBlockquote().run();
+                      recordMobileRecentAction({ kind: "blockquote" });
+                    }}
                   >
                     <Quote size={16} />
                   </button>
@@ -10163,7 +10616,10 @@ export default function EditorPane({
                     title="代码块"
                     aria-label="代码块"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => insertBlock("code")}
+                    onClick={() => {
+                      insertBlock("code");
+                      recordMobileRecentAction({ kind: "codeBlock" });
+                    }}
                   >
                     <Code2 size={15} />
                   </button>
@@ -10173,7 +10629,10 @@ export default function EditorPane({
                     title="插入表格"
                     aria-label="插入表格"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => insertTable()}
+                    onClick={() => {
+                      insertTable();
+                      recordMobileRecentAction({ kind: "table" });
+                    }}
                   >
                     <Table2 size={15} />
                   </button>
@@ -10183,7 +10642,10 @@ export default function EditorPane({
                     title="提示块"
                     aria-label="提示块"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => insertBlock("callout:note")}
+                    onClick={() => {
+                      insertBlock("callout:note");
+                      recordMobileRecentAction({ kind: "callout" });
+                    }}
                   >
                     <Lightbulb size={15} />
                   </button>
@@ -10193,7 +10655,10 @@ export default function EditorPane({
                     title="问答块"
                     aria-label="问答块"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => insertBlock("qa")}
+                    onClick={() => {
+                      insertBlock("qa");
+                      recordMobileRecentAction({ kind: "qa" });
+                    }}
                   >
                     <MessageCircle size={15} />
                   </button>

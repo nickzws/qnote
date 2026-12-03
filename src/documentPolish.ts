@@ -3,6 +3,7 @@ import {
   distributeSmartColumnWidths,
   type FitWidth,
 } from "./tableOperations";
+import { stripCodeBlockWrapperBrackets } from "./extensions/QNoteCodeBlock";
 
 /**
  * 一键整理文档的纯规则实现：只处理结构与空白，不调用 AI。
@@ -19,6 +20,7 @@ export type PolishRuleId =
   | "listSpaces"
   | "tabs"
   | "cellSpaces"
+  | "codeBlockBrackets"
   | "collapseSpaces"
   | "punctuation"
   | "cjkSpacing"
@@ -38,6 +40,7 @@ export const SAFE_RULE_IDS: PolishRuleId[] = [
   "listSpaces",
   "tabs",
   "cellSpaces",
+  "codeBlockBrackets",
 ];
 
 export type PolishCounts = Partial<Record<PolishRuleId, number>>;
@@ -95,6 +98,11 @@ export const POLISH_RULES: PolishRuleMeta[] = [
     desc: "单元格内容与边框保持均匀留白",
   },
   {
+    id: "codeBlockBrackets",
+    label: "代码块首尾中括号行",
+    desc: "去掉非 JSON 代码块首行「[」与末行「]」及对应行",
+  },
+  {
     id: "collapseSpaces",
     label: "合并连续空格",
     desc: "普通段落里 2 个以上空格压成 1 个，代码与链接不处理",
@@ -140,6 +148,7 @@ export type PolishSettings = {
 };
 
 const RULES_KEY = "qingji.polish.rules";
+const RULES_KNOWN_KEY = "qingji.polish.known-rules.v1";
 const FIT_KEY = "qingji.polish.tableFit";
 const ALIGN_KEY = "qingji.polish.defaultColumnAlign";
 
@@ -154,11 +163,26 @@ export function loadPolishSettings(): PolishSettings {
     const rawFit = localStorage.getItem(FIT_KEY);
     const rawAlign = localStorage.getItem(ALIGN_KEY);
     const valid = new Set(POLISH_RULES.map((rule) => rule.id));
-    const rules = rawRules
+    let rules = rawRules
       ? (JSON.parse(rawRules) as unknown[]).filter(
           (id): id is PolishRuleId => typeof id === "string" && valid.has(id as PolishRuleId),
         )
       : defaults.rules;
+    // 为老用户自动补入版本新增的安全默认规则（如 codeBlockBrackets），避免旧 localStorage 永久屏蔽新规则
+    if (rawRules) {
+      const rawKnown = localStorage.getItem(RULES_KNOWN_KEY);
+      const known = new Set<string>(
+        rawKnown ? (JSON.parse(rawKnown) as string[]) : [],
+      );
+      const newlyAddedSafe = SAFE_RULE_IDS.filter(
+        (id) => !known.has(id) && !rules.includes(id),
+      );
+      if (newlyAddedSafe.length > 0) {
+        rules = [...rules, ...newlyAddedSafe];
+        localStorage.setItem(RULES_KEY, JSON.stringify(rules));
+      }
+      localStorage.setItem(RULES_KNOWN_KEY, JSON.stringify(SAFE_RULE_IDS));
+    }
     const tableFit: FitWidth =
       rawFit === "narrow" || rawFit === "wide" || rawFit === "standard"
         ? rawFit
@@ -755,7 +779,17 @@ function transformNode(
     return transformText(node, ctx, parentType);
   }
   if (node.childCount === 0) return node;
-  if (node.type.name === "codeBlock") return node;
+  if (node.type.name === "codeBlock") {
+    if (!ctx.enabled.has("codeBlockBrackets")) return node;
+    const raw = node.textContent;
+    const lang = String(node.attrs?.language || "");
+    const cleaned = stripCodeBlockWrapperBrackets(raw, lang);
+    if (cleaned === raw) return node;
+    bump(ctx, "codeBlockBrackets");
+    return node.copy(
+      cleaned ? Fragment.from(ctx.schema.text(cleaned)) : Fragment.empty,
+    );
+  }
 
   const children: PMNode[] = [];
   node.forEach((child) =>

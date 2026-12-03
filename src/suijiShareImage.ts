@@ -187,7 +187,8 @@ const FONT_STACK =
  * 单张长图高度上限。750 × 16000 ≈ 1200 万像素，
  * 桌面 WebKit 与 Android WebView 都能稳定完成编码；超过则按内容分页。
  */
-export const SUIJI_SHARE_MAX_PAGE_HEIGHT = 16000;
+// 单张最高 6800px，避免部分安卓 WebView / 移动 GPU 纹理上限导致 toDataURL 返回空图
+export const SUIJI_SHARE_MAX_PAGE_HEIGHT = 6800;
 
 /** 卡片风格（paper/cream/mist/midnight）的排版尺寸 */
 const CARD = {
@@ -274,15 +275,17 @@ function roundRect(
   h: number,
   r: number,
 ) {
-  const radius = Math.min(r, w / 2, h / 2);
+  const safeW = Math.max(0, w);
+  const safeH = Math.max(0, h);
+  const radius = Math.max(0, Math.min(r, safeW / 2, safeH / 2));
   ctx.beginPath();
   ctx.moveTo(x + radius, y);
-  ctx.lineTo(x + w - radius, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
-  ctx.lineTo(x + w, y + h - radius);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
-  ctx.lineTo(x + radius, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x + safeW - radius, y);
+  ctx.quadraticCurveTo(x + safeW, y, x + safeW, y + radius);
+  ctx.lineTo(x + safeW, y + safeH - radius);
+  ctx.quadraticCurveTo(x + safeW, y + safeH, x + safeW - radius, y + safeH);
+  ctx.lineTo(x + radius, y + safeH);
+  ctx.quadraticCurveTo(x, y + safeH, x, y + safeH - radius);
   ctx.lineTo(x, y + radius);
   ctx.quadraticCurveTo(x, y, x + radius, y);
   ctx.closePath();
@@ -1287,20 +1290,34 @@ function drawTwitterPage(
  */
 export function buildSuijiShareImages(input: SuijiShareInput): string[] {
   const palette = PALETTES[input.theme ?? "paper"] || PALETTES.paper;
-  const canvas = document.createElement("canvas");
-  canvas.width = WIDTH;
-  canvas.height = 900;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("当前环境不支持生成图片");
-  ctx.textBaseline = "top";
+  const measureCanvas = document.createElement("canvas");
+  measureCanvas.width = WIDTH;
+  measureCanvas.height = 900;
+  const measureCtx = measureCanvas.getContext("2d");
+  if (!measureCtx) throw new Error("当前环境不支持生成图片");
+  measureCtx.textBaseline = "top";
+
+  const renderPage = (draw: (c: HTMLCanvasElement, cx: CanvasRenderingContext2D) => string) => {
+    const pageCanvas = document.createElement("canvas");
+    pageCanvas.width = WIDTH;
+    pageCanvas.height = 900;
+    const pageCtx = pageCanvas.getContext("2d");
+    if (!pageCtx) throw new Error("当前环境不支持生成图片");
+    pageCtx.textBaseline = "top";
+    const url = draw(pageCanvas, pageCtx);
+    if (!url || !url.startsWith("data:image/png;base64,") || url.length <= 64) {
+      throw new Error("分享图生成结果为空");
+    }
+    return url;
+  };
 
   if (palette.layout === "twitter") {
-    return layoutTwitterPages(ctx, input).map((page) =>
-      drawTwitterPage(canvas, ctx, input, palette, page),
+    return layoutTwitterPages(measureCtx, input).map((page) =>
+      renderPage((c, cx) => drawTwitterPage(c, cx, input, palette, page)),
     );
   }
-  return layoutCardPages(ctx, input).map((page) =>
-    drawCardPage(canvas, ctx, input, palette, page),
+  return layoutCardPages(measureCtx, input).map((page) =>
+    renderPage((c, cx) => drawCardPage(c, cx, input, palette, page)),
   );
 }
 

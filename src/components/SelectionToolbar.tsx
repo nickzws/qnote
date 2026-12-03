@@ -34,6 +34,13 @@ import {
   UNDERLINE_COLOR_SWATCHES,
 } from "../underlines";
 import type { UnderlineStyle, UnderlineThickness } from "../extensions/Underline";
+import {
+  formatRecentToolbarActionLabel,
+  isRecentToolbarActionAllowed,
+  loadRecentToolbarAction,
+  saveRecentToolbarAction,
+  type RecentToolbarAction,
+} from "../recentToolbarAction";
 
 export type RecentFormatPreset = {
   kind: "highlight" | "text";
@@ -267,6 +274,21 @@ export function SelectionToolbar({
   const [hoveredPresetLabel, setHoveredPresetLabel] = useState<string | null>(
     null,
   );
+  const [displayedRecentAction, setDisplayedRecentAction] =
+    useState<RecentToolbarAction | null>(() =>
+      loadRecentToolbarAction("desktop"),
+    );
+  const pendingRecentActionRef = useRef<RecentToolbarAction | null>(
+    displayedRecentAction,
+  );
+  const recordRecentAction = useCallback((action: RecentToolbarAction) => {
+    pendingRecentActionRef.current = action;
+    saveRecentToolbarAction("desktop", action);
+  }, []);
+  const isToolbarOpen = Boolean(coords);
+  useEffect(() => {
+    setDisplayedRecentAction(pendingRecentActionRef.current);
+  }, [isToolbarOpen]);
 
   // --- Underline recent presets ---
   const UNDERLINE_RECENT_KEY = "qingji.recent-underlines.v1";
@@ -310,8 +332,14 @@ export function SelectionToolbar({
       } catch {
         // ignore
       }
+      recordRecentAction({
+        kind: "underline",
+        color: next.color || "#161922",
+        style: next.style,
+        thickness: next.thickness,
+      });
     },
-    [UNDERLINE_RECENT_KEY, MAX_UNDERLINE_RECENT],
+    [UNDERLINE_RECENT_KEY, MAX_UNDERLINE_RECENT, recordRecentAction],
   );
 
   const recordRecent = useCallback((preset: RecentFormatPreset) => {
@@ -552,11 +580,17 @@ export function SelectionToolbar({
         }
       }
       recordRecent(preset);
+      recordRecentAction(
+        preset.kind === "highlight"
+          ? { kind: "highlight", color: preset.value, label: preset.label }
+          : { kind: "textColor", color: preset.value, label: preset.label },
+      );
       if (closePanel) setColorExpanded(false);
     },
     [
       editor,
       recordRecent,
+      recordRecentAction,
       highlightOnly,
       lockedHighlight,
       applyLockedHighlight,
@@ -824,6 +858,7 @@ export function SelectionToolbar({
         } catch {
           /* ignore */
         }
+        recordRecentAction({ kind: "tape", mode, color: tapeColor });
       }
       if (highlightOnly) {
         const range = rangeRef.current;
@@ -849,7 +884,7 @@ export function SelectionToolbar({
       }
       setTapeExpanded(false);
     },
-    [editor, highlightOnly, tapeColor],
+    [editor, highlightOnly, tapeColor, recordRecentAction],
   );
 
   // ⌘/Ctrl + Shift + M：一键贴/撕记忆胶带（自动记住上次选用的样式）
@@ -1031,6 +1066,174 @@ export function SelectionToolbar({
           }}
         >
           <div className="qj-bubble-actions">
+            {/* 固定首位「最近使用」镜像槽位：下次打开工具栏时更新，不在点击瞬间跳位 */}
+            {isRecentToolbarActionAllowed(displayedRecentAction, {
+              highlightOnly,
+              isQNote,
+              hasTapeSupport,
+              hasAnnotation: Boolean(onAddAnnotation),
+            }) && (() => {
+              const action = displayedRecentAction;
+              const label = formatRecentToolbarActionLabel(action);
+              const isSlotActive =
+                (action.kind === "bold" && editor.isActive("bold")) ||
+                (action.kind === "italic" && editor.isActive("italic")) ||
+                (action.kind === "strike" && editor.isActive("strike")) ||
+                (action.kind === "code" && editor.isActive("code")) ||
+                (action.kind === "link" && editor.isActive("link")) ||
+                (action.kind === "annotation" && editor.isActive("annotation")) ||
+                (action.kind === "highlight" &&
+                  currentHighlight === action.color.toLowerCase()) ||
+                (action.kind === "textColor" &&
+                  currentTextColor === action.color.toLowerCase()) ||
+                (action.kind === "underline" &&
+                  ulActive &&
+                  currentUlColor === action.color.toLowerCase() &&
+                  currentUlStyle === action.style &&
+                  currentUlThickness === action.thickness) ||
+                (action.kind === "tape" &&
+                  editor.isActive("memoryTape", { mode: action.mode }));
+
+              const handleRecentClick = () => {
+                if (action.kind === "highlight") {
+                  applyPreset(
+                    {
+                      kind: "highlight",
+                      value: action.color,
+                      label: action.label || "高亮",
+                    },
+                    false,
+                  );
+                } else if (action.kind === "textColor") {
+                  applyPreset(
+                    {
+                      kind: "text",
+                      value: action.color,
+                      label: action.label || "文字颜色",
+                    },
+                    false,
+                  );
+                } else if (action.kind === "underline") {
+                  if (isSlotActive) {
+                    clearUnderline();
+                  } else {
+                    applyUnderline({
+                      color: action.color,
+                      style: action.style,
+                      thickness: action.thickness,
+                    });
+                  }
+                } else if (action.kind === "tape") {
+                  applyMemoryTape(isSlotActive ? null : action.mode);
+                } else if (action.kind === "bold") {
+                  editor.chain().focus().toggleBold().run();
+                  recordRecentAction({ kind: "bold" });
+                } else if (action.kind === "italic") {
+                  editor.chain().focus().toggleItalic().run();
+                  recordRecentAction({ kind: "italic" });
+                } else if (action.kind === "strike") {
+                  editor.chain().focus().toggleStrike().run();
+                  recordRecentAction({ kind: "strike" });
+                } else if (action.kind === "code") {
+                  editor.chain().focus().toggleCode().run();
+                  recordRecentAction({ kind: "code" });
+                } else if (action.kind === "link") {
+                  recordRecentAction({ kind: "link" });
+                  setCoords(null);
+                  rangeRef.current = null;
+                  setColorExpanded(false);
+                  setUnderlineExpanded(false);
+                  onOpenLink();
+                } else if (action.kind === "annotation") {
+                  recordRecentAction({ kind: "annotation" });
+                  setCoords(null);
+                  rangeRef.current = null;
+                  setColorExpanded(false);
+                  setUnderlineExpanded(false);
+                  onAddAnnotation?.();
+                } else if (action.kind === "formula") {
+                  recordRecentAction({ kind: "formula" });
+                  onOpenFormula();
+                }
+              };
+
+              let content: React.ReactNode = null;
+              if (action.kind === "highlight") {
+                content = (
+                  <span
+                    className="qj-bubble-recent-slot-swatch is-bg"
+                    style={{ backgroundColor: action.color }}
+                  >
+                    A
+                  </span>
+                );
+              } else if (action.kind === "textColor") {
+                content = (
+                  <span
+                    className="qj-bubble-recent-slot-swatch is-text"
+                    style={{ color: action.color }}
+                  >
+                    A
+                  </span>
+                );
+              } else if (action.kind === "underline") {
+                content = (
+                  <span
+                    style={{
+                      color: action.color,
+                      textDecorationLine: "underline",
+                      textDecorationStyle: action.style,
+                      textDecorationColor: action.color,
+                      textDecorationThickness:
+                        action.thickness === "bold" ? "2px" : "1.5px",
+                      textUnderlineOffset: 2,
+                      fontWeight: 700,
+                      fontSize: 13,
+                    }}
+                  >
+                    A
+                  </span>
+                );
+              } else if (action.kind === "tape") {
+                content = (
+                  <span
+                    className={`qj-tape-dot is-${action.mode}`}
+                    aria-hidden="true"
+                  />
+                );
+              } else if (action.kind === "bold") {
+                content = <Bold size={16} />;
+              } else if (action.kind === "italic") {
+                content = <Italic size={16} />;
+              } else if (action.kind === "strike") {
+                content = <Strikethrough size={16} />;
+              } else if (action.kind === "code") {
+                content = <Code size={16} />;
+              } else if (action.kind === "link") {
+                content = <Link2 size={16} />;
+              } else if (action.kind === "annotation") {
+                content = <MessageSquarePlus size={15} />;
+              } else if (action.kind === "formula") {
+                content = <Sigma size={15} />;
+              }
+
+              return (
+                <>
+                  <button
+                    type="button"
+                    className={
+                      "qj-bubble-recent-slot " + (isSlotActive ? "active" : "")
+                    }
+                    title={`最近使用：${label}（点击直接套用）`}
+                    aria-label={`最近使用：${label}`}
+                    onClick={handleRecentClick}
+                  >
+                    {content}
+                  </button>
+                  <span className="qj-bubble-sep" aria-hidden="true" />
+                </>
+              );
+            })()}
             {/* First item: 3 recently used highlight/color formats */}
             {isQNote && (
               <>
@@ -1247,7 +1450,10 @@ export function SelectionToolbar({
                   title="加粗（⌘B）：加粗强调选中文字"
                   aria-label="加粗"
                   className={editor.isActive("bold") ? "active" : ""}
-                  onClick={() => editor.chain().focus().toggleBold().run()}
+                  onClick={() => {
+                    editor.chain().focus().toggleBold().run();
+                    recordRecentAction({ kind: "bold" });
+                  }}
                 >
                   <Bold size={17} />
                 </button>
@@ -1258,7 +1464,10 @@ export function SelectionToolbar({
                       title="斜体（⌘I）：将选中文字设为斜体样式"
                       aria-label="斜体"
                       className={editor.isActive("italic") ? "active" : ""}
-                      onClick={() => editor.chain().focus().toggleItalic().run()}
+                      onClick={() => {
+                        editor.chain().focus().toggleItalic().run();
+                        recordRecentAction({ kind: "italic" });
+                      }}
                     >
                       <Italic size={17} />
                     </button>
@@ -1267,7 +1476,10 @@ export function SelectionToolbar({
                       title="删除线（⌘⇧X）：为选中文字添加中间横线"
                       aria-label="删除线"
                       className={editor.isActive("strike") ? "active" : ""}
-                      onClick={() => editor.chain().focus().toggleStrike().run()}
+                      onClick={() => {
+                        editor.chain().focus().toggleStrike().run();
+                        recordRecentAction({ kind: "strike" });
+                      }}
                     >
                       <Strikethrough size={17} />
                     </button>
@@ -1276,7 +1488,10 @@ export function SelectionToolbar({
                       title="行内代码（⌘E）：用等宽代码样式标出命令或关键词"
                       aria-label="行内代码"
                       className={editor.isActive("code") ? "active" : ""}
-                      onClick={() => editor.chain().focus().toggleCode().run()}
+                      onClick={() => {
+                        editor.chain().focus().toggleCode().run();
+                        recordRecentAction({ kind: "code" });
+                      }}
                     >
                       <Code size={17} />
                     </button>
@@ -1286,6 +1501,7 @@ export function SelectionToolbar({
                   aria-label="添加链接"
                   className={editor.isActive("link") ? "active" : ""}
                   onClick={() => {
+                    recordRecentAction({ kind: "link" });
                     setCoords(null);
                     rangeRef.current = null;
                     setColorExpanded(false);
@@ -1302,6 +1518,7 @@ export function SelectionToolbar({
                     aria-label="添加备注"
                     className={editor.isActive("annotation") ? "active" : ""}
                     onClick={() => {
+                      recordRecentAction({ kind: "annotation" });
                       setCoords(null);
                       rangeRef.current = null;
                       setColorExpanded(false);
@@ -1372,7 +1589,10 @@ export function SelectionToolbar({
                     title="插入公式：把选中文字转为 LaTeX 数学公式"
                     aria-label="插入公式"
                     className="qj-bubble-formula-btn"
-                    onClick={onOpenFormula}
+                    onClick={() => {
+                      recordRecentAction({ kind: "formula" });
+                      onOpenFormula();
+                    }}
                   >
                     <Sigma size={16} />
                   </button>

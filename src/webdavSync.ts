@@ -76,6 +76,7 @@ export type RemoteIndexFileEntry = {
   mtime: number;
   size: number;
   kind: "note" | "asset";
+  etag?: string;
 };
 
 export type RemoteSyncIndex = {
@@ -790,7 +791,8 @@ export async function runWebDavSync(params: {
   >();
   if (canSkipLocalScan) {
     for (const [p, prev] of Object.entries(manifest)) {
-      if (!isSyncableAssetPath(p) && !dirtySet.has(p)) {
+      // 已登记删除墓碑的笔记不可当作仍存在于本地，否则快路径同步会误撤墓碑
+      if (!isSyncableAssetPath(p) && !dirtySet.has(p) && !tombstones[p]) {
         localMap.set(p, {
           hash: prev.localHash,
           modifiedMs: prev.localMtime,
@@ -829,22 +831,27 @@ export async function runWebDavSync(params: {
         modifiedMs: localNoteByPath.get(notePath)?.modifiedMs,
       });
     } catch {
-      // 跳过暂时不可读的文件
+      // 快路径下文件已被本地删除时，清理其脏队列标记
+      if (canSkipLocalScan && tombstones[notePath]) {
+        syncedDirtyPaths.add(notePath);
+      }
     }
   }
 
   // 5. 构建云端视图：优先用 .qingji-sync-index.json；若首次同步/未命中则用 webdav_list_remote 兜底并自动建索引
   const remoteNoteMap = new Map<string, WebDavRemoteFile>();
   const remoteAssetMap = new Map<string, WebDavRemoteFile>();
+  const remoteIndexHashMap = new Map<string, string>();
   let usedFastIndex = false;
 
   if (remoteIndex) {
     usedFastIndex = true;
     for (const [p, entry] of Object.entries(remoteIndex.files)) {
+      remoteIndexHashMap.set(p, entry.hash);
       const rf: WebDavRemoteFile = {
         path: p,
         size: entry.size,
-        etag: entry.hash,
+        etag: entry.etag || entry.hash,
         lastModified: String(entry.mtime || ""),
       };
       if (entry.kind === "asset" || isSyncableAssetPath(p)) {
@@ -857,10 +864,11 @@ export async function runWebDavSync(params: {
     // 304 但本地有新改的文件：从本地 manifest 构建云端已知视图，仅上传本地变动
     usedFastIndex = true;
     for (const [p, entry] of Object.entries(manifest)) {
+      remoteIndexHashMap.set(p, entry.localHash);
       const rf: WebDavRemoteFile = {
         path: p,
         size: 0,
-        etag: entry.remoteEtag,
+        etag: entry.remoteEtag || entry.localHash,
         lastModified: String(entry.syncedAt || ""),
       };
       if (isSyncableAssetPath(p)) {
@@ -883,7 +891,11 @@ export async function runWebDavSync(params: {
 
   // 优先上传本地 dirtyQueue 改动（Fast Push），再拉取云端增量（Delta Pull）
   const allPaths = Array.from(
-    new Set([...localMap.keys(), ...remoteNoteMap.keys()]),
+    new Set([
+      ...localMap.keys(),
+      ...remoteNoteMap.keys(),
+      ...Object.keys(nextTombstones),
+    ]),
   ).sort((a, b) => {
     const aDirty = dirtySet.has(a) ? 0 : 1;
     const bDirty = dirtySet.has(b) ? 0 : 1;
@@ -900,6 +912,45 @@ export async function runWebDavSync(params: {
   let tombstonesDirty = false;
   let manifestDirty = false;
   let remoteIndexDirty = !usedFastIndex;
+  const deletedRemotePaths = new Set<string>();
+
+  const isRemoteUntouchedSinceManifest = (
+    prevEntry: SyncManifestEntry | undefined,
+    remoteFile: WebDavRemoteFile,
+  ): boolean => {
+    if (!prevEntry) return false;
+    if (usedFastIndex) {
+      const idxHash = remoteIndexHashMap.get(remoteFile.path);
+      if (idxHash && idxHash === prevEntry.localHash) return true;
+      const rEtag = (remoteFile.etag || "").trim();
+      if (!rEtag) return false;
+      return rEtag === prevEntry.localHash || rEtag === prevEntry.remoteEtag;
+    }
+    const rSig = remoteSignature(remoteFile);
+    return (
+      rSig === prevEntry.remoteEtag ||
+      (remoteFile.etag || "").trim() === prevEntry.remoteEtag
+    );
+  };
+
+  const tryDeleteRemoteForLocalDeletion = async (
+    idx: number,
+    relPath: string,
+  ): Promise<boolean> => {
+    reportPath(idx, "删除云端", relPath);
+    try {
+      await transport.deleteFile(relPath);
+      await saveSyncBase(root, relPath, "");
+      delete nextManifest[relPath];
+      deletedRemotePaths.add(relPath);
+      manifestDirty = true;
+      remoteIndexDirty = true;
+      deleted++;
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   // 若本地某个未读取文件意外需要上传（极少数边缘场景），按需懒读
   const ensureLocalContent = async (relPath: string): Promise<string | null> => {
@@ -963,24 +1014,12 @@ export async function runWebDavSync(params: {
             continue;
           }
           const rSigDeleted = remoteSignature(remote);
-          const remoteUntouched =
-            Boolean(prev) &&
-            (rSigDeleted === prev.remoteEtag ||
-              (remote.etag || "").trim() === prev.remoteEtag);
+          const remoteUntouched = isRemoteUntouchedSinceManifest(prev, remote);
           if (prev && remoteUntouched) {
             // 云端自上次同步后没被改过 → 删除云端
-            reportPath(idx, "删除云端", relPath);
-            try {
-              await transport.deleteFile(relPath);
-              await saveSyncBase(root, relPath, "");
-              delete nextManifest[relPath];
+            if (await tryDeleteRemoteForLocalDeletion(idx, relPath)) {
               delete nextTombstones[relPath];
-              manifestDirty = true;
               tombstonesDirty = true;
-              remoteIndexDirty = true;
-              deleted++;
-            } catch {
-              // 删除失败（网络 / 权限）：保留墓碑，下次同步再试
             }
             continue;
           }
@@ -989,11 +1028,19 @@ export async function runWebDavSync(params: {
             delete nextTombstones[relPath];
             tombstonesDirty = true;
           } else {
-            // 删除之后云端又被别的设备改过 → 以云端为准拉回来，绝不误删别人的内容
+            // ETag/签名未命中时（如快路径/全量扫描切换、或服务端 ETag 格式差异），用真实内容哈希兜底校验
             const [content, etag] = await transport.getFile(relPath);
+            const tombHash = hashSyncContent(content);
+            if (tombHash === prev.localHash) {
+              if (await tryDeleteRemoteForLocalDeletion(idx, relPath)) {
+                delete nextTombstones[relPath];
+                tombstonesDirty = true;
+              }
+              continue;
+            }
+            // 删除之后云端确实被别的设备改过内容 → 以云端为准拉回来，绝不误删别人的内容
             await writeLocalSyncedNote(android, root, relPath, content);
             await saveSyncBase(root, relPath, content);
-            const tombHash = hashSyncContent(content);
             nextManifest[relPath] = {
               localHash: tombHash,
               remoteEtag: (etag || rSigDeleted).trim(),
@@ -1013,7 +1060,7 @@ export async function runWebDavSync(params: {
         // 云端已删除（可能是另一台设备删的）：本地这份自上次同步后没改过就跟着删
         if (
           mode === "sync" &&
-          !usedFastIndex &&
+          !remoteUnchanged304 &&
           prev &&
           !openDirty &&
           prev.localHash === local.hash
@@ -1061,6 +1108,37 @@ export async function runWebDavSync(params: {
       if (!local && remote) {
         if (mode === "upload" || openDirty) {
           unchanged++;
+          continue;
+        }
+        // 本地曾经同步过该文件（manifest 有记录），但现在本地已不存在：
+        // 若云端未改动（或内容哈希一致），说明用户在本地（包括系统文件管理器）删除了它，应删除云端而非把已删文件拉回来
+        if (mode === "sync" && prev) {
+          if (isRemoteUntouchedSinceManifest(prev, remote)) {
+            if (await tryDeleteRemoteForLocalDeletion(idx, relPath)) {
+              continue;
+            }
+            unchanged++;
+            continue;
+          }
+          reportPath(idx, "下载", relPath);
+          const [content, etag] = await transport.getFile(relPath);
+          const h = hashSyncContent(content);
+          if (h === prev.localHash) {
+            if (await tryDeleteRemoteForLocalDeletion(idx, relPath)) {
+              continue;
+            }
+            unchanged++;
+            continue;
+          }
+          await writeLocalSyncedNote(android, root, relPath, content);
+          await saveSyncBase(root, relPath, content);
+          nextManifest[relPath] = {
+            localHash: h,
+            remoteEtag: (etag || remoteSignature(remote)).trim(),
+            syncedAt: now,
+          };
+          manifestDirty = true;
+          downloaded++;
           continue;
         }
         reportPath(idx, "下载", relPath);
@@ -1263,13 +1341,35 @@ export async function runWebDavSync(params: {
       }
     }
 
-    // 6. 图片附件（assets/）按需增量同步：只传本地新增图片、只下云端新增图片
+    // 6. 图片附件（assets/）按需增量同步：只传本地新增图片、只下云端新增图片；本地已删附件同步删云端
     const allAssetPaths = Array.from(
-      new Set([...localAssetByPath.keys(), ...remoteAssetMap.keys()]),
+      new Set([
+        ...localAssetByPath.keys(),
+        ...remoteAssetMap.keys(),
+        ...Object.keys(nextTombstones).filter(isSyncableAssetPath),
+      ]),
     ).sort();
     for (const assetPath of allAssetPaths) {
       const localAsset = localAssetByPath.get(assetPath);
       const remoteAsset = remoteAssetMap.get(assetPath);
+      const tomb = nextTombstones[assetPath];
+      if (localAsset && tomb) {
+        delete nextTombstones[assetPath];
+        tombstonesDirty = true;
+      }
+      if (!localAsset && tomb) {
+        if (remoteAsset && mode !== "restore") {
+          const ok = await tryDeleteRemoteForLocalDeletion(0, assetPath);
+          if (ok) {
+            delete nextTombstones[assetPath];
+            tombstonesDirty = true;
+          }
+        } else if (!remoteAsset) {
+          delete nextTombstones[assetPath];
+          tombstonesDirty = true;
+        }
+        continue;
+      }
       if (localAsset && !remoteAsset && mode !== "restore") {
         const b64 = await readLocalAssetB64Safe(android, root, assetPath);
         if (b64) {
@@ -1308,9 +1408,21 @@ export async function runWebDavSync(params: {
 
     // 7. 若云端有变动或首次建索引，更新单文件增量索引 .qingji-sync-index.json
     if (remoteIndexSupported && remoteIndexDirty) {
-      const nextIndexFiles: Record<string, RemoteIndexFileEntry> = {
-        ...(remoteIndex?.files || {}),
-      };
+      const nextIndexFiles: Record<string, RemoteIndexFileEntry> = {};
+      if (remoteIndex?.files) {
+        for (const [p, entry] of Object.entries(remoteIndex.files)) {
+          if (deletedRemotePaths.has(p)) continue;
+          if (
+            !usedFastIndex &&
+            !remoteNoteMap.has(p) &&
+            !remoteAssetMap.has(p) &&
+            !nextManifest[p]
+          ) {
+            continue;
+          }
+          nextIndexFiles[p] = entry;
+        }
+      }
       for (const [p, m] of Object.entries(nextManifest)) {
         const isAsset = isSyncableAssetPath(p);
         nextIndexFiles[p] = {
@@ -1318,6 +1430,7 @@ export async function runWebDavSync(params: {
           mtime: m.localMtime || m.syncedAt || now,
           size: isAsset ? localAssetByPath.get(p)?.size || 0 : 0,
           kind: isAsset ? "asset" : "note",
+          ...(m.remoteEtag ? { etag: m.remoteEtag } : {}),
         };
       }
       const nextIdx: RemoteSyncIndex = {

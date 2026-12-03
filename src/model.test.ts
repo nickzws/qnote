@@ -83,6 +83,60 @@ describe("QNote 文件格式", () => {
       ],
     });
     expect(isEquivalentDocumentContent(fileContent, edited)).toBe(false);
+
+    // 编辑器自动补全记忆胶带、下划线、链接 target、代码块 language 等非空默认值时，也不算用户改动
+    const rawFile = JSON.stringify({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "链接", marks: [{ type: "link", attrs: { href: "https://example.com" } }] },
+            { type: "text", text: "胶带", marks: [{ type: "memoryTape" }] },
+            { type: "text", text: "划线", marks: [{ type: "underline" }] },
+            { type: "text", text: "批注", marks: [{ type: "annotation", attrs: { id: "a1" } }] },
+          ],
+        },
+        { type: "codeBlock", content: [{ type: "text", text: "const x = 1;" }] },
+      ],
+    });
+    const hydratedByEditor = JSON.stringify({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "text",
+              text: "链接",
+              marks: [{ type: "link", attrs: { href: "https://example.com", target: "_blank", rel: "noopener noreferrer nofollow" } }],
+            },
+            {
+              type: "text",
+              text: "胶带",
+              marks: [{ type: "memoryTape", attrs: { mode: "cover", color: "cream", seed: 7 } }],
+            },
+            {
+              type: "text",
+              text: "划线",
+              marks: [{ type: "underline", attrs: { style: "solid", thickness: "normal" } }],
+            },
+            {
+              type: "text",
+              text: "批注",
+              marks: [{ type: "annotation", attrs: { id: "a1", color: "crimson" } }],
+            },
+          ],
+        },
+        {
+          type: "codeBlock",
+          attrs: { language: "plaintext", showLineNumbers: false },
+          content: [{ type: "text", text: "const x = 1;" }],
+        },
+      ],
+    });
+    expect(isEquivalentDocumentContent(rawFile, hydratedByEditor)).toBe(true);
+    expect(isEquivalentDocumentContent("# 标题\n正文\r\n", "# 标题\n正文\n\n")).toBe(true);
   });
   it("编辑正文时保留整篇颜色和其他已有元信息", () => {
     const doc = {

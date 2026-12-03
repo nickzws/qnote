@@ -8,7 +8,10 @@ import { Markdown } from "@tiptap/markdown";
 import { Highlight } from "./extensions/Highlight";
 import { BlockStyle } from "./extensions/BlockStyle";
 import { mathFormula, renderLatexPreview } from "./extensions/MathFormula";
-import { QNoteCodeBlock } from "./extensions/QNoteCodeBlock";
+import {
+  QNoteCodeBlock,
+  stripCodeBlockWrapperBrackets,
+} from "./extensions/QNoteCodeBlock";
 import { emptyDocument } from "./model";
 
 if (!Range.prototype.getClientRects)
@@ -270,5 +273,40 @@ describe("QNote 编辑器增强能力", () => {
       );
     });
     expect(document.activeElement).toBe(titleInput);
+  });
+
+  it("stripCodeBlockWrapperBrackets 去掉带前后空行的首尾中括号行并保留 JSON 数组", () => {
+    expect(
+      stripCodeBlockWrapperBrackets("\n[\n\necho hi\n\n]\n\n", "bash"),
+    ).toBe("echo hi");
+    expect(
+      stripCodeBlockWrapperBrackets('[\n  {"a": 1}\n]', "json"),
+    ).toBe('[\n  {"a": 1}\n]');
+  });
+
+  it("QNoteCodeBlock 默认语言在 toggleCodeBlock / setCodeBlock / Enter 时生效", () => {
+    const e = new Editor({
+      extensions: [
+        StarterKit.configure({ codeBlock: false }),
+        Markdown,
+        QNoteCodeBlock,
+      ],
+      content: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text: "ls" }] }],
+      },
+    });
+    (e.storage as unknown as { codeBlock: { defaultLanguage: string } }).codeBlock.defaultLanguage =
+      "bash";
+    e.commands.toggleCodeBlock();
+    expect(e.getJSON().content?.[0]?.attrs?.language).toBe("bash");
+
+    e.commands.setContent({
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "pwd" }] }],
+    });
+    e.commands.setCodeBlock();
+    expect(e.getJSON().content?.[0]?.attrs?.language).toBe("bash");
+    e.destroy();
   });
 });

@@ -5,7 +5,7 @@ import {
   FileText,
   Folder,
   FolderPlus,
-  MessageSquare,
+  MessageCircleQuestion,
   Sparkles,
   X,
 } from "lucide-react";
@@ -169,7 +169,7 @@ export function AndroidCreateSheet({
               onClick={() => setStep("qa")}
             >
               <span className="and-sheet-opt-icon dialog">
-                <MessageSquare size={18} />
+                <MessageCircleQuestion size={18} />
               </span>
               <span className="and-sheet-opt-text">
                 <strong>新建问答笔记</strong>

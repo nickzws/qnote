@@ -6,6 +6,13 @@ import {
   type MarkdownToken,
 } from "@tiptap/core";
 import {
+  Fragment,
+  Slice,
+  type Node as ProseMirrorNode,
+  type Schema,
+} from "@tiptap/pm/model";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
+import {
   NodeViewContent,
   NodeViewWrapper,
   ReactNodeViewRenderer,
@@ -44,11 +51,96 @@ export function loadPageDefaultCodeLang(pageKey: string): string {
 
 export function savePageDefaultCodeLang(pageKey: string, lang: string): void {
   if (!pageKey) return;
+  const next = lang || "plaintext";
   try {
-    localStorage.setItem(`${PAGE_CODE_LANG_PREFIX}${pageKey}`, lang || "plaintext");
+    localStorage.setItem(`${PAGE_CODE_LANG_PREFIX}${pageKey}`, next);
   } catch {
     /* ignore */
   }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("qingji:page-default-code-lang", {
+        detail: { pageKey, lang: next },
+      }),
+    );
+  }
+}
+
+/**
+ * 去掉代码块首行独立 `[` 与末行独立 `]` 包裹行（JSON 数组除外）。
+ */
+export function stripCodeBlockWrapperBrackets(
+  text: string,
+  language?: string,
+): string {
+  if (!text || (language || "").trim().toLowerCase() === "json") {
+    return text;
+  }
+  const lines = text.split(/\r?\n/);
+  let firstNonEmpty = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].trim() !== "") {
+      firstNonEmpty = i;
+      break;
+    }
+  }
+  let lastNonEmpty = -1;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (lines[i].trim() !== "") {
+      lastNonEmpty = i;
+      break;
+    }
+  }
+  if (
+    firstNonEmpty !== -1 &&
+    firstNonEmpty < lastNonEmpty &&
+    lines[firstNonEmpty].trim() === "[" &&
+    lines[lastNonEmpty].trim() === "]"
+  ) {
+    const inner = lines.slice(firstNonEmpty + 1, lastNonEmpty);
+    while (inner.length > 0 && inner[0].trim() === "") inner.shift();
+    while (inner.length > 0 && inner[inner.length - 1].trim() === "") {
+      inner.pop();
+    }
+    return inner.join("\n");
+  }
+  return text;
+}
+
+function stripCodeBlockBracketsInFragment(
+  fragment: Fragment,
+  schema: Schema,
+): { fragment: Fragment; changed: boolean } {
+  let changed = false;
+  const children: ProseMirrorNode[] = [];
+  fragment.forEach((child) => {
+    if (child.type.name === "codeBlock") {
+      const raw = child.textContent;
+      const lang = String(child.attrs?.language || "");
+      const cleaned = stripCodeBlockWrapperBrackets(raw, lang);
+      if (cleaned !== raw) {
+        changed = true;
+        children.push(
+          child.copy(cleaned ? Fragment.from(schema.text(cleaned)) : Fragment.empty),
+        );
+        return;
+      }
+      children.push(child);
+      return;
+    }
+    if (child.childCount > 0) {
+      const res = stripCodeBlockBracketsInFragment(child.content, schema);
+      if (res.changed) {
+        changed = true;
+        children.push(child.copy(res.fragment));
+        return;
+      }
+    }
+    children.push(child);
+  });
+  return changed
+    ? { fragment: Fragment.fromArray(children), changed: true }
+    : { fragment, changed: false };
 }
 
 function countLines(text: string) {
@@ -70,11 +162,40 @@ function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps) {
     editor.storage as {
       codeBlock?: {
         defaultLanguage?: string;
+        pageKey?: string;
         onSetPageDefaultLanguage?: ((lang: string) => void) | null;
       };
     }
   )?.codeBlock;
-  const pageDefaultLang = codeStorage?.defaultLanguage || "plaintext";
+  const storageDefaultLang = codeStorage?.defaultLanguage || "plaintext";
+  const [pageDefaultLang, setPageDefaultLang] = useState(storageDefaultLang);
+  const [, setStorageSyncTick] = useState(0);
+
+  useEffect(() => {
+    setPageDefaultLang(storageDefaultLang);
+  }, [storageDefaultLang]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onDefaultChange = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ pageKey?: string; lang?: string }>).detail;
+      if (
+        detail?.pageKey &&
+        codeStorage?.pageKey &&
+        detail.pageKey !== codeStorage.pageKey
+      ) {
+        return;
+      }
+      if (typeof detail?.lang === "string") {
+        setPageDefaultLang(detail.lang || "plaintext");
+        setStorageSyncTick((t) => t + 1);
+      }
+    };
+    window.addEventListener("qingji:page-default-code-lang", onDefaultChange);
+    return () => {
+      window.removeEventListener("qingji:page-default-code-lang", onDefaultChange);
+    };
+  }, [codeStorage]);
 
   useEffect(() => () => clearTimeout(timerRef.current), []);
 
@@ -238,6 +359,7 @@ export const QNoteCodeBlock = Node.create({
   addStorage() {
     return {
       defaultLanguage: "plaintext",
+      pageKey: "",
       onSetPageDefaultLanguage: null as ((lang: string) => void) | null,
     };
   },
@@ -282,14 +404,16 @@ export const QNoteCodeBlock = Node.create({
       typeof (token as { lang?: string }).lang === "string"
         ? (token as { lang?: string }).lang!.trim().split(/\s+/)[0] || ""
         : "";
-    const text =
+    const rawText =
       typeof (token as { text?: string }).text === "string"
         ? (token as { text?: string }).text!
         : "";
+    const text = stripCodeBlockWrapperBrackets(rawText, rawLang);
+    const defaultLang = this?.storage?.defaultLanguage || "plaintext";
     return {
       type: "codeBlock",
       attrs: {
-        language: rawLang || "plaintext",
+        language: rawLang || defaultLang,
         showLineNumbers: false,
       },
       content: text ? [{ type: "text", text }] : [],
@@ -313,15 +437,21 @@ export const QNoteCodeBlock = Node.create({
         (attributes?: { language?: string }) =>
         ({ commands }) =>
           commands.setNode(this.name, {
-            language: this.storage.defaultLanguage || "plaintext",
             ...attributes,
+            language:
+              attributes?.language ||
+              this.storage.defaultLanguage ||
+              "plaintext",
           }),
       toggleCodeBlock:
         (attributes?: { language?: string }) =>
         ({ commands }) =>
           commands.toggleNode(this.name, "paragraph", {
-            language: this.storage.defaultLanguage || "plaintext",
             ...attributes,
+            language:
+              attributes?.language ||
+              this.storage.defaultLanguage ||
+              "plaintext",
           }),
     };
   },
@@ -329,6 +459,32 @@ export const QNoteCodeBlock = Node.create({
   addKeyboardShortcuts() {
     return {
       "Mod-Alt-c": () => this.editor.commands.toggleCodeBlock(),
+      Enter: () => {
+        const { empty, $anchor } = this.editor.state.selection;
+        if (
+          !empty ||
+          $anchor.parent.type.name !== "paragraph" ||
+          $anchor.parentOffset !== $anchor.parent.content.size
+        ) {
+          return false;
+        }
+        const match = /^```([a-zA-Z0-9_-]*)$/.exec(
+          $anchor.parent.textContent,
+        );
+        if (!match) return false;
+        const language =
+          match[1] || this.storage.defaultLanguage || "plaintext";
+        const from = $anchor.before();
+        const to = $anchor.after();
+        return this.editor
+          .chain()
+          .command(({ tr }) => {
+            tr.replaceWith(from, to, this.type.create({ language }));
+            return true;
+          })
+          .setTextSelection(from + 1)
+          .run();
+      },
       Backspace: () => {
         const { empty, $anchor } = this.editor.state.selection;
         if (!empty || $anchor.parent.type.name !== this.name) return false;
@@ -355,6 +511,24 @@ export const QNoteCodeBlock = Node.create({
         getAttributes: (match) => ({
           language: match[1] || this.storage.defaultLanguage || "plaintext",
         }),
+      }),
+    ];
+  },
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: new PluginKey("qnote-code-block-strip-brackets"),
+        props: {
+          transformPasted: (slice, view) => {
+            const res = stripCodeBlockBracketsInFragment(
+              slice.content,
+              view.state.schema,
+            );
+            if (!res.changed) return slice;
+            return new Slice(res.fragment, slice.openStart, slice.openEnd);
+          },
+        },
       }),
     ];
   },

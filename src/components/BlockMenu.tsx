@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/core";
 import { Check, ChevronRight, GripVertical, Plus } from "lucide-react";
@@ -1216,6 +1216,13 @@ export function BlockControls({
         )}
 
       {menuOpen && selectedBlock && (
+        <BlockMenuViewportClamp
+          menuRef={menuRef}
+          baseTop={selectedBlock.top + 28}
+          baseLeft={Math.max(0, selectedBlock.left)}
+        />
+      )}
+      {menuOpen && selectedBlock && (
         <div
           ref={menuRef}
           className="qj-block-menu-wrap"
@@ -1558,4 +1565,50 @@ export function BlockControls({
       )}
     </>
   );
+}
+
+function BlockMenuViewportClamp({
+  menuRef,
+  baseTop,
+  baseLeft,
+}: {
+  menuRef: React.RefObject<HTMLDivElement | null>;
+  baseTop: number;
+  baseLeft: number;
+}) {
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const clamp = () => {
+      el.style.top = `${baseTop}px`;
+      el.style.left = `${baseLeft}px`;
+      const mainMenu = el.querySelector<HTMLElement>(".qj-context-menu");
+      const maxH = Math.max(120, window.innerHeight - 16);
+      if (mainMenu) {
+        mainMenu.style.maxHeight = `${maxH}px`;
+        mainMenu.style.overflowY = "auto";
+      }
+      const rect = el.getBoundingClientRect();
+      let nextTop = baseTop;
+      let nextLeft = baseLeft;
+      if (rect.bottom > window.innerHeight - 8) {
+        nextTop -= rect.bottom - (window.innerHeight - 8);
+      }
+      if (rect.top + (nextTop - baseTop) < 8) {
+        nextTop += 8 - (rect.top + (nextTop - baseTop));
+      }
+      if (rect.right > window.innerWidth - 8) {
+        nextLeft -= rect.right - (window.innerWidth - 8);
+      }
+      if (rect.left + (nextLeft - baseLeft) < 8) {
+        nextLeft += 8 - (rect.left + (nextLeft - baseLeft));
+      }
+      el.style.top = `${nextTop}px`;
+      el.style.left = `${nextLeft}px`;
+    };
+    clamp();
+    window.addEventListener("resize", clamp);
+    return () => window.removeEventListener("resize", clamp);
+  }, [menuRef, baseTop, baseLeft]);
+  return null;
 }

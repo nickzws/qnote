@@ -434,6 +434,213 @@ fn import_image_file(root: String, path: String, source: String) -> Result<Strin
         .unwrap_or("image");
     save_image_bytes(&root, &note, stem, &extension, &bytes)
 }
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportSourceFile {
+    abs_path: String,
+    source_dir: String,
+    rel_path: String,
+    ext: String,
+    text: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportSkippedFile {
+    rel_path: String,
+    reason: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportScanResult {
+    files: Vec<ImportSourceFile>,
+    skipped: Vec<ImportSkippedFile>,
+}
+
+fn is_supported_import_ext(ext: &str) -> bool {
+    matches!(ext, "md" | "markdown" | "qn")
+}
+
+fn is_image_ext(ext: &str) -> bool {
+    matches!(ext, "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg")
+}
+
+fn collect_import_file(
+    file_path: &Path,
+    rel_path: String,
+    from_dir: bool,
+    out: &mut ImportScanResult,
+) {
+    let ext = file_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !is_supported_import_ext(&ext) {
+        if !(from_dir && is_image_ext(&ext)) {
+            out.skipped.push(ImportSkippedFile {
+                rel_path,
+                reason: "仅支持 .md、.markdown 或 .qn 文件".into(),
+            });
+        }
+        return;
+    }
+    const MAX_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
+    let Ok(meta) = fs::metadata(file_path) else {
+        out.skipped.push(ImportSkippedFile {
+            rel_path,
+            reason: "无法读取文件信息".into(),
+        });
+        return;
+    };
+    if meta.len() > MAX_IMPORT_BYTES {
+        out.skipped.push(ImportSkippedFile {
+            rel_path,
+            reason: "文件超过 16MB 限制".into(),
+        });
+        return;
+    }
+    let Ok(text) = fs::read_to_string(file_path) else {
+        out.skipped.push(ImportSkippedFile {
+            rel_path,
+            reason: "文件不是有效的 UTF-8 文本".into(),
+        });
+        return;
+    };
+    let source_dir = file_path
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    out.files.push(ImportSourceFile {
+        abs_path: file_path.to_string_lossy().to_string(),
+        source_dir,
+        rel_path: rel_path.replace('\\', "/"),
+        ext,
+        text,
+    });
+}
+
+fn walk_import_dir(dir: &Path, rel_prefix: &str, out: &mut ImportScanResult) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut items: Vec<_> = entries.flatten().collect();
+    items.sort_by_key(|e| e.file_name());
+    for entry in items {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || name == "node_modules" {
+            continue;
+        }
+        let path = entry.path();
+        let rel = if rel_prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel_prefix}/{name}")
+        };
+        if path.is_dir() {
+            walk_import_dir(&path, &rel, out);
+        } else if path.is_file() {
+            collect_import_file(&path, rel, true, out);
+        }
+    }
+}
+
+#[tauri::command]
+async fn scan_import_sources(paths: Vec<String>) -> Result<ImportScanResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut result = ImportScanResult {
+            files: Vec::new(),
+            skipped: Vec::new(),
+        };
+        for raw in paths {
+            let p = PathBuf::from(&raw);
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&raw)
+                .to_string();
+            if p.is_dir() {
+                walk_import_dir(&p, &name, &mut result);
+            } else if p.is_file() {
+                collect_import_file(&p, name, false, &mut result);
+            }
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|e| format!("扫描导入文件失败：{e}"))?
+}
+
+fn decode_percent_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[tauri::command]
+async fn import_markdown_image(
+    root: String,
+    path: String,
+    source_dir: String,
+    ref_path: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = ref_path.trim();
+        let cleaned = if let Ok(parsed) = url::Url::parse(trimmed) {
+            if parsed.scheme() == "file" {
+                parsed
+                    .to_file_path()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| trimmed.to_string())
+            } else {
+                return Err("非本地图片路径".into());
+            }
+        } else {
+            decode_percent_path(trimmed)
+        };
+        let candidate = PathBuf::from(&cleaned);
+        let resolved = if candidate.is_absolute() && candidate.is_file() {
+            candidate
+        } else {
+            let base = Path::new(&source_dir);
+            let direct = base.join(&cleaned);
+            if direct.is_file() {
+                direct
+            } else if let Some(file_name) = candidate.file_name() {
+                ["assets", "images", "attachments", "media"]
+                    .iter()
+                    .map(|sub| base.join(sub).join(file_name))
+                    .find(|p| p.is_file())
+                    .unwrap_or(direct)
+            } else {
+                direct
+            }
+        };
+        if !resolved.is_file() {
+            return Err(format!("找不到本地图片：{cleaned}"));
+        }
+        import_image_file(root, path, resolved.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("迁移本地图片失败：{e}"))?
+}
 #[tauri::command]
 async fn download_image_asset(root: String, path: String, url: String) -> Result<String, String> {
     const LIMIT: usize = 16 * 1024 * 1024;
@@ -2848,7 +3055,7 @@ async fn trash_note(
     path: String,
     expected_revision: String,
     lock: State<'_, FileLock>,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let lock = Arc::clone(&lock.0);
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = lock.lock().map_err(|_| "文件锁不可用".to_string())?;
@@ -2857,27 +3064,133 @@ async fn trash_note(
     .await
     .map_err(|e| format!("操作失败：{e}"))?
 }
-fn trash_file(root: &str, path: &str, expected_revision: &str) -> Result<(), String> {
-    let file = existing_file(&root_path(root)?, path)?;
-    if !is_note_ext(file.extension().and_then(|v| v.to_str()).unwrap_or("")) {
-        return Err("只能删除笔记文件".into());
+
+fn extract_referenced_asset_names(content: &str) -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    let needle = "assets/";
+    let mut rest = content;
+    while let Some(idx) = rest.find(needle) {
+        let after = &rest[idx + needle.len()..];
+        let end = after
+            .find(|c: char| {
+                matches!(
+                    c,
+                    '"' | '\'' | ')' | '\r' | '\n' | '\t' | '<' | '>' | '?' | '#'
+                )
+            })
+            .unwrap_or(after.len());
+        let raw = after[..end].trim();
+        if !raw.is_empty() {
+            let decoded = percent_encoding::percent_decode_str(raw)
+                .decode_utf8_lossy()
+                .to_string();
+            let clean = decoded.trim_start_matches("./").trim_start_matches('/');
+            if !clean.is_empty() && !clean.contains('/') && !clean.contains('\\') && clean != ".." {
+                names.insert(clean.to_string());
+            }
+        }
+        rest = &after[end..];
     }
-    if file_revision(&file)? != expected_revision {
-        return Err("文件已被外部修改，未删除。请先重新打开。".into());
-    }
+    names
+}
+
+fn trash_or_remove_path(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         use objc2_foundation::{NSFileManager, NSString, NSURL};
-        let name = file.to_str().ok_or("文件路径不是有效的 UTF-8")?;
+        let name = path.to_str().ok_or("文件路径不是有效的 UTF-8")?;
         let url = NSURL::fileURLWithPath(&NSString::from_str(name));
         NSFileManager::defaultManager()
             .trashItemAtURL_resultingItemURL_error(&url, None)
             .map_err(|e| format!("无法移入废纸篓：{e}"))?;
         Ok(())
     }
-    // Windows / Linux 没有可以稳定调用的系统废纸篓：直接从磁盘删除。
     #[cfg(not(target_os = "macos"))]
-    remove_file_permanently(&file).map_err(|e| format!("无法删除笔记：{e}"))
+    remove_file_permanently(path).map_err(|e| format!("无法删除文件：{e}"))
+}
+
+fn trash_file(root: &str, path: &str, expected_revision: &str) -> Result<Vec<String>, String> {
+    let root_dir = root_path(root)?;
+    let file = existing_file(&root_dir, path)?;
+    if !is_note_ext(file.extension().and_then(|v| v.to_str()).unwrap_or("")) {
+        return Err("只能删除笔记文件".into());
+    }
+    if file_revision(&file)? != expected_revision {
+        return Err("文件已被外部修改，未删除。请先重新打开。".into());
+    }
+    let deleted_content = fs::read_to_string(&file).unwrap_or_default();
+    let candidate_assets = extract_referenced_asset_names(&deleted_content);
+    trash_or_remove_path(&file)?;
+
+    let mut trashed_assets = Vec::new();
+    if candidate_assets.is_empty() {
+        return Ok(trashed_assets);
+    }
+    let Some(parent_dir) = file.parent() else {
+        return Ok(trashed_assets);
+    };
+    let assets_dir = parent_dir.join("assets");
+    if !assets_dir.is_dir() {
+        return Ok(trashed_assets);
+    }
+
+    let mut still_referenced = std::collections::HashSet::new();
+    if let Ok(entries) = fs::read_dir(parent_dir) {
+        for entry in entries.flatten() {
+            let sibling = entry.path();
+            if !sibling.is_file() {
+                continue;
+            }
+            let ext = sibling
+                .extension()
+                .and_then(|v| v.to_str())
+                .unwrap_or("");
+            if !is_note_ext(ext) {
+                continue;
+            }
+            if let Ok(sibling_content) = fs::read_to_string(&sibling) {
+                for name in extract_referenced_asset_names(&sibling_content) {
+                    still_referenced.insert(name);
+                }
+            }
+        }
+    }
+
+    let rel_parent = parent_dir
+        .strip_prefix(&root_dir)
+        .ok()
+        .map(|p| {
+            p.components()
+                .filter_map(|c| c.as_os_str().to_str())
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .unwrap_or_default();
+
+    for asset_name in candidate_assets {
+        if still_referenced.contains(&asset_name) {
+            continue;
+        }
+        let asset_file = assets_dir.join(&asset_name);
+        if !asset_file.is_file() {
+            continue;
+        }
+        if let Ok(canonical) = fs::canonicalize(&asset_file) {
+            if !canonical.starts_with(&root_dir) {
+                continue;
+            }
+        }
+        if trash_or_remove_path(&asset_file).is_ok() {
+            let rel = if rel_parent.is_empty() {
+                format!("assets/{asset_name}")
+            } else {
+                format!("{rel_parent}/assets/{asset_name}")
+            };
+            trashed_assets.push(rel);
+        }
+    }
+
+    Ok(trashed_assets)
 }
 
 /// 直接删除文件。Windows 上只读属性会让删除失败，清掉属性后重试一次。
@@ -3393,6 +3706,8 @@ pub fn run() {
             read_note,
             read_asset,
             import_image,
+            scan_import_sources,
+            import_markdown_image,
             download_image_asset,
             create_note,
             create_subpage,

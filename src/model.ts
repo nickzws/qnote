@@ -1,4 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
+import type { Schema } from "@tiptap/pm/model";
 import type { NoteAnnotation } from "./annotations";
 
 export type EditorStyle = "default" | "compact";
@@ -163,14 +164,41 @@ const SCHEMA_DEFAULT_ATTR_VALUES: Record<string, unknown> = {
   colspan: 1,
   rowspan: 1,
   rel: "noopener noreferrer nofollow",
+  target: "_blank",
   start: 1,
 };
 
-function isSchemaDefaultAttr(attrKey: string, value: unknown): boolean {
+const NODE_OR_MARK_DEFAULT_ATTRS: Record<string, Record<string, unknown>> = {
+  codeBlock: { language: "plaintext" },
+  callout: { kind: "note" },
+  memoryTape: { mode: "cover", color: "cream", seed: 7 },
+  underline: { style: "solid", thickness: "normal" },
+  outlineList: { variant: "outline", arrowSide: "right" },
+  columnGroup: { columns: 2 },
+  todoProgressBar: { title: "本节任务进度", scope: "section" },
+  tabPanel: { label: "标签 1" },
+  annotation: { color: "crimson" },
+};
+
+function isSchemaDefaultAttr(
+  nodeOrMarkType: string | undefined,
+  attrKey: string,
+  value: unknown,
+): boolean {
   if (isDefaultAttrValue(value)) return true;
-  return (
+  if (
     Object.prototype.hasOwnProperty.call(SCHEMA_DEFAULT_ATTR_VALUES, attrKey) &&
     SCHEMA_DEFAULT_ATTR_VALUES[attrKey] === value
+  ) {
+    return true;
+  }
+  const typedDefaults = nodeOrMarkType
+    ? NODE_OR_MARK_DEFAULT_ATTRS[nodeOrMarkType]
+    : undefined;
+  return Boolean(
+    typedDefaults &&
+      Object.prototype.hasOwnProperty.call(typedDefaults, attrKey) &&
+      typedDefaults[attrKey] === value,
   );
 }
 
@@ -182,10 +210,12 @@ function sortRecord(value: Record<string, unknown>): Record<string, unknown> {
 
 function canonicalizeNode(value: unknown): unknown {
   if (Array.isArray(value)) {
-    return coalesceCanonicalText(value.map(canonicalizeNode));
+    return expandParagraphImages(coalesceCanonicalText(value.map(canonicalizeNode)));
   }
   if (!value || typeof value !== "object") return value;
   const source = value as Record<string, unknown>;
+  const nodeOrMarkType =
+    typeof source.type === "string" ? source.type : undefined;
   const out: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(source)) {
     if (key === "attrs" && raw && typeof raw === "object" && !Array.isArray(raw)) {
@@ -193,8 +223,14 @@ function canonicalizeNode(value: unknown): unknown {
       for (const [attrKey, attrValue] of Object.entries(
         raw as Record<string, unknown>,
       )) {
-        // ProseMirror 会补全 schema 默认值，序列化时多出来的默认值不算改动
-        if (isSchemaDefaultAttr(attrKey, attrValue)) continue;
+        // ProseMirror 会补全 schema 默认值，序列化时多出来的默认值或空字符串/tight 不算改动
+        if (
+          attrValue === "" ||
+          attrKey === "tight" ||
+          isSchemaDefaultAttr(nodeOrMarkType, attrKey, attrValue)
+        ) {
+          continue;
+        }
         attrs[attrKey] = canonicalizeNode(attrValue);
       }
       if (Object.keys(attrs).length > 0) out.attrs = sortRecord(attrs);
@@ -211,7 +247,9 @@ function canonicalizeNode(value: unknown): unknown {
       continue;
     }
     if (key === "content" && Array.isArray(raw)) {
-      const children = coalesceCanonicalText(raw.map(canonicalizeNode));
+      const children = expandParagraphImages(
+        coalesceCanonicalText(raw.map(canonicalizeNode)),
+      );
       if (children.length > 0) out.content = children;
       continue;
     }
@@ -283,7 +321,9 @@ export function isEquivalentDocumentContent(a: string, b: string): boolean {
     stripTrailingBlank(right);
     return JSON.stringify(left) === JSON.stringify(right);
   } catch {
-    return false;
+    return (
+      a.replace(/\r\n/g, "\n").trimEnd() === b.replace(/\r\n/g, "\n").trimEnd()
+    );
   }
 }
 
@@ -344,14 +384,70 @@ function coalesceAdjacentTextNodes(items: unknown[]): unknown[] {
 }
 
 /** Checks that editor normalization has not removed any stored content. */
+function expandParagraphImages(items: unknown[]): unknown[] {
+  const out: unknown[] = [];
+  for (const item of items) {
+    if (
+      item &&
+      typeof item === "object" &&
+      !Array.isArray(item) &&
+      (item as Record<string, unknown>).type === "paragraph" &&
+      Array.isArray((item as Record<string, unknown>).content)
+    ) {
+      const children = (item as Record<string, unknown>).content as unknown[];
+      if (
+        children.some(
+          (c) =>
+            c &&
+            typeof c === "object" &&
+            !Array.isArray(c) &&
+            (c as Record<string, unknown>).type === "image",
+        )
+      ) {
+        let textBuf: unknown[] = [];
+        const flushText = () => {
+          if (textBuf.length > 0) {
+            out.push({
+              ...(item as Record<string, unknown>),
+              content: textBuf,
+            });
+            textBuf = [];
+          }
+        };
+        for (const c of children) {
+          if (
+            c &&
+            typeof c === "object" &&
+            !Array.isArray(c) &&
+            (c as Record<string, unknown>).type === "image"
+          ) {
+            flushText();
+            out.push(c);
+          } else {
+            textBuf.push(c);
+          }
+        }
+        flushText();
+        continue;
+      }
+    }
+    out.push(item);
+  }
+  return out;
+}
+
 export function preservesOriginal(
   original: unknown,
   normalized: unknown,
 ): boolean {
   if (Array.isArray(original)) {
     if (!Array.isArray(normalized)) return false;
-    const origCoalesced = coalesceAdjacentTextNodes(original);
-    const normCoalesced = coalesceAdjacentTextNodes(normalized);
+    const origCoalesced = expandParagraphImages(
+      coalesceAdjacentTextNodes(original),
+    );
+    const normCoalesced = expandParagraphImages(
+      coalesceAdjacentTextNodes(normalized),
+    );
     return (
       origCoalesced.length === normCoalesced.length &&
       origCoalesced.every((item, index) =>
@@ -368,9 +464,16 @@ export function preservesOriginal(
       return false;
     const current = normalized as Record<string, unknown>;
     return Object.entries(original).every(([key, value]) => {
-      // Allow ProseMirror to omit harmless empty arrays/objects or null defaults
-      if (value === null || value === undefined) {
-        return !Object.prototype.hasOwnProperty.call(current, key) || current[key] == null;
+      // Allow ProseMirror to omit harmless empty arrays/objects/strings or null defaults
+      if (value === null || value === undefined || value === "") {
+        return (
+          !Object.prototype.hasOwnProperty.call(current, key) ||
+          current[key] == null ||
+          current[key] === ""
+        );
+      }
+      if (key === "tight" && typeof value === "boolean") {
+        return true;
       }
       if (
         (key === "content" || key === "marks") &&
@@ -405,4 +508,71 @@ export function preservesOriginal(
     });
   }
   return original === normalized;
+}
+
+const HARMLESS_IGNORED_ATTRS = new Set(["tight"]);
+
+/**
+ * 检查文档 JSON 是否包含当前编辑器 schema 无法识别的节点类型、Mark 类型或未知非空属性。
+ * 相比逐节点结构比对，能避免 Markdown 导入/规整（如列表内图片拆分、默认属性补齐）导致的误报。
+ */
+export function hasUnsupportedSchemaContent(
+  doc: unknown,
+  schema: Schema,
+): boolean {
+  const checkNode = (node: unknown): boolean => {
+    if (!node || typeof node !== "object" || Array.isArray(node)) return false;
+    const rec = node as Record<string, unknown>;
+    const typeName = typeof rec.type === "string" ? rec.type : "";
+    if (!typeName) return true;
+    const nodeType = schema.nodes[typeName];
+    if (!nodeType) return true;
+
+    if (rec.attrs && typeof rec.attrs === "object" && !Array.isArray(rec.attrs)) {
+      const allowedAttrs = nodeType.spec.attrs || {};
+      for (const [key, val] of Object.entries(
+        rec.attrs as Record<string, unknown>,
+      )) {
+        if (val === null || val === undefined || val === "") continue;
+        if (HARMLESS_IGNORED_ATTRS.has(key)) continue;
+        if (!Object.prototype.hasOwnProperty.call(allowedAttrs, key)) {
+          return true;
+        }
+      }
+    }
+
+    if (Array.isArray(rec.marks)) {
+      for (const m of rec.marks) {
+        if (!m || typeof m !== "object" || Array.isArray(m)) return true;
+        const mRec = m as Record<string, unknown>;
+        const markName = typeof mRec.type === "string" ? mRec.type : "";
+        const markType = markName ? schema.marks[markName] : undefined;
+        if (!markType) return true;
+        if (
+          mRec.attrs &&
+          typeof mRec.attrs === "object" &&
+          !Array.isArray(mRec.attrs)
+        ) {
+          const allowedMarkAttrs = markType.spec.attrs || {};
+          for (const [key, val] of Object.entries(
+            mRec.attrs as Record<string, unknown>,
+          )) {
+            if (val === null || val === undefined || val === "") continue;
+            if (!Object.prototype.hasOwnProperty.call(allowedMarkAttrs, key)) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(rec.content)) {
+      for (const child of rec.content) {
+        if (checkNode(child)) return true;
+      }
+    }
+    return false;
+  };
+
+  return checkNode(doc);
 }

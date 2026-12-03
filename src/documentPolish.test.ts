@@ -19,7 +19,12 @@ const schema = new Schema({
     text: { group: "inline" },
     hardBreak: { inline: true, group: "inline" },
     image: { inline: true, group: "inline", attrs: { src: { default: "" } } },
-    codeBlock: { content: "text*", group: "block", marks: "" },
+    codeBlock: {
+      content: "text*",
+      group: "block",
+      marks: "",
+      attrs: { language: { default: "plaintext" } },
+    },
     blockquote: { content: "block+", group: "block" },
     bulletList: { content: "listItem+", group: "block" },
     orderedList: {
@@ -266,5 +271,24 @@ describe("polishDocument", () => {
     expect(cleanedCell.childCount).toBe(1);
     expect(cleanedCell.textContent).toBe("内容");
     expect(result.counts.emptyParagraphs).toBe(3);
+  });
+
+  it("清理非 JSON 代码块首尾独立中括号行并保留 JSON 数组", () => {
+    const bashCode = schema.nodes.codeBlock.create(
+      { language: "bash" },
+      text("[\nkubectl describe pod POD_NAME\n]"),
+    );
+    const jsonCode = schema.nodes.codeBlock.create(
+      { language: "json" },
+      text('[\n  {"a": 1}\n]'),
+    );
+    const result = polishDocument(
+      doc(bashCode, jsonCode),
+      schema,
+      options(["codeBlockBrackets"]),
+    );
+    expect(result.doc.child(0).textContent).toBe("kubectl describe pod POD_NAME");
+    expect(result.doc.child(1).textContent).toBe('[\n  {"a": 1}\n]');
+    expect(result.counts.codeBlockBrackets).toBe(1);
   });
 });

@@ -65,6 +65,7 @@ import {
   Tag,
   Trash2,
   Type,
+  Upload,
   Wand2,
   X,
   type LucideIcon,
@@ -75,6 +76,12 @@ import {
   saveTapeSettings,
   useTapeSettings,
 } from "./tapeSettings";
+import {
+  VIEW_HIDE_STYLE_OPTIONS,
+  VIEW_MEMORY_SCOPE_OPTIONS,
+  saveViewFilterPrefs,
+  useViewFilterPrefs,
+} from "./viewFilterSettings";
 import {
   ANNOTATION_MODE_OPTIONS,
   useAnnotationMode,
@@ -322,6 +329,11 @@ const QADropboxModal = lazy(() =>
     default: m.QADropboxModal,
   })),
 );
+const ImportModal = lazy(() =>
+  import("./components/ImportModal").then((m) => ({
+    default: m.ImportModal,
+  })),
+);
 import {
   appendQABlocksToQNoteDoc,
   encodeMarkdownAsQNoteDocument,
@@ -334,6 +346,7 @@ import {
 } from "./noteConversion";
 import { isAndroidWebPreview } from "./android/mockStorage";
 import { installContextMenuGuard } from "./contextMenuGuard";
+import { AdaptiveFixedMenu } from "./components/AdaptiveFixedMenu";
 import "./style.css";
 import "./openArtifactDesktop.css";
 
@@ -427,20 +440,6 @@ const SECTION_TITLES: Record<string, { title: string; desc: string }> = {
   shortcuts: { title: "快捷键", desc: "高频操作，一触即达。" },
   about: { title: "关于 QNote", desc: "版本、笔记库与数据导出。" },
 };
-/** 右键菜单按实际尺寸贴边夹紧，靠近屏幕边缘时不会被裁掉 */
-function clampMenuPosition(
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-) {
-  const maxX = Math.max(8, window.innerWidth - width - 8);
-  const maxY = Math.max(8, window.innerHeight - height - 8);
-  return {
-    x: Math.max(8, Math.min(x, maxX)),
-    y: Math.max(8, Math.min(y, maxY)),
-  };
-}
 /** 快捷键在非 Mac 平台显示 Ctrl / Alt，避免只给一套 macOS 符号 */
 function displayShortcutKey(keyName: string): string {
   if (IS_MAC) return keyName;
@@ -617,6 +616,7 @@ export function App() {
   const [status, setStatus] = useState<SaveState>("已保存");
   const statusRef = useRef<SaveState>("已保存");
   const tapeSettings = useTapeSettings();
+  const viewFilterPrefs = useViewFilterPrefs();
   const [annotationMode, setAnnotationMode] = useAnnotationMode();
   const [editorStyle, setEditorStyle] = useState<EditorStyle>(
     readEditorStyle(localStorage.getItem(editorStyleKey)),
@@ -938,6 +938,11 @@ export function App() {
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [qaDropboxOpen, setQaDropboxOpen] = useState(false);
+  const [importModal, setImportModal] = useState<{
+    open: boolean;
+    targetFolder: string;
+    droppedPaths?: string[];
+  }>({ open: false, targetFolder: "" });
   const [searchScope, setSearchScope] = useState<SearchScope>("all");
   const [error, setError] = useState("");
   const desktopSyncStatus = useSyncStatus();
@@ -1665,12 +1670,17 @@ export function App() {
       const affectedFolders = new Set<string>();
       for (const target of targets) {
         const latest = await readNote(false, root, target.path);
-        await invoke("trash_note", {
+        const trashedAssets = await invoke<string[]>("trash_note", {
           root,
           path: target.path,
           expectedRevision: latest.revision,
         });
-        recordDeletedNote(root, target.path);
+        recordDeletedNotes(
+          root,
+          Array.isArray(trashedAssets)
+            ? [target.path, ...trashedAssets]
+            : [target.path],
+        );
         removeNoteMeta(root, target.path);
         affectedFolders.add(target.folder);
       }
@@ -4220,12 +4230,22 @@ export function App() {
     setFolderError("");
     try {
       await invoke("trash_folder", { root, path: trashingFolder });
-      // 文件夹里的笔记也要传播删除：按同步清单取出该目录下已同步的笔记
+      // 文件夹里的笔记也要传播删除：同时从同步清单与当前笔记列表收集该目录下的路径
       {
-        const synced = Object.keys(loadSyncManifest(root)).filter(
-          (p) => p === trashingFolder || p.startsWith(`${trashingFolder}/`),
-        );
-        recordDeletedNotes(root, synced);
+        const folderPrefix = `${trashingFolder.replace(/\\/g, "/").replace(/\/+$/, "")}/`;
+        const folderClean = folderPrefix.slice(0, -1);
+        const candidates = new Set<string>();
+        for (const p of Object.keys(loadSyncManifest(root))) {
+          if (p === folderClean || p.startsWith(folderPrefix)) {
+            candidates.add(p);
+          }
+        }
+        for (const n of notes) {
+          if (n.path === folderClean || n.path.startsWith(folderPrefix)) {
+            candidates.add(n.path);
+          }
+        }
+        recordDeletedNotes(root, Array.from(candidates));
       }
       setPageReturnStack((stack) =>
         stack.filter(
@@ -4257,12 +4277,17 @@ export function App() {
     setFolderError("");
     try {
       const latest = await readNote(false, root, trashingNote.path);
-      await invoke("trash_note", {
+      const trashedAssets = await invoke<string[]>("trash_note", {
         root,
         path: trashingNote.path,
         expectedRevision: latest.revision,
       });
-      recordDeletedNote(root, trashingNote.path);
+      recordDeletedNotes(
+        root,
+        Array.isArray(trashedAssets)
+          ? [trashingNote.path, ...trashedAssets]
+          : [trashingNote.path],
+      );
       removeNoteMeta(root, trashingNote.path);
       if (selected?.path === trashingNote.path) {
         setSelected(null);
@@ -4590,7 +4615,8 @@ export function App() {
                     setNoteContextMenu(null);
                     setFolderContextMenu({
                       folder: f,
-                      ...clampMenuPosition(e.clientX, e.clientY, 200, 210),
+                      x: e.clientX,
+                      y: e.clientY,
                     });
                   }}
                 >
@@ -4793,7 +4819,8 @@ export function App() {
                     setFolderContextMenu(null);
                     setNoteContextMenu({
                       note: n,
-                      ...clampMenuPosition(e.clientX, e.clientY, 210, 252),
+                      x: e.clientX,
+                      y: e.clientY,
                     });
                   }}
                   disabled={status !== "已保存" || busy}
@@ -4914,7 +4941,8 @@ export function App() {
                   setNoteContextMenu(null);
                   setTabContextMenu({
                     tab: item,
-                    ...clampMenuPosition(event.clientX, event.clientY, 196, 185),
+                    x: event.clientX,
+                    y: event.clientY,
                   });
                 }}
               >
@@ -4974,7 +5002,8 @@ export function App() {
                 setNoteContextMenu(null);
                 setTabContextMenu({
                   tab: item,
-                  ...clampMenuPosition(e.clientX, e.clientY, 196, 250),
+                  x: e.clientX,
+                  y: e.clientY,
                 });
               }}
             >
@@ -5518,7 +5547,10 @@ export function App() {
                         type="button"
                         className={
                           "note tree-root-btn " +
-                          (viewMode === "home" ? "active " : "") +
+                          ((viewMode === "directory" && folder === "") ||
+                          viewMode === "home"
+                            ? "active "
+                            : "") +
                           (treeDrop?.key === "root" ? "is-drop-target " : "")
                         }
                         disabled={status !== "已保存" || busy}
@@ -5527,12 +5559,7 @@ export function App() {
                         data-tree-drop-label="根目录"
                         onClick={() => {
                           if (suppressTreeClickRef.current) return;
-                          selectionRequest.current++;
-                          setDetailOrigin(null);
-                          setFolder("");
-                          setSelected(null);
-                          setData(null);
-                          setViewMode("home");
+                          openFolderTab("");
                         }}
                         onContextMenu={(e) => {
                           if (android !== false || !root) return;
@@ -5572,6 +5599,9 @@ export function App() {
                   }}
                   onNewQaNote={() => openCreateDialog(folder, "qa")}
                   onOpenQADropbox={() => setQaDropboxOpen(true)}
+                  onImport={() =>
+                    setImportModal({ open: true, targetFolder: folder || "" })
+                  }
                   onNewFolder={() => {
                     selectionRequest.current++;
                     setCreationError("");
@@ -6705,6 +6735,80 @@ export function App() {
                         <p className="qj-settings-note">
                           左键单击永远只做一次状态切换；换色、换态与撕掉，用右键（手机长按）调出快捷气泡。
                         </p>
+                        <div className="qj-settings-subhead">
+                          清爽隐藏过滤（隐藏效果）
+                        </div>
+                        <div
+                          className="qj-segmented"
+                          role="radiogroup"
+                          aria-label="内容隐藏效果"
+                        >
+                          {VIEW_HIDE_STYLE_OPTIONS.map((option) => {
+                            const active =
+                              viewFilterPrefs.hideStyle === option.value;
+                            return (
+                              <button
+                                key={option.value}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                className={
+                                  "qj-segmented-option " +
+                                  (active ? "active" : "")
+                                }
+                                onClick={() =>
+                                  saveViewFilterPrefs({
+                                    hideStyle: option.value,
+                                  })
+                                }
+                              >
+                                <span className="qj-segmented-label">
+                                  {option.label}
+                                </span>
+                                <span className="qj-segmented-desc">
+                                  {option.desc}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="qj-settings-subhead">
+                          清爽隐藏过滤（记忆方式）
+                        </div>
+                        <div
+                          className="qj-segmented"
+                          role="radiogroup"
+                          aria-label="隐藏状态记忆方式"
+                        >
+                          {VIEW_MEMORY_SCOPE_OPTIONS.map((option) => {
+                            const active =
+                              viewFilterPrefs.memoryScope === option.value;
+                            return (
+                              <button
+                                key={option.value}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                className={
+                                  "qj-segmented-option " +
+                                  (active ? "active" : "")
+                                }
+                                onClick={() =>
+                                  saveViewFilterPrefs({
+                                    memoryScope: option.value,
+                                  })
+                                }
+                              >
+                                <span className="qj-segmented-label">
+                                  {option.label}
+                                </span>
+                                <span className="qj-segmented-desc">
+                                  {option.desc}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </section>
                       <section className="qj-settings-section">
                         <div className="qj-settings-section-head">
@@ -8048,11 +8152,11 @@ export function App() {
         />
       )}
       {folderContextMenu && (
-        <div
+        <AdaptiveFixedMenu
           className="qj-folder-context-menu"
-          role="menu"
-          aria-label="文件夹操作菜单"
-          style={{ left: folderContextMenu.x, top: folderContextMenu.y }}
+          ariaLabel="文件夹操作菜单"
+          anchorX={folderContextMenu.x}
+          anchorY={folderContextMenu.y}
         >
           <button
             type="button"
@@ -8139,6 +8243,21 @@ export function App() {
             <FolderPlus size={14} />
             <span>新建文件夹</span>
           </button>
+          {android !== true && (
+            <button
+              type="button"
+              role="menuitem"
+              title="将本地 Markdown 或 .qn 笔记导入此文件夹"
+              onClick={() => {
+                const target = folderContextMenu.folder;
+                setFolderContextMenu(null);
+                setImportModal({ open: true, targetFolder: target });
+              }}
+            >
+              <Upload size={14} />
+              <span>导入笔记到此处…</span>
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"
@@ -8173,14 +8292,14 @@ export function App() {
             <Trash2 size={14} />
             <span>{trashCopy().menu}</span>
           </button>
-        </div>
+        </AdaptiveFixedMenu>
       )}
       {noteContextMenu && (
-        <div
+        <AdaptiveFixedMenu
           className="qj-folder-context-menu"
-          role="menu"
-          aria-label="文件操作菜单"
-          style={{ left: noteContextMenu.x, top: noteContextMenu.y }}
+          ariaLabel="文件操作菜单"
+          anchorX={noteContextMenu.x}
+          anchorY={noteContextMenu.y}
         >
           <button
             type="button"
@@ -8333,7 +8452,7 @@ export function App() {
                 : trashCopy().menu}
             </span>
           </button>
-        </div>
+        </AdaptiveFixedMenu>
       )}
       {tabContextMenu &&
         (() => {
@@ -8341,11 +8460,11 @@ export function App() {
             tabKey(tabContextMenu.tab),
           );
           return (
-            <div
+            <AdaptiveFixedMenu
               className="qj-folder-context-menu"
-              role="menu"
-              aria-label="标签页操作菜单"
-              style={{ left: tabContextMenu.x, top: tabContextMenu.y }}
+              ariaLabel="标签页操作菜单"
+              anchorX={tabContextMenu.x}
+              anchorY={tabContextMenu.y}
             >
               <button
                 type="button"
@@ -8443,7 +8562,7 @@ export function App() {
                 <span className="qj-menu-icon-placeholder" aria-hidden="true" />
                 <span>关闭所有</span>
               </button>
-            </div>
+            </AdaptiveFixedMenu>
           );
         })()}
       {tagPicker && (
@@ -8504,6 +8623,36 @@ export function App() {
             onClose={() => setLibraryPolishOpen(false)}
             onApplied={(backup) => setLastPolishBackup(backup)}
             onChanged={() => void refresh(root, "")}
+          />
+        </Suspense>
+      )}
+      {importModal.open && root && android !== true && (
+        <Suspense fallback={null}>
+          <ImportModal
+            root={root}
+            folders={folders}
+            initialFolder={importModal.targetFolder}
+            initialDroppedPaths={importModal.droppedPaths}
+            onClose={() => setImportModal({ open: false, targetFolder: "" })}
+            onImported={(res, targetFolder) => {
+              void refresh(root, targetFolder).then(() => {
+                const firstPath = res.importedPaths[0];
+                if (firstPath) {
+                  const lastSlash = firstPath.lastIndexOf("/");
+                  const noteFolder =
+                    lastSlash >= 0 ? firstPath.slice(0, lastSlash) : "";
+                  const name = (
+                    lastSlash >= 0 ? firstPath.slice(lastSlash + 1) : firstPath
+                  ).replace(/\.(?:qn|md)$/i, "");
+                  void select({
+                    path: firstPath,
+                    name,
+                    folder: noteFolder,
+                    format: "qingji",
+                  });
+                }
+              });
+            }}
           />
         </Suspense>
       )}

@@ -3,7 +3,8 @@ import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import type { JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { Color, FontFamily, FontSize, TextStyle } from "@tiptap/extension-text-style";
-import { TaskItem, TaskList } from "@tiptap/extension-list";
+import { TaskList } from "@tiptap/extension-list";
+import Code from "@tiptap/extension-code";
 import { TableKit } from "@tiptap/extension-table";
 import { Markdown } from "@tiptap/markdown";
 import {
@@ -20,7 +21,7 @@ import {
 import { Callout } from "../Callout";
 import { BlockStyle } from "../extensions/BlockStyle";
 import { Highlight } from "../extensions/Highlight";
-import { mathFormula } from "../extensions/MathFormula";
+import { mathBlock, mathFormula } from "../extensions/MathFormula";
 import {
   MemoryTape,
   countMemoryTapes,
@@ -30,8 +31,20 @@ import { useTapeSettings } from "../tapeSettings";
 import { TapeToolbar } from "./TapeToolbar";
 import { TapeQuickMenu } from "./TapeQuickMenu";
 import { QNoteCodeBlock } from "../extensions/QNoteCodeBlock";
+import { CodeHighlight } from "../extensions/CodeHighlight";
 import { ToggleBlock } from "../extensions/ToggleBlock";
 import { Underline } from "../extensions/Underline";
+import { AnnotationMark, BlockAnnotation } from "../extensions/Annotation";
+import { TabGroup, TabPanel } from "../extensions/TabGroup";
+import { ColumnGroup, ColumnItem } from "../extensions/ColumnLayout";
+import { StepsGroup, StepItem } from "../extensions/StepsBlock";
+import { LinkBookmark } from "../extensions/LinkBookmark";
+import { OutlineItem, OutlineList } from "../extensions/OutlineList";
+import { TodoProgressBar } from "../extensions/TodoProgressBar";
+import { TaskItemDates } from "../extensions/TaskItemDates";
+import { ClipMark } from "../clipMark";
+import { ImageGrid } from "../ImageGrid";
+import { pageCards } from "../PageCards";
 import { noteImage } from "../NoteImage";
 import { renderQuestionInlineMarkdown } from "../QABlock";
 import { SelectionToolbar } from "./SelectionToolbar";
@@ -62,6 +75,24 @@ type AnswerHeading = {
 };
 
 const LEFT_WIDTH_KEY = "qingji.qa-compare-left-width.v1";
+const InlineCode = Code.extend({ excludes: "" });
+
+function collectPlainText(node: JSONContent): string {
+  if (typeof node.text === "string") return node.text;
+  if (!Array.isArray(node.content)) return "";
+  return node.content.map(collectPlainText).join("");
+}
+
+function buildPlainFallbackBlocks(blocks: JSONContent[]): JSONContent[] {
+  const out: JSONContent[] = [];
+  for (const block of blocks) {
+    const text = collectPlainText(block).trim();
+    if (text) {
+      out.push({ type: "paragraph", content: [{ type: "text", text }] });
+    }
+  }
+  return out.length > 0 ? out : [{ type: "paragraph" }];
+}
 
 function extractAnswerHeadings(blocks: JSONContent[]): AnswerHeading[] {
   const out: AnswerHeading[] = [];
@@ -84,12 +115,6 @@ function extractAnswerHeadings(blocks: JSONContent[]): AnswerHeading[] {
   };
   walk(blocks);
   return out;
-}
-
-function collectPlainText(node: JSONContent): string {
-  if (typeof node.text === "string") return node.text;
-  if (!Array.isArray(node.content)) return "";
-  return node.content.map(collectPlainText).join("");
 }
 
 export function QACompareView({
@@ -228,14 +253,24 @@ export function QACompareView({
   const syncingRef = useRef(false);
   const answerEditorRef = useRef<Editor | null>(null);
 
+  const noteFolder = useMemo(() => {
+    const idx = notePath.lastIndexOf("/");
+    return idx >= 0 ? notePath.slice(0, idx) : "";
+  }, [notePath]);
+
   const answerEditor = useEditor(
     {
       extensions: [
         StarterKit.configure({
           heading: { levels: [1, 2, 3, 4] },
           codeBlock: false,
+          code: false,
+          underline: false,
+          link: { openOnClick: false },
         }),
+        InlineCode,
         QNoteCodeBlock,
+        CodeHighlight,
         TextStyle,
         Color,
         FontSize,
@@ -243,25 +278,38 @@ export function QACompareView({
         Highlight,
         Underline,
         MemoryTape,
+        AnnotationMark,
+        BlockAnnotation,
+        ClipMark,
         BlockStyle,
         TaskList,
-        TaskItem.configure({ nested: true }),
+        TaskItemDates.configure({ nested: true }),
+        OutlineList,
+        OutlineItem,
         TableKit.configure({
           table: { resizable: false },
         }),
         Callout,
         ToggleBlock,
+        TabGroup,
+        TabPanel,
+        ColumnGroup,
+        ColumnItem,
+        StepsGroup,
+        StepItem,
+        LinkBookmark,
+        TodoProgressBar,
+        ImageGrid,
         mathFormula(),
+        mathBlock(),
         noteImage(root, notePath, android || readOnly),
+        ...pageCards(root, noteFolder, android || readOnly, () => {}),
         Markdown,
       ],
       editable: editingAnswer && !readOnly,
       content: {
         type: "doc",
-        content:
-          activeItem && activeItem.answerBlocks.length > 0
-            ? activeItem.answerBlocks
-            : [{ type: "paragraph" }],
+        content: [{ type: "paragraph" }],
       },
       onUpdate: ({ editor }) => {
         if (syncingRef.current || readOnly) return;
@@ -337,22 +385,32 @@ export function QACompareView({
   useEffect(() => {
     if (!answerEditor || answerEditor.isDestroyed || !activeItem) return;
     if (editingAnswer) return;
+    const blocks =
+      activeItem.answerBlocks.length > 0
+        ? activeItem.answerBlocks
+        : [{ type: "paragraph" }];
     syncingRef.current = true;
     try {
+      let safeBlocks = blocks;
+      try {
+        answerEditor.schema.nodeFromJSON({
+          type: "doc",
+          content: blocks,
+        });
+      } catch {
+        safeBlocks = buildPlainFallbackBlocks(blocks);
+      }
       answerEditor.commands.setContent(
         {
           type: "doc",
-          content:
-            activeItem.answerBlocks.length > 0
-              ? activeItem.answerBlocks
-              : [{ type: "paragraph" }],
+          content: safeBlocks,
         },
         { emitUpdate: false },
       );
     } finally {
       syncingRef.current = false;
     }
-  }, [answerEditor, activeItem?.pos, safeIndex, editingAnswer]);
+  }, [answerEditor, activeItem, safeIndex, editingAnswer]);
 
   useEffect(() => {
     if (!answerEditor || answerEditor.isDestroyed) return;

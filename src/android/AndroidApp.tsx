@@ -25,7 +25,7 @@ import {
   Layers,
   ListTree,
   Lock,
-  MessageSquare,
+  MessageCircleQuestion,
   MoreHorizontal,
   Plus,
   Search,
@@ -60,10 +60,14 @@ import {
   clearSyncUnreadBadge,
   enqueueNoteSync,
   getSyncSnapshot,
+  requestSmartWebDavSync,
   scheduleForegroundSyncCheck,
-  startBackgroundWebDavSync,
   useSyncStatus,
 } from "../syncStatus";
+import {
+  removeRecentFile,
+  seedRecentFilesFromNotes,
+} from "../recentFiles";
 import { createFileTag, removeTagFromAllNotes, useTagStore } from "../tags";
 import { resolveNoteLink } from "../links";
 import { FolderDirectoryPane } from "../FolderDirectoryPane";
@@ -421,6 +425,7 @@ export function AndroidApp() {
       const listing = await listDirectory(true, libRoot, "");
       setFolders(listing.folders);
       setNotes(listing.notes);
+      seedRecentFilesFromNotes(libRoot, listing.notes);
       setError("");
       const dirs = new Set(
         Object.entries(expandedRef.current)
@@ -499,7 +504,7 @@ export function AndroidApp() {
       const cfg = loadWebDavConfig(root);
       if (cfg.autoSync && cfg.connected && isSyncConfigReady(cfg)) {
         syncTimer = window.setTimeout(() => {
-          void startBackgroundWebDavSync({
+          void requestSmartWebDavSync({
             android: true,
             root,
             config: cfg,
@@ -1512,6 +1517,7 @@ export function AndroidApp() {
                             setNoteMoreOpen(false);
                             setNoteDeleteConfirm(false);
                             noteCacheRef.current.delete(target.path);
+                            removeRecentFile(root, target.path);
                             setNotes((prev) =>
                               prev.filter((item) => item.path !== target.path),
                             );
@@ -1698,7 +1704,7 @@ export function AndroidApp() {
                   {isSuijiPath(n.path) ? (
                     <Sparkles size={16} className="tree-suiji-icon" />
                   ) : isDialogPath(n.path) ? (
-                    <MessageSquare size={16} className="tree-dialog-icon" />
+                    <MessageCircleQuestion size={16} className="tree-dialog-icon" />
                   ) : (
                     <FileText size={16} color="var(--faint)" />
                   )}
@@ -2007,7 +2013,7 @@ export function AndroidApp() {
                   htmlFor="and-qa-collapse-toggle"
                 >
                   <span className="and-settings-row-left">
-                    <MessageSquare size={17} color="var(--accent)" />
+                    <MessageCircleQuestion size={17} color="var(--accent)" />
                     <span className="and-settings-row-copy">
                       <strong>问答默认折叠回答</strong>
                       <small>打开问答笔记时先隐藏答案，点击展开背诵</small>
@@ -2075,6 +2081,7 @@ export function AndroidApp() {
               }
             >
               <AndroidFilesView
+                root={root}
                 folders={folders}
                 notes={notes}
                 expandedFolders={expandedFolders}
@@ -2288,11 +2295,13 @@ export function AndroidApp() {
           <User size={19} />
           <span>我</span>
           {(() => {
+            void syncStatus.dirtyVersion;
             const cfg = root ? loadWebDavConfig(root) : null;
             const hasDirty = root ? loadDirtyQueue(root).length > 0 : false;
             const isSyncing = Boolean(syncStatus.activeTask);
-            const isSynced = Boolean(cfg?.connected && !hasDirty && !isSyncing);
-            if (!isSyncing && !syncStatus.unreadBadge && !hasDirty && !isSynced) {
+            const isQueued = !isSyncing && syncStatus.scheduledSyncAt !== null;
+            const isSynced = Boolean(cfg?.connected && !hasDirty && !isSyncing && !isQueued);
+            if (!isSyncing && !syncStatus.unreadBadge && !hasDirty && !isSynced && !isQueued) {
               return null;
             }
             return (
@@ -2302,17 +2311,23 @@ export function AndroidApp() {
                   (isSyncing
                     ? " is-syncing"
                     : hasDirty
-                      ? " is-dirty"
-                      : isSynced
-                        ? " is-synced"
-                        : "")
+                      ? isQueued
+                        ? " is-dirty is-syncing"
+                        : " is-dirty"
+                      : isQueued
+                        ? " is-syncing"
+                        : isSynced
+                          ? " is-synced"
+                          : "")
                 }
                 title={
                   isSyncing
                     ? "后台同步中"
-                    : hasDirty
-                      ? "有本地修改待同步"
-                      : "云同步已是最新"
+                    : isQueued
+                      ? "已进入防限流队列，即将自动同步"
+                      : hasDirty
+                        ? "有本地修改待同步"
+                        : "云同步已是最新"
                 }
                 aria-hidden="true"
               />

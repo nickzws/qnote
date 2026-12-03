@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { computeAdaptiveMenuPosition } from "../menuPosition";
 import type { Editor } from "@tiptap/core";
 import {
   AlignCenter,
@@ -100,15 +101,46 @@ export function TableCellMenu({
   );
   const wrapRef = useRef<HTMLDivElement>(null);
   const [menuError, setMenuError] = useState("");
+  const [menuPos, setMenuPos] = useState(() => ({
+    left: Math.max(8, Math.min(position.left, window.innerWidth - MENU_WIDTH - 8)),
+    top: Math.max(8, position.top),
+    maxHeight: Math.max(120, window.innerHeight - 16),
+  }));
 
-  const clampedLeft = Math.max(
-    8,
-    Math.min(position.left, window.innerWidth - MENU_WIDTH - 8),
-  );
+  useLayoutEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const update = () => {
+      const mainMenu = el.querySelector<HTMLElement>(".qj-table-menu");
+      const rect = (mainMenu || el).getBoundingClientRect();
+      const next = computeAdaptiveMenuPosition({
+        anchorX: position.left,
+        anchorY: position.top,
+        menuWidth: rect.width || MENU_WIDTH,
+        menuHeight: Math.max(
+          mainMenu?.scrollHeight || 0,
+          rect.height || 260,
+        ),
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+      });
+      setMenuPos((prev) =>
+        prev.left === next.left &&
+        prev.top === next.top &&
+        prev.maxHeight === next.maxHeight
+          ? prev
+          : next,
+      );
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [position.left, position.top]);
+
   // 用实际渲染位置判断子菜单方向，原始 left 在右边缘会被 clamp，
   // 拿它算会把子菜单翻到错误的一侧。
   const submenuOnLeft =
-    clampedLeft + MENU_WIDTH + 6 + SUBMENU_WIDTH > window.innerWidth;
+    menuPos.left + MENU_WIDTH + 6 + SUBMENU_WIDTH > window.innerWidth;
 
   useEffect(() => {
     // 键盘用户打开菜单后，焦点必须落在菜单里而不是留在编辑器正文。
@@ -220,14 +252,18 @@ export function TableCellMenu({
     <div
       ref={wrapRef}
       className="qj-table-menu-wrap"
-      style={{ top: position.top, left: clampedLeft }}
+      style={{ top: menuPos.top, left: menuPos.left }}
       onMouseDown={(e) => e.preventDefault()}
     >
       <div
         className="qj-table-menu"
         role="menu"
         aria-label="表格操作菜单"
-        style={{ width: MENU_WIDTH }}
+        style={{
+          width: MENU_WIDTH,
+          maxHeight: menuPos.maxHeight,
+          overflowY: "auto",
+        }}
       >
         <div className="qj-table-menu-group">
           <MenuItem

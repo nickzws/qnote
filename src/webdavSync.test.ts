@@ -214,4 +214,306 @@ describe("WebDAV 云同步引擎", () => {
       expect.objectContaining({ path: "别处删的.qn" }),
     );
   });
+
+  it("快路径同步（fastDelta + 云端索引）下本地删除不会误撤墓碑，且会从云端及索引中移除", async () => {
+    const cfg = {
+      ...defaultWebDavConfig(),
+      username: "user@example.com",
+      password: "app-password",
+    };
+    const delHash = hashSyncContent("旧内容");
+    const keepHash = hashSyncContent("保留内容");
+    saveSyncManifest("/vault", {
+      "要删的.qn": {
+        localHash: delHash,
+        remoteEtag: "etag-del-1",
+        syncedAt: 1000,
+        localMtime: 1000,
+      },
+      "保留.qn": {
+        localHash: keepHash,
+        remoteEtag: "etag-keep",
+        syncedAt: 1000,
+        localMtime: 1000,
+      },
+    });
+    recordDeletedNote("/vault", "要删的.qn");
+
+    let putIndexPayload = "";
+    invokeMock.mockImplementation(
+      async (cmd: string, payload: Record<string, unknown>) => {
+        if (cmd === "webdav_get_index") {
+          return {
+            status: "ok",
+            etag: "idx-etag-1",
+            content: JSON.stringify({
+              version: 2,
+              seq: 1,
+              updatedAt: 1000,
+              files: {
+                "要删的.qn": { hash: delHash, mtime: 1000, size: 0, kind: "note" },
+                "保留.qn": { hash: keepHash, mtime: 1000, size: 0, kind: "note" },
+              },
+            }),
+          };
+        }
+        if (cmd === "webdav_delete_file") return null;
+        if (cmd === "webdav_put_index") {
+          putIndexPayload = String(payload.content || "");
+          return "idx-etag-2";
+        }
+        return null;
+      },
+    );
+
+    const result = await runWebDavSync({
+      android: true,
+      root: "/vault",
+      config: cfg,
+      mode: "sync",
+      fastDelta: true,
+    });
+
+    expect(result.deleted).toBe(1);
+    expect(result.downloaded).toBe(0);
+    expect(invokeMock).toHaveBeenCalledWith(
+      "webdav_delete_file",
+      expect.objectContaining({ relPath: "要删的.qn" }),
+    );
+    expect(writeAndroidNoteMock).not.toHaveBeenCalled();
+    const { loadTombstones } = await import("./syncTombstones");
+    expect(loadTombstones("/vault")["要删的.qn"]).toBeUndefined();
+    const writtenIndex = JSON.parse(putIndexPayload) as {
+      files: Record<string, unknown>;
+    };
+    expect(writtenIndex.files["要删的.qn"]).toBeUndefined();
+    expect(writtenIndex.files["保留.qn"]).toBeDefined();
+  });
+
+  it("快路径同步（fastDelta + 304）下本地删除也能传播到云端", async () => {
+    const cfg = {
+      ...defaultWebDavConfig(),
+      username: "user@example.com",
+      password: "app-password",
+    };
+    saveSyncManifest("/vault", {
+      "要删的.qn": {
+        localHash: hashSyncContent("旧内容"),
+        remoteEtag: "etag-del-304",
+        syncedAt: 1000,
+        localMtime: 1000,
+      },
+    });
+    recordDeletedNote("/vault", "要删的.qn");
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "webdav_get_index") {
+        return { status: "not_modified", etag: "idx-etag-304" };
+      }
+      if (cmd === "webdav_delete_file") return null;
+      if (cmd === "webdav_put_index") return "idx-etag-next";
+      return null;
+    });
+
+    const result = await runWebDavSync({
+      android: true,
+      root: "/vault",
+      config: cfg,
+      mode: "sync",
+      fastDelta: true,
+    });
+
+    expect(result.deleted).toBe(1);
+    expect(invokeMock).toHaveBeenCalledWith(
+      "webdav_delete_file",
+      expect.objectContaining({ relPath: "要删的.qn" }),
+    );
+    const { loadTombstones } = await import("./syncTombstones");
+    expect(loadTombstones("/vault")["要删的.qn"]).toBeUndefined();
+  });
+
+  it("系统文件管理器删掉本地文件（无墓碑）后点同步，应删除云端而不是恢复回来", async () => {
+    const cfg = {
+      ...defaultWebDavConfig(),
+      username: "user@example.com",
+      password: "app-password",
+    };
+    saveSyncManifest("/vault", {
+      "手机端外部删的.qn": {
+        localHash: hashSyncContent("旧内容"),
+        remoteEtag: "etag-ext-del",
+        syncedAt: 1000,
+      },
+    });
+    // 本地已不存在，且没有墓碑
+    listNotesMock.mockResolvedValue([]);
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "webdav_get_index") return null;
+      if (cmd === "webdav_list_remote") {
+        return [{ path: "手机端外部删的.qn", size: 10, etag: "etag-ext-del" }];
+      }
+      if (cmd === "webdav_delete_file") return null;
+      return null;
+    });
+
+    const result = await runWebDavSync({
+      android: true,
+      root: "/vault",
+      config: cfg,
+      mode: "sync",
+    });
+
+    expect(result.deleted).toBe(1);
+    expect(result.downloaded).toBe(0);
+    expect(invokeMock).toHaveBeenCalledWith(
+      "webdav_delete_file",
+      expect.objectContaining({ relPath: "手机端外部删的.qn" }),
+    );
+    expect(writeAndroidNoteMock).not.toHaveBeenCalled();
+  });
+
+  it("本地删掉后若云端被其他设备改过，或使用恢复模式，仍会从云端拉回最新内容", async () => {
+    const cfg = {
+      ...defaultWebDavConfig(),
+      username: "user@example.com",
+      password: "app-password",
+    };
+    saveSyncManifest("/vault", {
+      "云端新版.qn": {
+        localHash: hashSyncContent("旧内容"),
+        remoteEtag: "etag-v1",
+        syncedAt: 1000,
+      },
+    });
+    listNotesMock.mockResolvedValue([]);
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "webdav_get_index") return null;
+      if (cmd === "webdav_list_remote") {
+        return [{ path: "云端新版.qn", size: 20, etag: "etag-v2" }];
+      }
+      if (cmd === "webdav_get_file") return ["云端更新内容", "etag-v2"];
+      return null;
+    });
+
+    const result = await runWebDavSync({
+      android: true,
+      root: "/vault",
+      config: cfg,
+      mode: "sync",
+    });
+
+    expect(result.deleted).toBe(0);
+    expect(result.downloaded).toBe(1);
+    expect(writeAndroidNoteMock).toHaveBeenCalledWith(
+      "/vault",
+      "云端新版.qn",
+      "云端更新内容",
+    );
+  });
+
+  it("删除文件夹/笔记后即使云端 ETag 与清单不一致，只要内容哈希未变仍应删云端而非误恢复", async () => {
+    const cfg = {
+      ...defaultWebDavConfig(),
+      username: "user@example.com",
+      password: "app-password",
+    };
+    const content = "待删除文件夹里的内容";
+    saveSyncManifest("/vault", {
+      "测试文件夹/笔记.qn": {
+        localHash: hashSyncContent(content),
+        remoteEtag: hashSyncContent(content), // 模拟旧索引写入的内容哈希
+        syncedAt: 1000,
+      },
+    });
+    recordDeletedNote("/vault", "测试文件夹/笔记.qn", 2000);
+    listNotesMock.mockResolvedValue([]);
+
+    const deletedPaths: string[] = [];
+    invokeMock.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === "webdav_get_index") return null;
+      if (cmd === "webdav_list_remote") {
+        // 服务端 PROPFIND 返回了与内容哈希不同的 ETag
+        return [
+          { path: "测试文件夹/笔记.qn", size: 30, etag: "server-propfind-etag" },
+        ];
+      }
+      if (cmd === "webdav_get_file") {
+        return [content, "server-propfind-etag"];
+      }
+      if (cmd === "webdav_delete_file") {
+        deletedPaths.push(String(args?.relPath || ""));
+        return null;
+      }
+      return null;
+    });
+
+    const result = await runWebDavSync({
+      android: false,
+      root: "/vault",
+      config: cfg,
+      mode: "sync",
+    });
+
+    expect(deletedPaths).toEqual(["测试文件夹/笔记.qn"]);
+    expect(result.deleted).toBe(1);
+    expect(result.conflicts).toBe(0);
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "save_note_raw",
+      expect.anything(),
+    );
+  });
+
+  it("快速索引模式下云端已删除的笔记，本地未改动时应同步删除而非重新上传", async () => {
+    const cfg = {
+      ...defaultWebDavConfig(),
+      username: "user@example.com",
+      password: "app-password",
+    };
+    const content = "另一台设备已删掉的内容";
+    saveSyncManifest("/vault", {
+      "已删目录/笔记.qn": {
+        localHash: hashSyncContent(content),
+        remoteEtag: "etag-1",
+        syncedAt: 1000,
+        localMtime: 500,
+      },
+    });
+    listNotesMock.mockResolvedValue([
+      { path: "已删目录/笔记.qn", modifiedMs: 500 },
+    ]);
+    readNoteMock.mockResolvedValue({ content, revision: "rev-1" });
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "webdav_get_index") {
+        return {
+          status: "ok",
+          etag: "idx-2",
+          content: JSON.stringify({
+            version: 2,
+            seq: 2,
+            updatedAt: 2000,
+            files: {},
+          }),
+        };
+      }
+      return null;
+    });
+
+    const result = await runWebDavSync({
+      android: false,
+      root: "/vault",
+      config: cfg,
+      mode: "sync",
+    });
+
+    expect(result.deleted).toBe(1);
+    expect(result.uploaded).toBe(0);
+    expect(invokeMock).toHaveBeenCalledWith("trash_note", {
+      root: "/vault",
+      path: "已删目录/笔记.qn",
+      expectedRevision: "rev-1",
+    });
+  });
 });

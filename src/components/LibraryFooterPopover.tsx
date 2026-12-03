@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Search,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 
@@ -113,6 +114,7 @@ export function LibraryFooterPopover({
   onNewNote,
   onNewQaNote,
   onOpenQADropbox,
+  onImport,
   onNewFolder,
   onSearch,
   onRevealInFinder,
@@ -130,6 +132,7 @@ export function LibraryFooterPopover({
   onNewNote: () => void;
   onNewQaNote: () => void;
   onOpenQADropbox?: () => void;
+  onImport?: () => void;
   onNewFolder: () => void;
   onSearch: () => void;
   onRevealInFinder: () => void;
@@ -240,6 +243,17 @@ export function LibraryFooterPopover({
               >
                 <Inbox size={14} />
                 <span>问答投递箱</span>
+              </button>
+            )}
+            {onImport && (
+              <button
+                type="button"
+                className="qj-lib-action-item"
+                disabled={disabled || !root}
+                onClick={() => runAndClose(onImport)}
+              >
+                <Upload size={14} />
+                <span>导入笔记…</span>
               </button>
             )}
             <button
