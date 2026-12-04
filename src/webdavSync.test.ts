@@ -23,10 +23,13 @@ import {
   buildConflictPath,
   defaultWebDavConfig,
   hashSyncContent,
+  isRemoteNotFoundError,
+  loadSyncManifest,
   runWebDavSync,
   saveSyncManifest,
 } from "./webdavSync";
-import { recordDeletedNote } from "./syncTombstones";
+import { loadTombstones, recordDeletedNote } from "./syncTombstones";
+import { saveSyncBase } from "./syncMerge";
 
 describe("WebDAV 云同步引擎", () => {
   const store = new Map<string, string>();
@@ -515,5 +518,297 @@ describe("WebDAV 云同步引擎", () => {
       path: "已删目录/笔记.qn",
       expectedRevision: "rev-1",
     });
+  });
+
+  it("isRemoteNotFoundError 正确识别 404/409/410/NoSuchKey，且不误判 503/401/500", () => {
+    expect(isRemoteNotFoundError(new Error("下载失败（HTTP 404）"))).toBe(true);
+    expect(isRemoteNotFoundError(new Error("下载 subpages/01 茶文化（5 千字）.qn失败（HTTP 409）"))).toBe(true);
+    expect(isRemoteNotFoundError(new Error("下载失败（409）"))).toBe(true);
+    expect(isRemoteNotFoundError(new Error("资源已永久移除（HTTP 410）"))).toBe(true);
+    expect(isRemoteNotFoundError(new Error("S3 NoSuchKey"))).toBe(true);
+    expect(isRemoteNotFoundError(new Error("Not Found"))).toBe(true);
+
+    expect(isRemoteNotFoundError(new Error("坚果云触发频率限制（HTTP 503）"))).toBe(false);
+    expect(isRemoteNotFoundError(new Error("账号或应用密码错误（401）"))).toBe(false);
+    expect(isRemoteNotFoundError(new Error("服务器内部错误（HTTP 500）"))).toBe(false);
+  });
+
+  it("云端索引残留已删子页面幽灵条目且下载返回 HTTP 409 时自动自愈清除索引和清单", async () => {
+    const cfg = {
+      ...defaultWebDavConfig(),
+      username: "user@example.com",
+      password: "app-password",
+    };
+    const ghostPath = "subpages/01 茶文化（5 千字）.qn";
+    const keepContent = "正常笔记内容";
+    const keepHash = hashSyncContent(keepContent);
+
+    saveSyncManifest("/vault", {
+      "保留.qn": {
+        localHash: keepHash,
+        remoteEtag: "etag-keep",
+        syncedAt: 1000,
+        localMtime: 500,
+      },
+      [ghostPath]: {
+        localHash: hashSyncContent("旧子页面内容"),
+        remoteEtag: "etag-ghost-old",
+        syncedAt: 1000,
+        localMtime: 500,
+      },
+    });
+    listNotesMock.mockResolvedValue([
+      { path: "保留.qn", name: "保留", folder: "", format: "qingji", modifiedMs: 500 },
+    ]);
+    readNoteMock.mockResolvedValue({ content: keepContent, revision: "rev-keep" });
+
+    let putIndexPayload = "";
+    invokeMock.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === "webdav_get_index") {
+        return {
+          status: "ok",
+          etag: "idx-1",
+          content: JSON.stringify({
+            version: 2,
+            seq: 1,
+            updatedAt: 1000,
+            files: {
+              "保留.qn": { hash: keepHash, mtime: 500, size: 10, kind: "note", etag: "etag-keep" },
+              [ghostPath]: { hash: "etag-ghost-new", mtime: 600, size: 20, kind: "note", etag: "etag-ghost-new" },
+            },
+          }),
+        };
+      }
+      if (cmd === "webdav_get_file" && args?.relPath === ghostPath) {
+        throw new Error(`下载 ${ghostPath}失败（HTTP 409）`);
+      }
+      if (cmd === "webdav_put_index") {
+        putIndexPayload = String(args?.content || "");
+        return "idx-2";
+      }
+      return null;
+    });
+
+    const result = await runWebDavSync({
+      android: false,
+      root: "/vault",
+      config: cfg,
+      mode: "sync",
+    });
+
+    expect(result.unchanged).toBe(1);
+    expect(loadSyncManifest("/vault")[ghostPath]).toBeUndefined();
+    expect(putIndexPayload).not.toBe("");
+    const parsedIdx = JSON.parse(putIndexPayload) as { files: Record<string, unknown> };
+    expect(parsedIdx.files[ghostPath]).toBeUndefined();
+    expect(parsedIdx.files["保留.qn"]).toBeDefined();
+  });
+
+  it("本地删除文件在 webdav_delete_file 返回 HTTP 409 时视为已删除并清理墓碑和索引", async () => {
+    const cfg = {
+      ...defaultWebDavConfig(),
+      username: "user@example.com",
+      password: "app-password",
+    };
+    const delPath = "subpages/已删子页.qn";
+    const delHash = hashSyncContent("已删内容");
+
+    saveSyncManifest("/vault", {
+      [delPath]: {
+        localHash: delHash,
+        remoteEtag: "etag-del",
+        syncedAt: 1000,
+        localMtime: 500,
+      },
+    });
+    recordDeletedNote("/vault", delPath, 2000);
+    listNotesMock.mockResolvedValue([]);
+
+    let putIndexPayload = "";
+    invokeMock.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === "webdav_get_index") {
+        return {
+          status: "ok",
+          etag: "idx-1",
+          content: JSON.stringify({
+            version: 2,
+            seq: 1,
+            updatedAt: 1000,
+            files: {
+              [delPath]: { hash: delHash, mtime: 500, size: 10, kind: "note", etag: "etag-del" },
+            },
+          }),
+        };
+      }
+      if (cmd === "webdav_delete_file" && args?.relPath === delPath) {
+        throw new Error(`删除远程文件 ${delPath}失败（HTTP 409）`);
+      }
+      if (cmd === "webdav_put_index") {
+        putIndexPayload = String(args?.content || "");
+        return "idx-2";
+      }
+      return null;
+    });
+
+    const result = await runWebDavSync({
+      android: false,
+      root: "/vault",
+      config: cfg,
+      mode: "sync",
+    });
+
+    expect(result.deleted).toBe(1);
+    expect(loadTombstones("/vault")[delPath]).toBeUndefined();
+    expect(loadSyncManifest("/vault")[delPath]).toBeUndefined();
+    expect(putIndexPayload).not.toBe("");
+    const parsedIdx = JSON.parse(putIndexPayload) as { files: Record<string, unknown> };
+    expect(parsedIdx.files[delPath]).toBeUndefined();
+  });
+
+  it("PDF 与离线 HTML 文件走附件二进制通道参与上传、下载与本地删除传播，不走文本笔记通道", async () => {
+    const cfg = {
+      ...defaultWebDavConfig(),
+      username: "user@example.com",
+      password: "app-password",
+    };
+
+    saveSyncManifest("/vault", {
+      "资料/旧网页.html": {
+        localHash: "asset:120",
+        remoteEtag: "etag-old-html",
+        syncedAt: 1000,
+        localMtime: 500,
+      },
+    });
+    recordDeletedNote("/vault", "资料/旧网页.html", 2000);
+
+    listNotesMock.mockResolvedValue([
+      { path: "资料/Go圣经.pdf", name: "Go圣经", folder: "资料", format: "pdf", modifiedMs: 100 },
+    ]);
+
+    const uploadedBytes: string[] = [];
+    const downloadedBytes: string[] = [];
+    const deletedPaths: string[] = [];
+    invokeMock.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === "webdav_get_index") return null;
+      if (cmd === "list_local_assets") {
+        return [{ path: "资料/Go圣经.pdf", size: 2048, modifiedMs: 100 }];
+      }
+      if (cmd === "read_local_asset_b64" && args?.path === "资料/Go圣经.pdf") {
+        return "JVBERi0xLjQ=";
+      }
+      if (cmd === "webdav_list_remote") {
+        return [
+          { path: "资料/离线文章.html", size: 512, etag: "etag-html-1" },
+          { path: "资料/旧网页.html", size: 120, etag: "etag-old-html" },
+        ];
+      }
+      if (cmd === "webdav_put_bytes_b64") {
+        uploadedBytes.push(String(args?.relPath || ""));
+        return "etag-pdf-1";
+      }
+      if (cmd === "webdav_get_bytes_b64") {
+        downloadedBytes.push(String(args?.relPath || ""));
+        return ["PGh0bWw+PC9odG1sPg==", "etag-html-1"];
+      }
+      if (cmd === "webdav_delete_file") {
+        deletedPaths.push(String(args?.relPath || ""));
+        return null;
+      }
+      return null;
+    });
+
+    const result = await runWebDavSync({
+      android: false,
+      root: "/vault",
+      config: cfg,
+      mode: "sync",
+    });
+
+    expect(result.uploaded).toBe(1);
+    expect(result.downloaded).toBe(1);
+    expect(result.deleted).toBe(1);
+    expect(uploadedBytes).toEqual(["资料/Go圣经.pdf"]);
+    expect(downloadedBytes).toEqual(["资料/离线文章.html"]);
+    expect(deletedPaths).toEqual(["资料/旧网页.html"]);
+    expect(invokeMock).not.toHaveBeenCalledWith("webdav_put_file", expect.anything());
+    expect(invokeMock).toHaveBeenCalledWith("write_sync_asset_b64", {
+      root: "/vault",
+      path: "资料/离线文章.html",
+      dataB64: "PGh0bWw+PC9odG1sPg==",
+    });
+    expect(loadTombstones("/vault")["资料/旧网页.html"]).toBeUndefined();
+  });
+
+  it("Read-Before-Overwrite 防丢字：本地 mtime 未变但磁盘内容有新闪念时绝不被云端覆盖，而是三路合并", async () => {
+    const suijiPath = "闪念/2026/2026-12/2026-12-04.md";
+    const baseContent = "# 2026-12-04\n\n## 08:00\n早安\n";
+    const localDiskContent = "# 2026-12-04\n\n## 09:30\n手机端刚写的闪念\n\n## 08:00\n早安\n";
+    const remoteContent = "# 2026-12-04\n\n## 10:15\n电脑端刚写的闪念\n\n## 08:00\n早安\n";
+
+    saveSyncManifest("/vault", {
+      [suijiPath]: {
+        localHash: hashSyncContent(baseContent),
+        remoteEtag: "etag-old",
+        syncedAt: 1000,
+        localMtime: 500, // 模拟 Android SAF 粗粒度时间戳未变化
+      },
+    });
+    await saveSyncBase("/vault", suijiPath, baseContent);
+
+    const cfg: WebDavSyncConfig = {
+      ...defaultWebDavConfig(),
+      username: "u@example.com",
+      password: "pwd",
+    };
+
+    const writtenLocal: string[] = [];
+    const uploadedRemote: string[] = [];
+
+    listNotesMock.mockResolvedValue([
+      { path: suijiPath, name: "2026-12-04", folder: "闪念/2026/2026-12", format: "md", modifiedMs: 500 },
+    ]);
+    readNoteMock.mockImplementation(async (_android: boolean, _root: string, path: string) => {
+      if (path === suijiPath) {
+        return { content: localDiskContent, revision: "rev-1" };
+      }
+      throw new Error(`unexpected readNote: ${path}`);
+    });
+
+    invokeMock.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === "webdav_get_index") return null;
+      if (cmd === "list_local_assets") return [];
+      if (cmd === "webdav_list_remote") {
+        return [{ path: suijiPath, size: remoteContent.length, etag: "etag-remote-new" }];
+      }
+      if (cmd === "webdav_get_file" && args?.relPath === suijiPath) {
+        return [remoteContent, "etag-remote-new"];
+      }
+      if (cmd === "write_sync_note" && args?.path === suijiPath) {
+        writtenLocal.push(String(args?.content || ""));
+        return "rev-2";
+      }
+      if (cmd === "webdav_put_file" && args?.relPath === suijiPath) {
+        uploadedRemote.push(String(args?.content || ""));
+        return "etag-merged";
+      }
+      return null;
+    });
+
+    const result = await runWebDavSync({
+      android: false,
+      root: "/vault",
+      config: cfg,
+      mode: "sync",
+    });
+
+    expect(result.uploaded).toBe(1);
+    expect(result.downloaded).toBe(0);
+    expect(writtenLocal).toHaveLength(1);
+    expect(writtenLocal[0]).toContain("手机端刚写的闪念");
+    expect(writtenLocal[0]).toContain("电脑端刚写的闪念");
+    expect(uploadedRemote).toHaveLength(1);
+    expect(uploadedRemote[0]).toContain("手机端刚写的闪念");
+    expect(uploadedRemote[0]).toContain("电脑端刚写的闪念");
   });
 });

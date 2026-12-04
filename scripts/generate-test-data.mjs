@@ -2417,7 +2417,7 @@ async function generateDailyNotes(articleMap) {
 async function writeQn(filePath, blocks) {
   const document = {
     format: "qingji",
-    version: 1,
+    version: 2,
     content: { type: "doc", content: blocks },
   };
   await fs.mkdir(path.dirname(filePath), { recursive: true });

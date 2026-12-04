@@ -67,6 +67,12 @@ import {
   type ReviewScheduleItem,
 } from "../reviewSchedule";
 import { listNotes, readNote, writeAndroidNote } from "../storage";
+import {
+  loadLocalEventsCache,
+  loadSyncedCalendarEvents,
+  saveSyncedCalendarEvents,
+} from "../calendarEventsStore";
+import { enqueueNoteSync } from "../syncStatus";
 import { isTaskLibraryNote } from "../taskDates";
 import type { Note } from "../types";
 import { SidebarExpandButton } from "./SidebarExpandButton";
@@ -80,29 +86,6 @@ const WEEKDAY_NAMES = [
   "星期五",
   "星期六",
 ];
-
-function localEventsStorageKey(root: string): string {
-  return `qingji.calendar-local-events.v1:${root || "default"}`;
-}
-
-function loadLocalEvents(root: string): RemoteEvent[] {
-  try {
-    const raw = localStorage.getItem(localEventsStorageKey(root));
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as RemoteEvent[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveLocalEvents(root: string, events: RemoteEvent[]): void {
-  try {
-    localStorage.setItem(localEventsStorageKey(root), JSON.stringify(events));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
 
 function suijiReportLine(content: string): string {
   for (const raw of content.split(/\r?\n/)) {
@@ -164,6 +147,13 @@ function monthRangeKeys(dateKey: string): { startKey: string; endKey: string } {
 }
 
 type ScheduleRange = "day" | "3d" | "7d" | "month";
+type MobileCalendarView = "day" | "week" | "month";
+
+const MOBILE_CAL_VIEW_OPTIONS: { id: MobileCalendarView; label: string }[] = [
+  { id: "day", label: "日" },
+  { id: "week", label: "周" },
+  { id: "month", label: "月" },
+];
 
 const SCHEDULE_RANGE_OPTIONS: { id: ScheduleRange; label: string }[] = [
   { id: "day", label: "当天" },
@@ -233,8 +223,9 @@ export function CalendarPane({
     loadCachedRemoteEvents(),
   );
   const [localEvents, setLocalEvents] = useState<RemoteEvent[]>(() =>
-    loadLocalEvents(root),
+    loadLocalEventsCache(root),
   );
+  const syncedDeletedRef = useRef<Record<string, number>>({});
   const [reviewItems, setReviewItems] = useState<ReviewScheduleItem[]>(() =>
     loadReviewSchedule(root),
   );
@@ -255,8 +246,41 @@ export function CalendarPane({
   const [scheduleError, setScheduleError] = useState("");
   const [togglingTaskId, setTogglingTaskId] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+  const [mobileCalView, setMobileCalView] = useState<MobileCalendarView>("month");
   const [mobileCalCollapsed, setMobileCalCollapsed] = useState(false);
   const mobileCalTouchRef = useRef<{ y: number; x: number } | null>(null);
+
+  const switchMobileCalView = useCallback((view: MobileCalendarView) => {
+    setMobileCalView(view);
+    if (view === "day") {
+      setMobileCalCollapsed(true);
+      setScheduleRange("day");
+    } else if (view === "week") {
+      setMobileCalCollapsed(true);
+      setScheduleRange("7d");
+    } else {
+      setMobileCalCollapsed(false);
+      setScheduleRange("day");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!android) return;
+    const win = window as unknown as {
+      __qnoteCalendarCloseOverlay?: () => boolean;
+    };
+    win.__qnoteCalendarCloseOverlay = () => {
+      if (scheduleOpen) {
+        setScheduleOpen(false);
+        setEditingEvent(null);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete win.__qnoteCalendarCloseOverlay;
+    };
+  }, [android, scheduleOpen]);
   const [mobileMonth, setMobileMonth] = useState<{ year: number; month: number }>(
     () => {
       const d = parseDateKey(todayKey);
@@ -341,9 +365,31 @@ export function CalendarPane({
     onActiveDateChange?.(selectedDate);
   }, [selectedDate, onActiveDateChange]);
 
-  // Reload local events when library root changes
+  // Reload synced calendar events when library root or sync state changes
   useEffect(() => {
-    setLocalEvents(loadLocalEvents(root));
+    let cancelled = false;
+    setLocalEvents(loadLocalEventsCache(root));
+    void loadSyncedCalendarEvents(android, root).then((doc) => {
+      if (cancelled) return;
+      syncedDeletedRef.current = doc.deleted;
+      setLocalEvents(doc.events);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [root, android, reloadTick]);
+
+  // Refresh calendar hub after WebDAV/S3 sync completes
+  useEffect(() => {
+    const onSyncCompleted = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ root?: string }>).detail;
+      if (detail?.root && detail.root !== root) return;
+      setReloadTick((t) => t + 1);
+    };
+    window.addEventListener("qingji-sync-completed", onSyncCompleted);
+    return () => {
+      window.removeEventListener("qingji-sync-completed", onSyncCompleted);
+    };
   }, [root]);
 
   // Load notes, daily note previews, tasks, and Suiji entries
@@ -516,11 +562,27 @@ export function CalendarPane({
   const dayDailyNote = dailyNotesByDate.get(selectedDate);
   const daySuiji = suijiByDate.get(selectedDate);
 
+  const persistLocalEvents = useCallback(
+    (nextLocal: RemoteEvent[]) => {
+      setLocalEvents(nextLocal);
+      void saveSyncedCalendarEvents(android, root, {
+        format: "qingji-calendar-events",
+        version: 1,
+        events: nextLocal,
+        deleted: syncedDeletedRef.current,
+      }).catch(() => {});
+    },
+    [android, root],
+  );
+
   const handleDeleteEvent = (uid: string) => {
     const target = allEvents.find((ev) => ev.uid === uid);
+    syncedDeletedRef.current = {
+      ...syncedDeletedRef.current,
+      [uid]: Date.now(),
+    };
     const nextLocal = localEvents.filter((ev) => ev.uid !== uid);
-    setLocalEvents(nextLocal);
-    saveLocalEvents(root, nextLocal);
+    persistLocalEvents(nextLocal);
     const nextRemote = remoteEvents.filter((ev) => ev.uid !== uid);
     if (nextRemote.length !== remoteEvents.length) {
       setRemoteEvents(nextRemote);
@@ -541,9 +603,12 @@ export function CalendarPane({
     const ev = result.event;
 
     if (result.action === "deleted") {
+      syncedDeletedRef.current = {
+        ...syncedDeletedRef.current,
+        [ev.uid]: Date.now(),
+      };
       const nextLocal = localEvents.filter((item) => item.uid !== ev.uid);
-      setLocalEvents(nextLocal);
-      saveLocalEvents(root, nextLocal);
+      persistLocalEvents(nextLocal);
       const nextRemote = remoteEvents.filter((item) => item.uid !== ev.uid);
       if (nextRemote.length !== remoteEvents.length) {
         setRemoteEvents(nextRemote);
@@ -553,14 +618,18 @@ export function CalendarPane({
     }
 
     if (result.action === "updated") {
+      if (syncedDeletedRef.current[ev.uid]) {
+        const nextDeleted = { ...syncedDeletedRef.current };
+        delete nextDeleted[ev.uid];
+        syncedDeletedRef.current = nextDeleted;
+      }
       const hasLocal = localEvents.some((item) => item.uid === ev.uid);
       const hasRemote = remoteEvents.some((item) => item.uid === ev.uid);
       if (hasLocal || !hasRemote || result.error) {
         const nextLocal = hasLocal
           ? localEvents.map((item) => (item.uid === ev.uid ? ev : item))
           : [...localEvents, ev];
-        setLocalEvents(nextLocal);
-        saveLocalEvents(root, nextLocal);
+        persistLocalEvents(nextLocal);
       }
       if (hasRemote || ev.href) {
         const nextRemote = hasRemote
@@ -575,9 +644,13 @@ export function CalendarPane({
     }
 
     if (result.action === "created") {
+      if (syncedDeletedRef.current[ev.uid]) {
+        const nextDeleted = { ...syncedDeletedRef.current };
+        delete nextDeleted[ev.uid];
+        syncedDeletedRef.current = nextDeleted;
+      }
       const nextLocal = [...localEvents, ev];
-      setLocalEvents(nextLocal);
-      saveLocalEvents(root, nextLocal);
+      persistLocalEvents(nextLocal);
       if (ev.href) {
         const nextRemote = [
           ...remoteEvents.filter((item) => item.uid !== ev.uid),
@@ -623,6 +696,7 @@ export function CalendarPane({
           );
         }
         invalidateTaskIndex();
+        enqueueNoteSync(android, root, task.note.path);
         setReloadTick((t) => t + 1);
       } catch {
         // Ignore transient write errors
@@ -666,7 +740,8 @@ export function CalendarPane({
       {android ? (
         <div
           className={
-            "and-cal-top-card" + (mobileCalCollapsed ? " is-collapsed" : "")
+            "and-cal-top-card" +
+            (mobileCalView !== "month" || mobileCalCollapsed ? " is-collapsed" : "")
           }
           data-no-swipe="true"
           onTouchStart={(e) => {
@@ -683,26 +758,75 @@ export function CalendarPane({
             const dy = e.changedTouches[0].clientY - start.y;
             const dx = e.changedTouches[0].clientX - start.x;
             if (Math.abs(dy) > 28 && Math.abs(dy) > Math.abs(dx) * 1.2) {
-              setMobileCalCollapsed(dy < 0);
+              if (dy < 0 && mobileCalView === "month") {
+                switchMobileCalView("week");
+              } else if (dy > 0 && mobileCalView !== "month") {
+                switchMobileCalView("month");
+              }
             }
           }}
         >
           <div className="and-cal-month-bar">
-            <button
-              type="button"
-              className="and-cal-month-title-btn"
-              aria-expanded={!mobileCalCollapsed}
-              onClick={() => setMobileCalCollapsed((v) => !v)}
-            >
-              <strong>
-                {mobileMonth.year}年{mobileMonth.month + 1}月
-              </strong>
-              {mobileCalCollapsed ? (
-                <ChevronDown size={15} />
-              ) : (
-                <ChevronUp size={15} />
-              )}
-            </button>
+            <div className="and-cal-title-cluster">
+              <button
+                type="button"
+                className="and-cal-nav-btn"
+                aria-label={
+                  mobileCalView === "day"
+                    ? "前一天"
+                    : mobileCalView === "week"
+                      ? "上一周"
+                      : "上个月"
+                }
+                onClick={() =>
+                  mobileCalView === "day"
+                    ? setSelectedDate((d) => shiftDateKey(d, -1))
+                    : mobileCalView === "week"
+                      ? setSelectedDate((d) => shiftDateKey(d, -7))
+                      : shiftMobileMonth(-1)
+                }
+              >
+                <ChevronLeft size={16} />
+              </button>
+              <button
+                type="button"
+                className="and-cal-month-title-btn"
+                onClick={() =>
+                  switchMobileCalView(
+                    mobileCalView === "month" ? "week" : "month",
+                  )
+                }
+              >
+                <strong>
+                  {mobileMonth.year}年{mobileMonth.month + 1}月
+                </strong>
+                {mobileCalView === "month" ? (
+                  <ChevronUp size={14} />
+                ) : (
+                  <ChevronDown size={14} />
+                )}
+              </button>
+              <button
+                type="button"
+                className="and-cal-nav-btn"
+                aria-label={
+                  mobileCalView === "day"
+                    ? "后一天"
+                    : mobileCalView === "week"
+                      ? "下一周"
+                      : "下个月"
+                }
+                onClick={() =>
+                  mobileCalView === "day"
+                    ? setSelectedDate((d) => shiftDateKey(d, 1))
+                    : mobileCalView === "week"
+                      ? setSelectedDate((d) => shiftDateKey(d, 7))
+                      : shiftMobileMonth(1)
+                }
+              >
+                <ChevronRight size={16} />
+              </button>
+            </div>
             <div className="and-cal-month-right">
               {selectedDate !== todayKey && (
                 <button
@@ -710,47 +834,56 @@ export function CalendarPane({
                   className="and-cal-today-btn"
                   onClick={() => setSelectedDate(todayKey)}
                 >
-                  今天
+                  今
                 </button>
               )}
-              <button
-                type="button"
-                className="and-cal-nav-btn"
-                aria-label={mobileCalCollapsed ? "上一周" : "上个月"}
-                onClick={() =>
-                  mobileCalCollapsed
-                    ? setSelectedDate((d) => shiftDateKey(d, -7))
-                    : shiftMobileMonth(-1)
-                }
+              <div
+                className="and-cal-view-seg"
+                role="tablist"
+                aria-label="日历视图切换"
               >
-                <ChevronLeft size={16} />
-              </button>
-              <button
-                type="button"
-                className="and-cal-nav-btn"
-                aria-label={mobileCalCollapsed ? "下一周" : "下个月"}
-                onClick={() =>
-                  mobileCalCollapsed
-                    ? setSelectedDate((d) => shiftDateKey(d, 7))
-                    : shiftMobileMonth(1)
-                }
-              >
-                <ChevronRight size={16} />
-              </button>
+                {MOBILE_CAL_VIEW_OPTIONS.map((opt) => {
+                  const active = mobileCalView === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      className={"and-cal-view-seg-btn" + (active ? " is-active" : "")}
+                      onClick={() => switchMobileCalView(opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
-          <div className="and-cal-grid-wrap">
-            <div className="and-cal-weekdays">
-              {["一", "二", "三", "四", "五", "六", "日"].map((w) => (
-                <span key={w} className="and-cal-weekday">
-                  {w}
-                </span>
-              ))}
+          {mobileCalView === "day" ? (
+            <div className="and-cal-day-stepper">
+              <span className="and-cal-day-stepper-date">
+                {formatFullChineseDate(selectedDate)}
+              </span>
+              {selectedDate === todayKey && (
+                <span className="and-cal-today-badge">今天</span>
+              )}
             </div>
-            <div className="and-cal-days-grid">
-              {(mobileCalCollapsed ? mobileWeekCells : mobileCalendarCells).map(
-                (cell, idx) => {
+          ) : (
+            <div className="and-cal-grid-wrap">
+              <div className="and-cal-weekdays">
+                {["一", "二", "三", "四", "五", "六", "日"].map((w) => (
+                  <span key={w} className="and-cal-weekday">
+                    {w}
+                  </span>
+                ))}
+              </div>
+              <div className="and-cal-days-grid">
+                {(mobileCalView === "week"
+                  ? mobileWeekCells
+                  : mobileCalendarCells
+                ).map((cell, idx) => {
                   if (!cell) {
                     return (
                       <span
@@ -761,6 +894,13 @@ export function CalendarPane({
                   }
                   const isToday = cell.dateKey === todayKey;
                   const isSelected = cell.dateKey === selectedDate;
+                  const hasSchedule = allEvents.some((ev) =>
+                    expandEventDateKeys(ev).includes(cell.dateKey),
+                  );
+                  const hasTask = (tasksByDate.get(cell.dateKey)?.length ?? 0) > 0;
+                  const hasDaily =
+                    dailyNotesByDate.has(cell.dateKey) ||
+                    (suijiByDate.get(cell.dateKey)?.entries.length ?? 0) > 0;
                   const hasRecord = activeDateSet.has(cell.dateKey);
                   return (
                     <button
@@ -777,22 +917,35 @@ export function CalendarPane({
                       onClick={() => setSelectedDate(cell.dateKey)}
                     >
                       <span className="and-cal-day-num">{cell.day}</span>
-                      {hasRecord && <span className="and-cal-day-dot" />}
+                      {hasRecord && (
+                        <span className="and-cal-day-dots" aria-hidden="true">
+                          {hasSchedule && <i className="dot-schedule" />}
+                          {hasTask && <i className="dot-task" />}
+                          {hasDaily && <i className="dot-daily" />}
+                          {!hasSchedule && !hasTask && !hasDaily && (
+                            <i className="dot-daily" />
+                          )}
+                        </span>
+                      )}
                     </button>
                   );
-                },
-              )}
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
-          <button
-            type="button"
-            className="and-cal-handle-bar"
-            aria-label={mobileCalCollapsed ? "展开月历" : "收起月历"}
-            onClick={() => setMobileCalCollapsed((v) => !v)}
-          >
-            <span />
-          </button>
+          {mobileCalView !== "day" && (
+            <button
+              type="button"
+              className="and-cal-handle-bar"
+              aria-label={mobileCalView === "month" ? "切换周视图" : "展开月视图"}
+              onClick={() =>
+                switchMobileCalView(mobileCalView === "month" ? "week" : "month")
+              }
+            >
+              <span />
+            </button>
+          )}
         </div>
       ) : (
         sidebarCollapsed && (
@@ -835,10 +988,8 @@ export function CalendarPane({
           android
             ? (e) => {
                 const top = e.currentTarget.scrollTop;
-                if (top > 24 && !mobileCalCollapsed) {
-                  setMobileCalCollapsed(true);
-                } else if (top <= 0 && mobileCalCollapsed) {
-                  setMobileCalCollapsed(false);
+                if (top > 28 && mobileCalView === "month") {
+                  switchMobileCalView("week");
                 }
               }
             : undefined

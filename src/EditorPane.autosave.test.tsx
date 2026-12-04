@@ -892,7 +892,7 @@ describe("编辑器自动保存", () => {
     await act(async () => {
       capturedEditor!.commands.insertContent("乙");
       const button = Array.from(host!.querySelectorAll("button")).find(
-        (item) => item.textContent === "保存副本",
+        (item) => item.textContent === "另存为副本",
       );
       expect(button).toBeDefined();
       expect(button!.classList.contains("qj-conflict-btn")).toBe(true);
@@ -900,6 +900,160 @@ describe("编辑器自动保存", () => {
     });
     expect(copied).toHaveBeenCalledOnce();
     expect(copied.mock.calls[0][0].content).toContain("甲乙");
+  });
+
+  it("保存失败（只读）时「另存为副本」可点，且能带出未落盘内容", async () => {
+    const copied = vi.fn();
+    calls.invoke.mockImplementation(
+      (command: string, args: { content: string }) => {
+        if (command === "save_note")
+          return Promise.reject("文件为只读，无法保存");
+        if (command === "save_copy")
+          return Promise.resolve({
+            path: "note - 副本.qn",
+            content: args.content,
+            revision: "copy-revision",
+          });
+        throw new Error(`unexpected ${command}`);
+      },
+    );
+    await mountPane(vi.fn(), copied);
+    await act(async () => {
+      capturedEditor!.commands.insertContent("只读场景");
+    });
+    await act(async () => {
+      await vi.waitFor(() => expect(calls.invoke).toHaveBeenCalled(), {
+        timeout: 3000,
+      });
+    });
+    // badge 不能再一律显示「保存冲突」
+    expect(host?.textContent).toContain("文件只读");
+    const button = Array.from(host!.querySelectorAll("button")).find(
+      (item) => item.textContent === "另存为副本",
+    );
+    expect(button).toBeDefined();
+    // 关键：保存失败态下这个出口必须可点
+    expect(button!.disabled).toBe(false);
+    await act(async () => {
+      button!.click();
+    });
+    expect(copied).toHaveBeenCalledOnce();
+    expect(copied.mock.calls[0][0].content).toContain("只读场景");
+  });
+
+  it("保存失败（磁盘满）时 badge 显示磁盘空间不足，副本按钮同样可点", async () => {
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === "save_note")
+        return Promise.reject("保存失败：No space left on device");
+      throw new Error(`unexpected ${command}`);
+    });
+    await mountPane(vi.fn());
+    await act(async () => {
+      capturedEditor!.commands.insertContent("磁盘满");
+    });
+    await act(async () => {
+      await vi.waitFor(() => expect(calls.invoke).toHaveBeenCalled(), {
+        timeout: 3000,
+      });
+    });
+    expect(host?.textContent).toContain("磁盘空间不足");
+    const button = Array.from(host!.querySelectorAll("button")).find(
+      (item) => item.textContent === "另存为副本",
+    );
+    expect(button).toBeDefined();
+    expect(button!.disabled).toBe(false);
+  });
+
+  it("副本也写不进去时仍留有草稿兜底，并发出 save-failed 事件", async () => {
+    const events: string[] = [];
+    const onFailed = () => events.push("failed");
+    window.addEventListener("qingji:save-failed", onFailed);
+    try {
+      calls.invoke.mockImplementation((command: string) => {
+        if (command === "save_note")
+          return Promise.reject("保存失败：No space left on device");
+        if (command === "save_copy")
+          return Promise.reject("保存副本失败：No space left on device");
+        throw new Error(`unexpected ${command}`);
+      });
+      await mountPane(vi.fn());
+      await act(async () => {
+        capturedEditor!.commands.insertContent("全满");
+      });
+      await act(async () => {
+        await vi.waitFor(() => expect(calls.invoke).toHaveBeenCalled(), {
+          timeout: 3000,
+        });
+      });
+      // 第一次保存失败就该通知外层刷新 recovery 横幅，不能等下次启动
+      expect(events.length).toBeGreaterThan(0);
+
+      const button = Array.from(host!.querySelectorAll("button")).find(
+        (item) => item.textContent === "另存为副本",
+      );
+      expect(button).toBeDefined();
+      await act(async () => {
+        button!.click();
+      });
+      await act(async () => {
+        await vi.waitFor(
+          () => expect(host?.textContent).toContain("保存副本失败"),
+          { timeout: 3000 },
+        );
+      });
+      // 副本失败后内容必须落进本地草稿，否则关窗即丢
+      const draft = JSON.parse(
+        localStorage.getItem("qingji.note-draft.v1::%2Ftest::note.qn") ?? "null",
+      );
+      expect(draft?.content).toContain("全满");
+    } finally {
+      window.removeEventListener("qingji:save-failed", onFailed);
+    }
+  });
+
+  it("连副本都失败时「复制全文」把内容写进剪贴板", async () => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    // 只替换 clipboard，不能整体 stub navigator：Tiptap 的 keymap 要读 navigator.platform
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      calls.invoke.mockImplementation((command: string) => {
+        if (command === "save_note")
+          return Promise.reject("保存失败：No space left on device");
+        if (command === "save_copy")
+          return Promise.reject("保存副本失败：No space left on device");
+        throw new Error(`unexpected ${command}`);
+      });
+      await mountPane(vi.fn());
+      await act(async () => {
+        capturedEditor!.commands.insertContent("要救的内容");
+      });
+      await act(async () => {
+        await vi.waitFor(() => expect(calls.invoke).toHaveBeenCalled(), {
+          timeout: 3000,
+        });
+      });
+      const button = Array.from(host!.querySelectorAll("button")).find(
+        (item) => item.textContent === "复制全文",
+      );
+      expect(button).toBeDefined();
+      await act(async () => {
+        button!.click();
+      });
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalled(), {
+        timeout: 3000,
+      });
+      expect(String(writeText.mock.calls[0][0])).toContain("要救的内容");
+    } finally {
+      if (original) {
+        Object.defineProperty(navigator, "clipboard", original);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
   });
 
   it("保存遇假性外部修改但磁盘内容未实质变更时，静默同步 revision 并完成重试保存", async () => {

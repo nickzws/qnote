@@ -206,4 +206,22 @@ describe("全局右键保护与中文编辑菜单", () => {
     dispatch(button);
     expect(document.querySelector(".qj-app-context-menu")).toBeNull();
   });
+
+  it("编辑器内已有选区时右键按下会阻止默认选区塌缩", () => {
+    const editor = document.createElement("div");
+    editor.className = "ProseMirror";
+    editor.setAttribute("contenteditable", "true");
+    const text = document.createTextNode("多块选区内容");
+    editor.appendChild(text);
+    document.body.append(editor);
+    setSelection(text, text, 0, 6);
+
+    const mousedown = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+    });
+    editor.dispatchEvent(mousedown);
+    expect(mousedown.defaultPrevented).toBe(true);
+  });
 });

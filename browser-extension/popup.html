@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>QNote 剪藏</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <header class="head">
+        <div class="brand">
+          <img class="brand-logo" src="icons/icon32.png" alt="QNote" />
+          <span class="dot" id="statusDot"></span>
+          <span id="statusText">检测 QNote 连接中…</span>
+        </div>
+        <button id="toggleCfgBtn" class="icon-btn" title="端口与密钥设置">⚙</button>
+      </header>
+
+      <div id="cfgBox" class="cfg-box hidden">
+        <label class="cfg-row">
+          <span>本地端口</span>
+          <input id="portInput" type="number" min="1024" max="65535" value="27123" />
+        </label>
+        <label class="cfg-row">
+          <span>配对密钥</span>
+          <input id="tokenInput" type="password" placeholder="从 QNote 设置中复制粘贴" />
+        </label>
+        <button id="saveCfgBtn" class="primary-btn">保存并测试连接</button>
+      </div>
+
+      <div class="meta-box">
+        <label class="field">
+          <span>保存到文件夹</span>
+          <select id="folderSelect">
+            <option value="剪藏">剪藏（默认）</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>标签（可选，空格分隔）</span>
+          <input id="tagsInput" type="text" placeholder="例如：阅读 Golang" />
+        </label>
+        <label class="field">
+          <span>随手备注（可选）</span>
+          <textarea id="noteInput" rows="2" placeholder="记一句想法，或留空直接剪藏网页…"></textarea>
+        </label>
+      </div>
+
+      <div class="actions-grid">
+        <button id="clipArticleBtn" class="action-btn primary">整页剪藏</button>
+        <button id="clipSelectionBtn" class="action-btn">选区剪藏</button>
+        <button id="clipShotBtn" class="action-btn">框选截图</button>
+        <button id="clipSuijiBtn" class="action-btn">存入闪念</button>
+      </div>
+
+      <div id="queueBar" class="queue-bar hidden">
+        <span id="queueText">待同步 0 条</span>
+        <button id="flushQueueBtn" class="mini-btn">立即同步</button>
+      </div>
+
+      <div id="feedback" class="feedback"></div>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

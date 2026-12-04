@@ -71,6 +71,12 @@ import {
 import { createFileTag, removeTagFromAllNotes, useTagStore } from "../tags";
 import { resolveNoteLink } from "../links";
 import { FolderDirectoryPane } from "../FolderDirectoryPane";
+import {
+  loadContentWidth,
+  saveContentWidth,
+  subscribeContentWidth,
+  type ContentWidth,
+} from "../contentWidth";
 import { RecitationPane } from "../RecitationPane";
 import {
   DIALOG_FOLDER_NAME,
@@ -80,7 +86,10 @@ import {
 import {
   buildDailyNoteTemplateDoc,
   formatDailyNoteTarget,
+  loadShowDailyNotesInFiles,
+  saveShowDailyNotesInFiles,
 } from "../libraryViews";
+import { encodeMarkdownAsQNoteDocument } from "../qaDropbox";
 import {
   canAutoConvertMdNote,
   convertMarkdownNoteToQNote,
@@ -89,13 +98,17 @@ import {
   decodeDocument,
   encodeDocument,
   readEditorStyle,
+  EDITOR_STYLE_OPTIONS,
+  type EditorStyle,
 } from "../model";
 import {
   chooseLibrary,
   createAndroidDirectory,
+  deleteAndroidDirectory,
   deleteAndroidNote,
   listDirectory,
   listNotes,
+  pickAndroidMarkdownFiles,
   readNote,
   writeAndroidNote,
 } from "../storage";
@@ -103,11 +116,18 @@ import {
   isSuijiPath,
   loadSuijiTagCollection,
   loadSuijiTagLevels,
+  migrateLocalStorageSuijiToVault,
   saveSuijiTagCollection,
   saveSuijiTagLevels,
   type SuijiTagLevel,
 } from "../suiji";
-import { applyAppTheme, loadAppTheme } from "../theme";
+import {
+  applyAppTheme,
+  loadAppTheme,
+  saveAppTheme,
+  APP_THEMES,
+  type AppThemeId,
+} from "../theme";
 import {
   TAPE_CLICK_OPTIONS,
   saveTapeSettings,
@@ -121,6 +141,7 @@ import {
   applyEditorTypography,
   loadEditorTypography,
   saveEditorTypography,
+  syncTypographyForEditorStyle,
   type EditorTypographySettings,
 } from "../typography";
 import type { Data, Note } from "../types";
@@ -179,22 +200,14 @@ export function AndroidApp() {
       /* ignore */
     }
   };
-  const [contentWidth, setContentWidth] = useState<"narrow" | "standard" | "wide">(() => {
-    try {
-      const saved = localStorage.getItem("qingji.content-width");
-      if (saved === "narrow" || saved === "wide") return saved;
-    } catch {
-      /* ignore */
-    }
-    return "standard";
-  });
-  const handleWidthChange = (next: "narrow" | "standard" | "wide") => {
+  // 正文页宽与桌面端共用同一份数据（src/contentWidth.ts）
+  const [contentWidth, setContentWidth] = useState<ContentWidth>(() =>
+    loadContentWidth(),
+  );
+  useEffect(() => subscribeContentWidth((next) => setContentWidth(next)), []);
+  const handleWidthChange = (next: ContentWidth) => {
     setContentWidth(next);
-    try {
-      localStorage.setItem("qingji.content-width", next);
-    } catch {
-      /* ignore */
-    }
+    saveContentWidth(next);
   };
   const tagStore = useTagStore(root);
   const [tab, setTab] = useState<AndroidTab>("files");
@@ -298,6 +311,16 @@ export function AndroidApp() {
 
   // Note reader back stack
   const [noteStack, setNoteStack] = useState<{ note: Note; data: Data }[]>([]);
+  const [showDailyNotesInFiles, setShowDailyNotesInFiles] = useState<boolean>(
+    () => loadShowDailyNotesInFiles(),
+  );
+  const handleShowDailyNotesInFilesChange = (next: boolean) => {
+    setShowDailyNotesInFiles(next);
+    saveShowDailyNotesInFiles(next);
+  };
+  const [backExitHint, setBackExitHint] = useState(false);
+  const lastRootBackAtRef = useRef(0);
+  const backExitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const handleManualSaveTap = useCallback(() => {
     setSaveSignal((s) => s + 1);
@@ -307,13 +330,18 @@ export function AndroidApp() {
   }, []);
 
   const handleGoBackOverlay = useCallback(() => {
-    // 闪念内部的详情页 / 操作面板 / 分享图优先关闭
-    const suijiOverlay = (
-      window as unknown as {
-        __qnoteSuijiCloseOverlay?: () => boolean;
-      }
-    ).__qnoteSuijiCloseOverlay;
-    if (suijiOverlay?.()) return true;
+    if (noteDeleteConfirm) {
+      setNoteDeleteConfirm(false);
+      return true;
+    }
+    if (noteMoreOpen) {
+      setNoteMoreOpen(false);
+      return true;
+    }
+    if (maskSheetOpen) {
+      setMaskSheetOpen(false);
+      return true;
+    }
     if (outlineOpen) {
       setOutlineOpen(false);
       return true;
@@ -322,6 +350,25 @@ export function AndroidApp() {
       setCreateOpen(false);
       return true;
     }
+    const calOverlay = (
+      window as unknown as {
+        __qnoteCalendarCloseOverlay?: () => boolean;
+      }
+    ).__qnoteCalendarCloseOverlay;
+    if (calOverlay?.()) return true;
+    const tasksOverlay = (
+      window as unknown as {
+        __qnoteTasksCloseOverlay?: () => boolean;
+      }
+    ).__qnoteTasksCloseOverlay;
+    if (tasksOverlay?.()) return true;
+    // 闪念内部的详情页 / 操作面板 / 分享图优先关闭
+    const suijiOverlay = (
+      window as unknown as {
+        __qnoteSuijiCloseOverlay?: () => boolean;
+      }
+    ).__qnoteSuijiCloseOverlay;
+    if (suijiOverlay?.()) return true;
     if (overlay.kind === "note") {
       setMobileLocked(false);
       const prev = noteStack[noteStack.length - 1];
@@ -337,18 +384,21 @@ export function AndroidApp() {
       setOverlay({ kind: "directory", folder: overlay.folder });
       return true;
     }
+    if (overlay.kind === "cloudSync") {
+      setOverlay({ kind: "settings" });
+      return true;
+    }
+    if (overlay.kind === "settings") {
+      setOverlay({ kind: "none" });
+      setTab("files");
+      return true;
+    }
     if (
       overlay.kind === "directory" ||
       overlay.kind === "search" ||
-      overlay.kind === "tags" ||
-      overlay.kind === "settings" ||
-      overlay.kind === "cloudSync"
+      overlay.kind === "tags"
     ) {
-      setOverlay(
-        overlay.kind === "cloudSync"
-          ? { kind: "settings" }
-          : { kind: "none" },
-      );
+      setOverlay({ kind: "none" });
       return true;
     }
     if (tab !== "files") {
@@ -356,18 +406,42 @@ export function AndroidApp() {
       return true;
     }
     return false;
-  }, [outlineOpen, createOpen, overlay, noteStack, tab]);
+  }, [
+    noteDeleteConfirm,
+    noteMoreOpen,
+    maskSheetOpen,
+    outlineOpen,
+    createOpen,
+    overlay,
+    noteStack,
+    tab,
+  ]);
 
   // Intercept Android system back / edge-swipe gesture so it navigates back instead of exiting the app
   useEffect(() => {
     const win = window as unknown as {
       __qnoteHandleAndroidBack?: () => "handled" | "exit";
+      __qingjiHandleAndroidBack?: () => "handled" | "exit";
     };
-    win.__qnoteHandleAndroidBack = () => {
-      return handleGoBackOverlay() ? "handled" : "exit";
+    const handler = (): "handled" | "exit" => {
+      if (handleGoBackOverlay()) return "handled";
+      const now = Date.now();
+      if (now - lastRootBackAtRef.current < 2000) {
+        setBackExitHint(false);
+        return "exit";
+      }
+      lastRootBackAtRef.current = now;
+      setBackExitHint(true);
+      if (backExitTimerRef.current) clearTimeout(backExitTimerRef.current);
+      backExitTimerRef.current = setTimeout(() => setBackExitHint(false), 2000);
+      return "handled";
     };
+    win.__qnoteHandleAndroidBack = handler;
+    win.__qingjiHandleAndroidBack = handler;
     return () => {
       delete win.__qnoteHandleAndroidBack;
+      delete win.__qingjiHandleAndroidBack;
+      if (backExitTimerRef.current) clearTimeout(backExitTimerRef.current);
     };
   }, [handleGoBackOverlay]);
 
@@ -375,8 +449,16 @@ export function AndroidApp() {
   const [editorTypography, setEditorTypography] =
     useState<EditorTypographySettings>(() => loadEditorTypography());
   const tapeSettings = useTapeSettings();
+  // 外观主题：以前只在 mount 时 apply 一次，设置页也没有入口，等于手机端被锁死在桌面设好的值上。
+  const [appTheme, setAppTheme] = useState<AppThemeId>(() => loadAppTheme());
   useEffect(() => {
-    applyAppTheme(loadAppTheme());
+    applyAppTheme(appTheme);
+  }, [appTheme]);
+  const handleAppThemeChange = (next: AppThemeId) => {
+    setAppTheme(next);
+    saveAppTheme(next);
+  };
+  useEffect(() => {
     applyEditorTypography(loadEditorTypography());
   }, []);
   const updateEditorTypography = (patch: Partial<EditorTypographySettings>) => {
@@ -401,10 +483,21 @@ export function AndroidApp() {
   const [allNotes, setAllNotes] = useState<Note[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
 
-  const editorStyle = useMemo(
-    () => readEditorStyle(localStorage.getItem(EDITOR_STYLE_KEY)),
-    [],
+  // 排版风格：以前是 useMemo([]) 只读，手机端无法切换。
+  // 注意必须同时把 onEditorStyleChange 传给 EditorPane，否则它会走受控分支，
+  // 内部改了 localStorage 但界面不变。
+  const [editorStyle, setEditorStyle] = useState<EditorStyle>(() =>
+    readEditorStyle(localStorage.getItem(EDITOR_STYLE_KEY)),
   );
+  const handleEditorStyleChange = useCallback((next: EditorStyle) => {
+    setEditorStyle(next);
+    try {
+      localStorage.setItem(EDITOR_STYLE_KEY, next);
+    } catch {
+      /* ignore storage errors */
+    }
+    syncTypographyForEditorStyle(next);
+  }, []);
 
   const loadFolderChildren = useCallback(async (libRoot: string, dir: string) => {
     if (!libRoot || !dir) return;
@@ -500,6 +593,11 @@ export function AndroidApp() {
     let syncTimer: number | null = null;
     if (root) {
       void refreshTree(root);
+      void migrateLocalStorageSuijiToVault(true, root)
+        .then((cnt) => {
+          if (cnt > 0) setLibraryVersion((v) => v + 1);
+        })
+        .catch(() => {});
       // 延迟 2.2 秒启动后台增量云同步，避免冷启动瞬间与 SAF 目录扫描争抢 IO
       const cfg = loadWebDavConfig(root);
       if (cfg.autoSync && cfg.connected && isSyncConfigReady(cfg)) {
@@ -539,7 +637,17 @@ export function AndroidApp() {
     };
     document.addEventListener("visibilitychange", onForeground);
     window.addEventListener("qingji-sync-completed", onSyncCompleted);
+    const heartbeatTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible" && root) {
+        scheduleForegroundSyncCheck(true, root, () => {
+          noteCacheRef.current.clear();
+          void refreshTree(root);
+          setLibraryVersion((v) => v + 1);
+        });
+      }
+    }, 45_000);
     return () => {
+      window.clearInterval(heartbeatTimer);
       if (syncTimer !== null) window.clearTimeout(syncTimer);
       document.removeEventListener("visibilitychange", onForeground);
       window.removeEventListener("qingji-sync-completed", onSyncCompleted);
@@ -754,6 +862,7 @@ export function AndroidApp() {
         }
         const content = encodeDocument(buildDailyNoteTemplateDoc());
         const res = await writeAndroidNote(root, qnPath, content);
+        enqueueNoteSync(true, root, qnPath);
         await refreshTree(root);
         setNoteDocBridge(null);
         setOutlineOpen(false);
@@ -770,6 +879,103 @@ export function AndroidApp() {
       }
     },
     [root, handleOpenNote, refreshTree],
+  );
+
+  const handleDeleteFolder = useCallback(
+    async (folderPath: string) => {
+      if (!root) return;
+      const prefix = `${folderPath}/`;
+      setFolders((prev) =>
+        prev.filter((f) => f !== folderPath && !f.startsWith(prefix)),
+      );
+      setNotes((prev) =>
+        prev.filter(
+          (n) => n.folder !== folderPath && !n.path.startsWith(prefix),
+        ),
+      );
+      setFolderChildren((prev) => {
+        const next: Record<string, { folders: string[]; notes: Note[] }> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (k === folderPath || k.startsWith(prefix)) continue;
+          next[k] = {
+            folders: v.folders.filter(
+              (f) => f !== folderPath && !f.startsWith(prefix),
+            ),
+            notes: v.notes.filter(
+              (n) => n.folder !== folderPath && !n.path.startsWith(prefix),
+            ),
+          };
+        }
+        return next;
+      });
+      if (activeFolder === folderPath || activeFolder.startsWith(prefix)) {
+        setActiveFolder("");
+      }
+      setLibraryVersion((v) => v + 1);
+      try {
+        await deleteAndroidDirectory(root, folderPath);
+      } catch (e) {
+        setError(errorText(e));
+        await refreshTree(root);
+      }
+    },
+    [root, activeFolder, refreshTree],
+  );
+
+  const handleImportMarkdown = useCallback(
+    async (targetFolder: string) => {
+      if (!root || busy) return;
+      setCreateOpen(false);
+      setBusy(true);
+      setError("");
+      try {
+        const picked = await pickAndroidMarkdownFiles();
+        if (picked.length === 0) return;
+        let lastCreated: { note: Note; data: Data } | null = null;
+        for (const item of picked) {
+          const baseName =
+            item.name
+              .replace(/\.(?:md|markdown|txt)$/i, "")
+              .replace(/[\\/:*?"<>|]/g, " ")
+              .trim() || "导入笔记";
+          const qnContent = encodeMarkdownAsQNoteDocument(item.content);
+          const cleanFolder = targetFolder.replace(/^\/+|\/+$/g, "");
+          const filePath = cleanFolder
+            ? `${cleanFolder}/${baseName}.qn`
+            : `${baseName}.qn`;
+          const res = await writeAndroidNote(root, filePath, qnContent);
+          enqueueNoteSync(true, root, filePath);
+          const createdNote: Note = {
+            path: filePath,
+            name: baseName,
+            folder: cleanFolder,
+            format: "qingji",
+          };
+          const createdData: Data = {
+            content: qnContent,
+            revision: res.revision,
+          };
+          noteCacheRef.current.set(filePath, createdData);
+          lastCreated = { note: createdNote, data: createdData };
+        }
+        await refreshTree(root, targetFolder);
+        setLibraryVersion((v) => v + 1);
+        if (lastCreated) {
+          setNoteDocBridge(null);
+          setOutlineOpen(false);
+          setOverlay({
+            kind: "note",
+            note: lastCreated.note,
+            data: lastCreated.data,
+          });
+        }
+      } catch (e) {
+        setError(`导入 Markdown 失败：${errorText(e)}`);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [root, busy, refreshTree],
   );
 
   const handleCreateFromSheet = async (
@@ -1159,6 +1365,7 @@ export function AndroidApp() {
                 externalEditLocked={mobileLocked}
                 saveSignal={saveSignal}
                 editorStyle={editorStyle}
+                onEditorStyleChange={handleEditorStyleChange}
                 qaDefaultCollapsed={qaDefaultCollapsed}
                 initialHeading={overlay.heading}
                 onStatus={(s) => {
@@ -1633,7 +1840,10 @@ export function AndroidApp() {
               type="button"
               className="and-back-btn"
               aria-label="返回"
-              onClick={() => setOverlay({ kind: "none" })}
+              onClick={() => {
+                setOverlay({ kind: "none" });
+                setTab("files");
+              }}
             >
               <ChevronLeft size={20} />
             </button>
@@ -1776,7 +1986,10 @@ export function AndroidApp() {
               type="button"
               className="and-back-btn"
               aria-label="返回"
-              onClick={() => setOverlay({ kind: "none" })}
+              onClick={() => {
+                setOverlay({ kind: "none" });
+                setTab("files");
+              }}
             >
               <ChevronLeft size={20} />
             </button>
@@ -1865,8 +2078,99 @@ export function AndroidApp() {
             </section>
 
             <section className="and-settings-group">
+              <div className="and-settings-group-title">外观主题</div>
+              <div className="and-settings-card">
+                <div className="and-settings-row static and-settings-col">
+                  <span className="and-settings-row-copy">
+                    <strong>画布与强调色</strong>
+                    <small>切换后立即生效，与桌面端共用同一份设置</small>
+                  </span>
+                  <div
+                    className="and-theme-grid"
+                    role="radiogroup"
+                    aria-label="外观主题"
+                  >
+                    {APP_THEMES.map((theme) => {
+                      const active = appTheme === theme.id;
+                      return (
+                        <button
+                          key={theme.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          className={"and-theme-card" + (active ? " active" : "")}
+                          onClick={() => handleAppThemeChange(theme.id)}
+                        >
+                          <span
+                            className="and-theme-preview"
+                            style={{ background: theme.preview.canvas }}
+                            aria-hidden="true"
+                          >
+                            <span
+                              className="and-theme-preview-side"
+                              style={{ background: theme.preview.sidebar }}
+                            >
+                              <span
+                                className="and-theme-preview-dot"
+                                style={{ background: theme.preview.accent }}
+                              />
+                            </span>
+                            <span className="and-theme-preview-body">
+                              <span
+                                className="and-theme-preview-bar"
+                                style={{ background: theme.preview.ink }}
+                              />
+                              <span
+                                className="and-theme-preview-bar short"
+                                style={{ background: theme.preview.accent }}
+                              />
+                            </span>
+                          </span>
+                          <span className="and-theme-name">{theme.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section className="and-settings-group">
               <div className="and-settings-group-title">阅读显示</div>
               <div className="and-settings-card">
+                <div className="and-settings-row static and-settings-col">
+                  <span className="and-settings-row-copy">
+                    <strong>排版风格</strong>
+                    <small>11 套正文排版风格，切换后立即生效</small>
+                  </span>
+                  <div
+                    className="and-font-pills"
+                    role="radiogroup"
+                    aria-label="排版风格"
+                  >
+                    {EDITOR_STYLE_OPTIONS.map((option) => (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={editorStyle === option.value}
+                        className={
+                          "and-font-pill" +
+                          (editorStyle === option.value ? " active" : "")
+                        }
+                        title={option.desc}
+                        onClick={() => handleEditorStyleChange(option.value)}
+                      >
+                        <span
+                          className="and-style-dot"
+                          style={{ background: option.accent }}
+                          aria-hidden="true"
+                        />
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div className="and-settings-row static">
                   <span className="and-settings-row-left">
                     <BookOpen size={17} color="var(--accent)" />
@@ -2029,6 +2333,27 @@ export function AndroidApp() {
                     }
                   />
                 </label>
+                <label
+                  className="and-settings-row static"
+                  htmlFor="and-show-daily-toggle"
+                >
+                  <span className="and-settings-row-left">
+                    <BookOpen size={17} color="var(--accent)" />
+                    <span className="and-settings-row-copy">
+                      <strong>在文件树中显示「每日笔记」</strong>
+                      <small>默认隐藏，每日笔记统一在「日历」中查看与编辑</small>
+                    </span>
+                  </span>
+                  <input
+                    id="and-show-daily-toggle"
+                    type="checkbox"
+                    className="and-settings-toggle"
+                    checked={showDailyNotesInFiles}
+                    onChange={(e) =>
+                      handleShowDailyNotesInFilesChange(e.target.checked)
+                    }
+                  />
+                </label>
               </div>
             </section>
 
@@ -2086,6 +2411,7 @@ export function AndroidApp() {
                 notes={notes}
                 expandedFolders={expandedFolders}
                 folderChildren={folderChildren}
+                showDailyNotesInFiles={showDailyNotesInFiles}
                 onToggleFolder={handleToggleFolder}
                 onOpenFolderDirectory={(f) =>
                   setOverlay({ kind: "directory", folder: f })
@@ -2114,6 +2440,7 @@ export function AndroidApp() {
                     void refreshTree(root, n.folder);
                   });
                 }}
+                onDeleteFolder={handleDeleteFolder}
                 onOpenSearch={() => void handleOpenSearch()}
                 onOpenTags={() => setOverlay({ kind: "tags" })}
               />
@@ -2358,8 +2685,15 @@ export function AndroidApp() {
           setOverlay({ kind: "none" });
           setTab("suiji");
         }}
+        onImportMarkdown={handleImportMarkdown}
         onCreate={handleCreateFromSheet}
       />
+
+      {backExitHint && (
+        <div className="and-back-exit-toast" role="status" aria-live="polite">
+          再滑一次退出 QNote
+        </div>
+      )}
     </div>
   );
 }

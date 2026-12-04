@@ -383,7 +383,12 @@ fn parse_list_objects_xml(xml: &str) -> Result<ListObjectsPage, String> {
 
 fn is_syncable_s3_path(rel_path: &str) -> bool {
     let lower = rel_path.to_ascii_lowercase();
-    if lower.ends_with(".qn") || lower.ends_with(".md") {
+    if lower.ends_with(".qn")
+        || lower.ends_with(".md")
+        || lower.ends_with(".pdf")
+        || lower.ends_with(".html")
+        || lower.ends_with(".htm")
+    {
         return true;
     }
     let in_assets = lower.starts_with("assets/") || lower.contains("/assets/");

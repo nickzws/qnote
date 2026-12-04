@@ -4,6 +4,7 @@ import type {
   DocOutlineItem,
   DocSubpageItem,
 } from "./components/DocumentPanel";
+import type { Note } from "./types";
 
 function collectText(node: JSONContent | undefined): string {
   if (!node) return "";
@@ -29,9 +30,12 @@ function stripInlineMd(raw: string): string {
  */
 export function extractOutlineFromRaw(
   raw: string,
-  format: "qingji" | "md",
+  format: Note["format"],
 ): DocOutlineItem[] {
   const items: DocOutlineItem[] = [];
+  if (format !== "md" && format !== "qingji") {
+    return items;
+  }
   if (format === "md") {
     let inFence = false;
     let idx = 0;
@@ -101,9 +105,12 @@ export function extractOutlineFromRaw(
  */
 export function extractSubpagesFromRaw(
   raw: string,
-  format: "qingji" | "md",
+  format: Note["format"],
 ): DocSubpageItem[] {
   const result: DocSubpageItem[] = [];
+  if (format !== "md" && format !== "qingji") {
+    return result;
+  }
   const seen = new Set<string>();
   const push = (filename: string, title: string) => {
     const clean = filename.trim();

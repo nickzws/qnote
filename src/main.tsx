@@ -19,6 +19,7 @@ import {
 } from "./markdownPaste";
 import {
   AlignCenter,
+  AlignJustify,
   AlignLeft,
   AlignRight,
   ArrowLeftRight,
@@ -33,6 +34,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  FileCode2,
   Files,
   FileText,
   Folder,
@@ -61,6 +63,9 @@ import {
   Settings,
   Sparkles,
   Star,
+  Save,
+  Clock,
+  History,
   StickyNote,
   Tag,
   Trash2,
@@ -71,12 +76,14 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
+  DEFAULT_TAPE_SETTINGS,
   TAPE_CLICK_OPTIONS,
   TAPE_HOVER_OPTIONS,
   saveTapeSettings,
   useTapeSettings,
 } from "./tapeSettings";
 import {
+  DEFAULT_VIEW_FILTER_PREFS,
   VIEW_HIDE_STYLE_OPTIONS,
   VIEW_MEMORY_SCOPE_OPTIONS,
   saveViewFilterPrefs,
@@ -84,6 +91,7 @@ import {
 } from "./viewFilterSettings";
 import {
   ANNOTATION_MODE_OPTIONS,
+  saveAnnotationMode,
   useAnnotationMode,
 } from "./annotations";
 import {
@@ -91,11 +99,16 @@ import {
   encodeDocument,
   NOTE_EXTENSION,
   noteNameFromFilename,
+  EDITOR_STYLE_OPTIONS,
+  EDITOR_STYLE_GROUPS,
   readEditorStyle,
   migrateEditorStyleStorage,
   type EditorStyle,
+  type EditorStyleOption,
 } from "./model";
 import type { Data, Note, SaveState } from "./types";
+import { isAttachmentNote } from "./types";
+import { DocumentAttachmentPreview } from "./components/DocumentAttachmentPreview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   chooseLibrary,
@@ -137,6 +150,10 @@ import { RightNotePane } from "./components/RightNotePane";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { GlobalHoverPreview } from "./components/GlobalHoverPreview";
 import { ToolbarTooltipOverlay } from "./components/ToolbarTooltipOverlay";
+import {
+  SettingsSubNav,
+  type SettingsSubItem,
+} from "./components/SettingsSubNav";
 import {
   SecuritySettingsSection,
   type VaultSecurityStatus,
@@ -181,6 +198,7 @@ import {
   recordDeletedNotes,
 } from "./syncTombstones";
 import {
+  enqueueNoteSync,
   requestSmartWebDavSync,
   scheduleForegroundSyncCheck,
   showSyncToast,
@@ -203,6 +221,7 @@ import {
 import { NoteTagBar, TagPicker } from "./components/TagPicker";
 import {
   MAX_GLOBAL_TAGS,
+  addTagToNotes,
   createFileTag,
   importTagStore,
   removeNoteMeta,
@@ -226,21 +245,58 @@ import {
   DEFAULT_TEXT_COLOR_PRESETS,
   EDITOR_FONT_PRESETS,
   applyEditorTypography,
+  defaultEditorTypography,
   loadEditorTypography,
   saveEditorTypography,
+  syncTypographyForEditorStyle,
   type EditorTypographySettings,
 } from "./typography";
 import {
+  CONTENT_WIDTH_OPTIONS,
+  loadContentWidth,
+  saveContentWidth,
+  subscribeContentWidth,
+  type ContentWidth,
+} from "./contentWidth";
+import {
+  DOC_LINE_HEIGHT_OPTIONS,
+  applyDocLineHeight,
+  loadDocLineHeight,
+  saveDocLineHeight,
+  subscribeDocLineHeight,
+  type DocLineHeight,
+} from "./docLineHeight";
+import {
+  AUTOSAVE_DELAY_OPTIONS,
+  DRAFT_KEEP_DAYS_OPTIONS,
+  loadEditorSettings,
+  saveEditorSettings,
+  subscribeEditorSettings,
+  type EditorSettings,
+} from "./editorSettings";
+import {
+  toggleStyleFavorite,
+  useStyleFavorites,
+} from "./styleFavorites";
+import { MoveTargetDialog } from "./components/MoveTargetDialog";
+import {
+  currentTimeString,
+  extractSuijiTags,
   isSuijiPath,
+  loadAllSuijiDays,
   loadSuijiTagCollection,
   loadSuijiTagLevels,
   normalizeSuijiTag,
+  saveSuijiDay,
   saveSuijiTagCollection,
   saveSuijiTagLevels,
+  todayDateString,
   type SuijiDayGroup,
   type SuijiEntry,
   type SuijiTagLevel,
 } from "./suiji";
+import { ClipperSettingsCard } from "./components/ClipperSettingsCard";
+import { loadClipperSettings, syncClipperServer } from "./clipperClient";
 import {
   DAILY_NOTES_FOLDER,
   MEETING_NOTES_FOLDER,
@@ -250,6 +306,9 @@ import {
   buildMeetingNoteTemplateDoc,
   formatDailyNoteTarget,
   invalidateTaskIndex,
+  isDailyNotesPath,
+  loadShowDailyNotesInFiles,
+  saveShowDailyNotesInFiles,
   type DailyReportBlock,
 } from "./libraryViews";
 import type { RemoteEvent } from "./sync";
@@ -421,6 +480,14 @@ const PREFERENCE_KEYS = [
   outlinePlacementKey,
   outlineColumnOpenKey,
   outlineColumnWidthKey,
+  // 编辑器排版相关：以前漏在这里，点「恢复默认设置」后这些项其实没被还原
+  "qingji.content-width",
+  "qingji.doc-line-height",
+  "qingji.editor-typography.v1",
+  "qingji.tape-settings.v1",
+  "qingji.view-filter.prefs.v1",
+  "qingji.annotation-mode.v1",
+  "qingji.paste-image-mode",
 ];
 const SECTION_TITLES: Record<string, { title: string; desc: string }> = {
   appearance: { title: "外观主题", desc: "挑选一套看得舒服的画布与强调色。" },
@@ -439,6 +506,35 @@ const SECTION_TITLES: Record<string, { title: string; desc: string }> = {
   behavior: { title: "行为", desc: "决定侧栏、标签栏与手势如何响应你。" },
   shortcuts: { title: "快捷键", desc: "高频操作，一触即达。" },
   about: { title: "关于 QNote", desc: "版本、笔记库与数据导出。" },
+};
+/**
+ * 二级锚点分组：区块较多的一级菜单在详情页顶部露出一排粘性标签，
+ * 点击平滑滚动到对应区块，滚动时高亮当前所在区块。分组顺序即标签顺序。
+ */
+const SETTINGS_SUB_NAV: Record<string, SettingsSubItem[]> = {
+  editor: [
+    { id: "reading", label: "阅读版式" },
+    { id: "style", label: "排版风格" },
+    { id: "typography", label: "字体与颜色" },
+    { id: "elements", label: "笔记元素" },
+    { id: "import", label: "导入与粘贴" },
+    { id: "saving", label: "保存与统计" },
+  ],
+  behavior: [
+    { id: "window", label: "窗口与分栏" },
+    { id: "clip", label: "闪念" },
+    { id: "nav", label: "导航与手势" },
+  ],
+  sync: [
+    { id: "webdav", label: "笔记同步" },
+    { id: "caldav", label: "日程同步" },
+    { id: "clipper", label: "剪摘" },
+  ],
+  about: [
+    { id: "library", label: "版本与笔记库" },
+    { id: "export", label: "导出" },
+    { id: "prefs", label: "偏好与安全" },
+  ],
 };
 /** 快捷键在非 Mac 平台显示 Ctrl / Alt，避免只给一套 macOS 符号 */
 function displayShortcutKey(keyName: string): string {
@@ -640,6 +736,41 @@ export function App() {
     setEditorTypography(next);
     saveEditorTypography(next);
   };
+  // 正文页宽：设置面板与编辑器内格式栏、Android 端共用同一份数据
+  const [contentWidth, setContentWidth] = useState<ContentWidth>(() =>
+    loadContentWidth(),
+  );
+  useEffect(() => subscribeContentWidth((next) => setContentWidth(next)), []);
+  const handleContentWidthChange = (next: ContentWidth) => {
+    setContentWidth(next);
+    saveContentWidth(next);
+  };
+  // 正文行距：设置面板改动后已打开的编辑器立刻跟随
+  const [docLineHeight, setDocLineHeight] = useState<DocLineHeight>(() =>
+    loadDocLineHeight(),
+  );
+  useEffect(() => applyDocLineHeight(docLineHeight), [docLineHeight]);
+  useEffect(() => subscribeDocLineHeight((next) => setDocLineHeight(next)), []);
+  const handleDocLineHeightChange = (next: DocLineHeight) => {
+    setDocLineHeight(next);
+    saveDocLineHeight(next);
+  };
+  // 保存与恢复：自动保存间隔 / 草稿保留 / 字数统计
+  const [editorSettings, setEditorSettings] = useState<EditorSettings>(() =>
+    loadEditorSettings(),
+  );
+  useEffect(() => subscribeEditorSettings((next) => setEditorSettings(next)), []);
+  const updateEditorSettings = (patch: Partial<EditorSettings>) => {
+    setEditorSettings(saveEditorSettings(patch));
+  };
+  // 排版风格收藏：收藏的排最前，方便挑常用两三套
+  const styleFavorites = useStyleFavorites();
+  const handleResetEditorLook = () => {
+    updateEditorTypography(defaultEditorTypography());
+    handleEditorStyleChange("default");
+    handleContentWidthChange("standard");
+    handleDocLineHeightChange("normal");
+  };
   const [qaDefaultCollapsed, setQaDefaultCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(qaDefaultCollapsedKey) !== "false";
@@ -670,6 +801,7 @@ export function App() {
     } catch {
       // Ignore storage errors in restricted environments.
     }
+    syncTypographyForEditorStyle(next);
   };
   const handleQaDefaultCollapsedChange = (next: boolean) => {
     setQaDefaultCollapsed(next);
@@ -719,6 +851,13 @@ export function App() {
     } catch {
       // Ignore storage errors
     }
+  };
+  const [showDailyNotesInFiles, setShowDailyNotesInFiles] = useState<boolean>(
+    () => loadShowDailyNotesInFiles(),
+  );
+  const handleShowDailyNotesInFilesChange = (next: boolean) => {
+    setShowDailyNotesInFiles(next);
+    saveShowDailyNotesInFiles(next);
   };
   const [swipeSwitchEnabled, setSwipeSwitchEnabled] = useState<boolean>(() => {
     try {
@@ -934,6 +1073,22 @@ export function App() {
   } | null>(null);
   const [folderError, setFolderError] = useState("");
   const [newName, setNewName] = useState("");
+  // 「移动到…」：目标文件夹选择器（单篇 / 单文件夹 / 批量共用）
+  const [moveDialog, setMoveDialog] = useState<
+    | { kind: "note"; note: Note; label: string }
+    | { kind: "folder"; path: string; label: string }
+    | { kind: "batch"; paths: string[]; label: string }
+    | null
+  >(null);
+  const [moveBusy, setMoveBusy] = useState(false);
+  const [moveError, setMoveError] = useState("");
+  // 批量打标签：复用 TagPicker，多选笔记一起加/删
+  const [batchTagPicker, setBatchTagPicker] = useState<{
+    x: number;
+    y: number;
+    paths: string[];
+    label: string;
+  } | null>(null);
   const [newNoteKind, setNewNoteKind] = useState<"normal" | "qa">("normal");
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -977,6 +1132,37 @@ export function App() {
       });
     return () => {
       cancelled = true;
+    };
+  }, [root, android]);
+
+  // 保存失败时 Rust 已写好 recovery draft，但上面的 effect 只在换库时拉一次。
+  // 监听编辑器发出的失败事件立刻重拉，否则恢复横幅要等下次启动才出现。
+  useEffect(() => {
+    if (!root || android !== false || !isTauri()) return;
+    let cancelled = false;
+    const reload = () => {
+      void Promise.resolve()
+        .then(() => invoke<RecoveryDraft[]>("list_recovery_drafts", { root }))
+        .then((list) => {
+          if (!cancelled && Array.isArray(list)) {
+            setRecoveryDrafts(
+              list.filter((d) => Boolean(d && typeof d.path === "string")),
+            );
+          }
+        })
+        .catch(() => {
+          /* ignore */
+        });
+    };
+    const onSaveFailed = (event: Event) => {
+      const detail = (event as CustomEvent<{ root?: string }>).detail;
+      if (detail?.root && detail.root !== root) return;
+      reload();
+    };
+    window.addEventListener("qingji:save-failed", onSaveFailed);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("qingji:save-failed", onSaveFailed);
     };
   }, [root, android]);
 
@@ -1091,8 +1277,8 @@ export function App() {
     const sidebarWidthNow = sidebarEl?.offsetWidth ?? 0;
     const available =
       (appEl?.clientWidth ?? window.innerWidth) - sidebarWidthNow;
-    const max = Math.max(320, available - 340);
-    return Math.max(320, Math.min(max, next));
+    const max = Math.max(280, available - 280);
+    return Math.max(280, Math.min(max, next));
   }, []);
   const startRightPaneResize = (event: React.MouseEvent) => {
     event.preventDefault();
@@ -1391,6 +1577,10 @@ export function App() {
     | "shortcuts"
     | "about"
   >("appearance");
+  const settingsSubItems = useMemo(
+    () => SETTINGS_SUB_NAV[settingsSection],
+    [settingsSection],
+  );
   const [resetConfirm, setResetConfirm] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportMessage, setExportMessage] = useState("");
@@ -1442,10 +1632,161 @@ export function App() {
     document.addEventListener("visibilitychange", onForeground);
     window.addEventListener("focus", onFocus);
     window.addEventListener("qingji-sync-completed", onSyncCompleted);
+    const heartbeatTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        scheduleForegroundSyncCheck(false, root, () => {
+          void refresh(root, folder);
+        });
+      }
+    }, 45_000);
+    let unlistenFs: (() => void) | null = null;
+    let fsDisposed = false;
+    if (
+      isTauri() &&
+      typeof (
+        window as unknown as {
+          __TAURI_INTERNALS__?: { transformCallback?: unknown };
+        }
+      ).__TAURI_INTERNALS__?.transformCallback === "function"
+    ) {
+      void invoke("watch_notes_root", { root }).catch(() => {
+        /* 监听启动失败时仍保留手动与前台同步兜底 */
+      });
+      void listen<{ root?: string; paths?: string[] }>(
+        "qingji://fs-changed",
+        (event) => {
+          const payload = event.payload;
+          if (!payload || (payload.root && payload.root !== root)) return;
+          const changed = Array.isArray(payload.paths) ? payload.paths : [];
+          if (changed.length === 0) return;
+          void refresh(root, folder);
+          for (const relPath of changed) {
+            if (/\.(qn|md|markdown)$/i.test(relPath)) {
+              enqueueNoteSync(false, root, relPath);
+            }
+          }
+        },
+      ).then((fn) => {
+        if (fsDisposed) fn();
+        else unlistenFs = fn;
+      });
+    }
     return () => {
+      fsDisposed = true;
+      unlistenFs?.();
+      window.clearInterval(heartbeatTimer);
       document.removeEventListener("visibilitychange", onForeground);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("qingji-sync-completed", onSyncCompleted);
+    };
+  }, [root, android, folder]);
+
+  // 桌面端浏览器剪藏本地 HTTP 服务自启 & 实时接收通知
+  useEffect(() => {
+    if (!root || android !== false || !isTauri()) return;
+    const cfg = loadClipperSettings();
+    void syncClipperServer(root, cfg).catch(() => {});
+
+    let unlistenClip: (() => void) | null = null;
+    let unlistenSuiji: (() => void) | null = null;
+    let disposed = false;
+
+    void listen<{
+      root?: string;
+      path?: string;
+      folder?: string;
+      title?: string;
+      mode?: string;
+    }>("qnote-clipper-received", (ev) => {
+      if (disposed || !ev.payload?.path) return;
+      if (ev.payload.root && ev.payload.root !== root) return;
+      const p = ev.payload.path;
+      const title = ev.payload.title || "网页剪藏";
+      recordRecentFile(root, {
+        path: p,
+        name: title,
+        folder: ev.payload.folder || "剪藏",
+        format: "qingji",
+      });
+      enqueueNoteSync(false, root, p);
+      void refresh(root, ev.payload.folder || folder);
+      showSyncToast({
+        channel: "webdav",
+        kind: "ok",
+        title: "已从浏览器剪藏",
+        detail: `${ev.payload.folder || "剪藏"}/${title}`,
+        durationMs: 3200,
+      });
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenClip = fn;
+    });
+
+    void listen<{
+      root?: string;
+      text?: string;
+      url?: string;
+      title?: string;
+      tags?: string[];
+      assetPaths?: string[];
+    }>("qnote-clipper-suiji", (ev) => {
+      if (disposed || !ev.payload) return;
+      if (ev.payload.root && ev.payload.root !== root) return;
+      void (async () => {
+        const now = new Date();
+        const date = todayDateString(now);
+        const time = currentTimeString(now);
+        const parts: string[] = [];
+        const bodyText = (ev.payload.text || "").trim();
+        if (bodyText) parts.push(bodyText);
+        if (ev.payload.url) {
+          const label = (ev.payload.title || ev.payload.url).trim();
+          parts.push(`[${label}](${ev.payload.url})`);
+        }
+        if (Array.isArray(ev.payload.assetPaths)) {
+          for (const ap of ev.payload.assetPaths) {
+            parts.push(`![](${ap})`);
+          }
+        }
+        if (Array.isArray(ev.payload.tags) && ev.payload.tags.length > 0) {
+          parts.push(
+            ev.payload.tags
+              .map((t) => `#${String(t).trim().replace(/^#+/, "")}`)
+              .join(" "),
+          );
+        }
+        const content = parts.join("\n").trim();
+        if (!content) return;
+        const days = await loadAllSuijiDays(false, root);
+        const existingDay = days.find((d) => d.date === date);
+        const nextEntries: SuijiEntry[] = [
+          ...(existingDay?.entries || []),
+          {
+            id: `${date}-${time}-${Date.now()}`,
+            date,
+            time,
+            content,
+            tags: extractSuijiTags(content),
+          },
+        ];
+        await saveSuijiDay(false, root, date, nextEntries);
+        showSyncToast({
+          channel: "webdav",
+          kind: "ok",
+          title: "已存入闪念",
+          detail: ev.payload.title || "来自浏览器插件",
+          durationMs: 2800,
+        });
+      })();
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenSuiji = fn;
+    });
+
+    return () => {
+      disposed = true;
+      unlistenClip?.();
+      unlistenSuiji?.();
     };
   }, [root, android, folder]);
   /** 恢复默认只重置偏好，笔记库路径、笔记内容、标签、最近打开都不动 */
@@ -1475,7 +1816,15 @@ export function App() {
     const theme = loadAppTheme();
     setAppTheme(theme);
     applyAppTheme(theme);
-    setSettingsSection("appearance");
+    // 只清 localStorage 不够：这些项的内存 state 也得回默认，否则界面仍显示旧值
+    updateEditorTypography(defaultEditorTypography());
+    handleContentWidthChange("standard");
+    handleDocLineHeightChange("normal");
+    saveTapeSettings(DEFAULT_TAPE_SETTINGS);
+    saveViewFilterPrefs(DEFAULT_VIEW_FILTER_PREFS);
+    saveAnnotationMode("compact");
+    setPasteImageMode(readPasteImageMode(null));
+    // 留在用户当前所在的分区，别把人踢回「外观主题」
     setResetConfirm(false);
   };
   /** 整库导出：先选目标文件夹，再逐篇转换，同名文件跳过不覆盖 */
@@ -1645,6 +1994,29 @@ export function App() {
   const fileTags = tagStore.fileTags;
   const favoriteEntries = tagStore.favorites;
 
+  /**
+   * 全库文件夹路径（含各层级），供「移动到…」选目标用。
+   * `folders` 只有第一层，这里用笔记的 folder 字段补全深层，
+   * 再加上已展开目录里缓存的子文件夹。
+   */
+  const allFolderPaths = useMemo(() => {
+    const set = new Set<string>();
+    for (const f of folders) if (f) set.add(f);
+    for (const note of notes) {
+      let current = note.folder || "";
+      while (current) {
+        set.add(current);
+        const idx = current.lastIndexOf("/");
+        current = idx >= 0 ? current.slice(0, idx) : "";
+      }
+    }
+    for (const [folderPath, children] of Object.entries(folderChildren)) {
+      if (folderPath) set.add(folderPath);
+      for (const f of children.folders) if (f) set.add(f);
+    }
+    return Array.from(set);
+  }, [folders, notes, folderChildren]);
+
   const handleCreateFileTag = useCallback(
     (rawTag: string): boolean => createFileTag(root, rawTag),
     [root],
@@ -1764,6 +2136,7 @@ export function App() {
   const [pendingHeading, setPendingHeading] = useState<string | undefined>(
     undefined,
   );
+  const [libraryRefreshTick, setLibraryRefreshTick] = useState(0);
   const [openTabs, setOpenTabs] = useState<Note[]>([]);
   const openTabsRef = useRef<Note[]>([]);
   openTabsRef.current = openTabs;
@@ -3122,10 +3495,15 @@ export function App() {
     };
   }, [android]);
   const loadFolderChildren = useCallback(
-    async (path: string, dir: string) => {
+    async (path: string, dir: string, options?: { force?: boolean }) => {
       if (!path || !dir || !isTauri() || android === null) return;
       try {
-        const listing = await listDirectory(android === true, path, dir);
+        const listing = await listDirectory(
+          android === true,
+          path,
+          dir,
+          options,
+        );
         setFolderChildren((prev) => ({
           ...prev,
           [dir]: { folders: listing.folders, notes: listing.notes },
@@ -3147,8 +3525,9 @@ export function App() {
       const nextMap = { ...expandedFoldersRef.current, [dir]: nextOpen };
       expandedFoldersRef.current = nextMap;
       setExpandedFolders(nextMap);
-      if (nextOpen && root) {
-        void loadFolderChildren(root, dir);
+      if (root) {
+        void loadFolderChildren(root, dir, { force: true });
+        setLibraryRefreshTick((v) => v + 1);
       }
     },
     [root, loadFolderChildren],
@@ -3213,9 +3592,13 @@ export function App() {
       searchCache.current = null;
       bodyTextCache.current.clear();
       invalidateTaskIndex(root);
+      invalidateLibraryCache(path);
       setSearchVersion((version) => version + 1);
+      setLibraryRefreshTick((v) => v + 1);
       try {
-        const listing = await listDirectory(android === true, path, "");
+        const listing = await listDirectory(android === true, path, "", {
+          force: true,
+        });
         if (request !== listingRequest.current) return;
         setNotes(listing.notes);
         seedRecentFilesFromNotes(path, listing.notes);
@@ -3233,18 +3616,27 @@ export function App() {
           const entries = await Promise.all(
             Array.from(dirsToRefresh).map(async (d) => {
               try {
-                const sub = await listDirectory(android === true, path, d);
-                return [d, { folders: sub.folders, notes: sub.notes }] as const;
+                const sub = await listDirectory(android === true, path, d, {
+                  force: true,
+                });
+                return [
+                  d,
+                  { folders: sub.folders, notes: sub.notes } as const,
+                ] as const;
               } catch {
-                return null;
+                return [d, null] as const;
               }
             }),
           );
           if (request !== listingRequest.current) return;
           setFolderChildren((prev) => {
             const next = { ...prev };
-            for (const entry of entries) {
-              if (entry) next[entry[0]] = entry[1];
+            for (const [d, val] of entries) {
+              if (val) {
+                next[d] = { folders: val.folders, notes: val.notes };
+              } else {
+                delete next[d];
+              }
             }
             return next;
           });
@@ -3253,7 +3645,7 @@ export function App() {
         if (request === listingRequest.current) setError(errorText(e));
       }
     },
-    [android],
+    [android, root],
   );
   useEffect(() => {
     if (root && isTauri() && android !== null) void refresh(root, "");
@@ -3396,6 +3788,113 @@ export function App() {
       treeExpandTimerRef.current = undefined;
     }
   }, []);
+
+  /** 目录页「移动到…」：单篇 / 单文件夹 / 批量共用一个入口 */
+  const confirmMove = useCallback(
+    async (targetFolder: string) => {
+      if (!root || !moveDialog || moveBusy) return;
+      const entries =
+        moveDialog.kind === "note"
+          ? [{ path: moveDialog.note.path }]
+          : moveDialog.kind === "folder"
+            ? [{ path: moveDialog.path }]
+            : moveDialog.paths.map((p) => ({ path: p }));
+      setMoveBusy(true);
+      setMoveError("");
+      const failed: string[] = [];
+      let moved = 0;
+      try {
+        for (const entry of entries) {
+          try {
+            const newPath = await invoke<string>("move_entry", {
+              root,
+              path: entry.path,
+              targetFolder,
+            });
+            remapClipTargetPath(root, entry.path, newPath);
+            // 打开中的笔记跟着搬家，否则下次保存会写回旧位置
+            if (selected && selected.path === entry.path) {
+              await select({
+                ...selected,
+                path: newPath,
+                folder: newPath.split("/").slice(0, -1).join("/"),
+              });
+            }
+            moved += 1;
+          } catch (e) {
+            // 目标已有同名条目时后端会报错：跳过这一项，不影响其它项
+            failed.push(
+              `${entry.path.split("/").pop() || entry.path}：${errorText(e)}`,
+            );
+          }
+        }
+        await refresh(root, folder);
+        if (targetFolder) void loadFolderChildren(root, targetFolder);
+        if (failed.length === 0) {
+          setMoveDialog(null);
+        } else if (moved === 0) {
+          setMoveError(`移动失败：${failed[0]}`);
+        } else {
+          setMoveError(
+            `已移动 ${moved} 项，${failed.length} 项未移动：${failed.join("；")}`,
+          );
+        }
+      } finally {
+        setMoveBusy(false);
+      }
+    },
+    [
+      root,
+      moveDialog,
+      moveBusy,
+      selected,
+      select,
+      folder,
+      refresh,
+      loadFolderChildren,
+    ],
+  );
+
+  /** 目录页批量导出选中笔记到库外文件夹 */
+  const exportSelectedNotes = useCallback(
+    async (targets: Note[]) => {
+      if (!root || android !== false || targets.length === 0) return;
+      const destination = await openDialog({
+        directory: true,
+        multiple: false,
+      });
+      if (typeof destination !== "string") return;
+      const libraryRoot = root.replace(/\/+$/, "");
+      if (
+        destination === libraryRoot ||
+        destination.startsWith(`${libraryRoot}/`)
+      ) {
+        setExportMessage("请选择笔记库以外的文件夹，避免导出文件混进笔记库。");
+        return;
+      }
+      setExporting(true);
+      setExportMessage(`正在导出 ${targets.length} 篇…`);
+      try {
+        const result = await exportLibraryAsMarkdown(
+          root,
+          destination,
+          targets,
+          (done, total, name) =>
+            setExportMessage(`正在导出 ${done}/${total}：${name}`),
+        );
+        setExportMessage(
+          `已导出 ${result.written} 篇到 ${destination}${
+            result.skipped > 0 ? `，跳过 ${result.skipped} 篇同名文件` : ""
+          }${result.failed > 0 ? `，${result.failed} 篇失败` : ""}`,
+        );
+      } catch (e) {
+        setExportMessage(`导出失败：${errorText(e)}`);
+      } finally {
+        setExporting(false);
+      }
+    },
+    [root, android],
+  );
 
   const canDropTreeItem = useCallback(
     (
@@ -4516,9 +5015,11 @@ export function App() {
     visited: Set<string> = new Set(),
   ): React.ReactNode => {
     const indentPx = 8 + depth * 14;
-    const rawFolders = showSuijiInFiles
-      ? folderList
-      : folderList.filter((f) => !isSuijiPath(f));
+    const rawFolders = folderList.filter(
+      (f) =>
+        (showSuijiInFiles || !isSuijiPath(f)) &&
+        (showDailyNotesInFiles || !isDailyNotesPath(f)),
+    );
     const visibleFolders = [...rawFolders].sort((a, b) => {
       // 专属「问答」目录（物理路径 对话/）默认固定在文件树最顶部
       if (depth === 0) {
@@ -4536,9 +5037,11 @@ export function App() {
         ? b.localeCompare(a, "zh-CN")
         : a.localeCompare(b, "zh-CN");
     });
-    const rawNotes = showSuijiInFiles
-      ? noteList
-      : noteList.filter((n) => !isSuijiPath(n.path));
+    const rawNotes = noteList.filter(
+      (n) =>
+        (showSuijiInFiles || !isSuijiPath(n.path)) &&
+        (showDailyNotesInFiles || !isDailyNotesPath(n.path)),
+    );
     const visibleNotes = [...rawNotes].sort((a, b) => {
       const pinA = pinnedTreeKeys.indexOf(`note:${a.path}`);
       const pinB = pinnedTreeKeys.indexOf(`note:${b.path}`);
@@ -4564,12 +5067,16 @@ export function App() {
             ? childData.folders.filter((cf) => !nextVisited.has(cf))
             : [];
           const childNotes = childData ? childData.notes : [];
-          const visibleChildFolders = showSuijiInFiles
-            ? childFolders
-            : childFolders.filter((cf) => !isSuijiPath(cf));
-          const visibleChildNotes = showSuijiInFiles
-            ? childNotes
-            : childNotes.filter((n) => !isSuijiPath(n.path));
+          const visibleChildFolders = childFolders.filter(
+            (cf) =>
+              (showSuijiInFiles || !isSuijiPath(cf)) &&
+              (showDailyNotesInFiles || !isDailyNotesPath(cf)),
+          );
+          const visibleChildNotes = childNotes.filter(
+            (n) =>
+              (showSuijiInFiles || !isSuijiPath(n.path)) &&
+              (showDailyNotesInFiles || !isDailyNotesPath(n.path)),
+          );
           // 空文件夹不显示展开箭头，也不显示「空文件夹」占位
           const isEmptyFolder =
             Boolean(childData) &&
@@ -4835,10 +5342,17 @@ export function App() {
                     />
                   ) : isClipNotePath(root, n.path) ? (
                     <Scissors size={14} className="tree-clip-icon" />
+                  ) : n.format === "html" ? (
+                    <FileCode2 size={15} />
                   ) : (
                     <FileText size={15} />
                   )}
                   <span className="tree-label">{n.name}</span>
+                  {isAttachmentNote(n) && (
+                    <span className={`tree-format-badge is-${n.format}`}>
+                      {n.format.toUpperCase()}
+                    </span>
+                  )}
                   {isPinnedNote && (
                     <span
                       className="tree-pin-badge"
@@ -5033,10 +5547,17 @@ export function App() {
                 {!pinned &&
                   (isDialogPath(tab.path) ? (
                     <MessageCircleQuestion size={12} strokeWidth={1.85} className="tree-dialog-icon" />
+                  ) : tab.format === "html" ? (
+                    <FileCode2 size={12} />
                   ) : (
                     <FileText size={12} />
                   ))}
                 <span className="qj-tab-label">{tab.name}</span>
+                {isAttachmentNote(tab) && (
+                  <span className={`tree-format-badge is-${tab.format}`}>
+                    {tab.format.toUpperCase()}
+                  </span>
+                )}
               </button>
               {!pinned && (
                 <button
@@ -5138,7 +5659,7 @@ export function App() {
               setViewMode("note");
             }
           } catch (err) {
-            setError(`导入并转换为青记格式失败：${errorText(err)}`);
+            setError(`导入并转换为 QNote 格式失败：${errorText(err)}`);
           }
         })();
       }}
@@ -5445,6 +5966,8 @@ export function App() {
                 docBridge ? (
                 <DocumentPanel
                   embedded
+                  root={root}
+                  notePath={selected.path}
                   noteName={selected.name}
                   outline={anchoredOutline}
                   tasks={docBridge.tasks}
@@ -5560,6 +6083,7 @@ export function App() {
                         onClick={() => {
                           if (suppressTreeClickRef.current) return;
                           openFolderTab("");
+                          if (root) void refresh(root, "");
                         }}
                         onContextMenu={(e) => {
                           if (android !== false || !root) return;
@@ -5741,6 +6265,7 @@ export function App() {
               "qj-outline-column" +
               (sidebarCollapsed ? " is-at-window-left" : "")
             }
+            data-editor-style={editorStyle}
             style={{ width: outlineColumnWidth }}
             aria-label="独立目录栏"
           >
@@ -5753,6 +6278,8 @@ export function App() {
             </div>
             <div className="qj-outline-column-body">
               <DocumentPanel
+                root={root}
+                notePath={selected.path}
                 noteName={selected.name}
                 outline={anchoredOutline}
                 tasks={docBridge.tasks}
@@ -6044,22 +6571,33 @@ export function App() {
               <FolderDirectoryPane
                 root={root}
                 folder={folder}
-                folders={
-                  showSuijiInFiles
-                    ? folders
-                    : folders.filter((f) => !isSuijiPath(f))
-                }
-                notes={
-                  showSuijiInFiles
-                    ? notes
-                    : notes.filter((n) => !isSuijiPath(n.path))
-                }
+                refreshTick={libraryRefreshTick}
+                folders={folders.filter(
+                  (f) =>
+                    (showSuijiInFiles || !isSuijiPath(f)) &&
+                    (showDailyNotesInFiles || !isDailyNotesPath(f)),
+                )}
+                notes={notes.filter(
+                  (n) =>
+                    (showSuijiInFiles || !isSuijiPath(n.path)) &&
+                    (showDailyNotesInFiles || !isDailyNotesPath(n.path)),
+                )}
                 android={android === true}
                 sidebarCollapsed={sidebarCollapsed && !isOriginDetail}
                 onToggleSidebar={() => setSidebarCollapsed(false)}
                 onOpenFolder={(nextFolder) => {
                   selectionRequest.current++;
                   setFolder(nextFolder);
+                  if (root) {
+                    if (nextFolder) {
+                      void loadFolderChildren(root, nextFolder, {
+                        force: true,
+                      });
+                    } else {
+                      void refresh(root, "");
+                    }
+                    setLibraryRefreshTick((v) => v + 1);
+                  }
                 }}
                 onOpenNote={(note: Note, targetHeading?: string) => {
                   setPendingHeading(targetHeading);
@@ -6076,6 +6614,70 @@ export function App() {
                 onCreateNote={(kind) => openCreateDialog(folder, kind)}
                 favorites={favoriteEntries}
                 onToggleFavorite={(note: Note) => toggleFavorite(root, note)}
+                onRequestRenameNote={(note) => {
+                  selectionRequest.current++;
+                  setFolderError("");
+                  setNewName(note.name);
+                  setRenamingNote(note);
+                }}
+                onRequestRenameFolder={(folderPath) => {
+                  selectionRequest.current++;
+                  setFolderError("");
+                  setNewName(folderPath.split("/").pop() || "");
+                  setRenamingFolder(folderPath);
+                }}
+                onRequestTrashNote={(note) => {
+                  selectionRequest.current++;
+                  setFolderError("");
+                  setTrashingNote(note);
+                }}
+                onRequestTrashFolder={(folderPath) => {
+                  selectionRequest.current++;
+                  setFolderError("");
+                  setTrashingFolder(folderPath);
+                }}
+                onRequestCreateFolder={(parentFolder) => {
+                  selectionRequest.current++;
+                  setCreationError("");
+                  setNewName("");
+                  setCreateFolderTarget(parentFolder);
+                  setCreatingFolder(true);
+                }}
+                onRequestMove={(target) => {
+                  setMoveError("");
+                  if (target.kind === "note") {
+                    setMoveDialog({
+                      kind: "note",
+                      note: target.note,
+                      label: target.note.name,
+                    });
+                  } else {
+                    setMoveDialog({
+                      kind: "folder",
+                      path: target.path,
+                      label: target.path.split("/").pop() || target.path,
+                    });
+                  }
+                }}
+                onBatchMove={(targets) => {
+                  setMoveError("");
+                  setMoveDialog({
+                    kind: "batch",
+                    paths: targets.map((n) => n.path),
+                    label: `${targets.length} 篇笔记`,
+                  });
+                }}
+                onBatchTag={(targets, anchor) =>
+                  setBatchTagPicker({
+                    x: anchor.x,
+                    y: anchor.y,
+                    paths: targets.map((n) => n.path),
+                    label: `${targets.length} 篇笔记`,
+                  })
+                }
+                onBatchExport={(targets) => void exportSelectedNotes(targets)}
+                onBatchTrash={(targets) => void handleDeleteTaggedNotes(targets)}
+                allFolders={allFolderPaths}
               />
             </PaneLoader>
           ) : viewMode === "settings" ? (
@@ -6173,6 +6775,9 @@ export function App() {
                     <h2>{SECTION_TITLES[settingsSection].title}</h2>
                     <p>{SECTION_TITLES[settingsSection].desc}</p>
                   </div>
+                  {settingsSubItems && (
+                    <SettingsSubNav items={settingsSubItems} />
+                  )}
                   {settingsSection === "polish" && (
                     <section className="qj-settings-section">
                       <div className="qj-settings-section-head">
@@ -6440,7 +7045,7 @@ export function App() {
                   )}
                   {settingsSection === "editor" && (
                     <>
-                      <section className="qj-settings-section">
+                      <section className="qj-settings-section" data-settings-sub="reading">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
                             <ListTree size={15} />
@@ -6499,36 +7104,25 @@ export function App() {
                           </button>
                         </div>
                       </section>
-                      <section className="qj-settings-section">
+                      <section className="qj-settings-section" data-settings-sub="reading">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
-                            <Type size={15} />
+                            <ArrowLeftRight size={15} />
                           </span>
                           <div>
-                            <h3>编辑器排版风格</h3>
-                            <p>控制字号与行间距，切换后即时生效。</p>
+                            <h3>正文页宽</h3>
+                            <p>
+                              控制正文画布的左右留白；编辑器格式栏、手机端与这里共用同一份设置。
+                            </p>
                           </div>
                         </div>
                         <div
-                          className="qj-segmented"
+                          className="qj-settings-seg-grid is-triple"
                           role="radiogroup"
-                          aria-label="编辑器排版风格"
+                          aria-label="正文页宽"
                         >
-                          {(
-                            [
-                              {
-                                value: "default",
-                                label: "默认格式",
-                                desc: "舒适的中文阅读排版",
-                              },
-                              {
-                                value: "compact",
-                                label: "紧凑格式",
-                                desc: "更紧凑的文档密度与段落节奏",
-                              },
-                            ] as const
-                          ).map((option) => {
-                            const active = editorStyle === option.value;
+                          {CONTENT_WIDTH_OPTIONS.map((option) => {
+                            const active = contentWidth === option.value;
                             return (
                               <button
                                 key={option.value}
@@ -6536,27 +7130,317 @@ export function App() {
                                 role="radio"
                                 aria-checked={active}
                                 className={
-                                  "qj-segmented-option " +
-                                  (active ? "active" : "")
+                                  "qj-settings-seg-card" +
+                                  (active ? " active" : "")
                                 }
                                 onClick={() =>
-                                  handleEditorStyleChange(
-                                    option.value as EditorStyle,
-                                  )
+                                  handleContentWidthChange(option.value)
                                 }
                               >
-                                <span className="qj-segmented-label">
-                                  {option.label}
-                                </span>
-                                <span className="qj-segmented-desc">
-                                  {option.desc}
-                                </span>
+                                <ArrowLeftRight size={16} />
+                                <div>
+                                  <strong>{option.label}版</strong>
+                                  <span>{option.desc}</span>
+                                </div>
                               </button>
                             );
                           })}
                         </div>
                       </section>
-                      <section className="qj-settings-section">
+                      <section className="qj-settings-section" data-settings-sub="reading">
+                        <div className="qj-settings-section-head">
+                          <span className="qj-settings-icon">
+                            <AlignJustify size={15} />
+                          </span>
+                          <div>
+                            <h3>正文行距</h3>
+                            <p>
+                              调整段落之间的呼吸感；「标准」沿用当前排版风格自带的行距。
+                            </p>
+                          </div>
+                        </div>
+                        <div
+                          className="qj-settings-seg-grid"
+                          role="radiogroup"
+                          aria-label="正文行距"
+                        >
+                          {DOC_LINE_HEIGHT_OPTIONS.map((option) => {
+                            const active = docLineHeight === option.value;
+                            return (
+                              <button
+                                key={option.value}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                className={
+                                  "qj-settings-seg-card" +
+                                  (active ? " active" : "")
+                                }
+                                onClick={() =>
+                                  handleDocLineHeightChange(option.value)
+                                }
+                              >
+                                <AlignJustify size={16} />
+                                <div>
+                                  <strong>{option.label}</strong>
+                                  <span>{option.desc}</span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </section>
+                      <section className="qj-settings-section" data-settings-sub="saving">
+                        <div className="qj-settings-section-head">
+                          <span className="qj-settings-icon">
+                            <Save size={15} />
+                          </span>
+                          <div>
+                            <h3>保存与恢复</h3>
+                            <p>
+                              自动保存的节奏、兜底草稿保留多久，以及是否显示字数统计。
+                            </p>
+                          </div>
+                        </div>
+                        <div
+                          className="qj-settings-seg-grid"
+                          role="radiogroup"
+                          aria-label="自动保存间隔"
+                        >
+                          {AUTOSAVE_DELAY_OPTIONS.map((option) => {
+                            const active =
+                              editorSettings.autosaveDelayMs === option.value;
+                            return (
+                              <button
+                                key={option.value}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                className={
+                                  "qj-settings-seg-card" +
+                                  (active ? " active" : "")
+                                }
+                                onClick={() =>
+                                  updateEditorSettings({
+                                    autosaveDelayMs: option.value,
+                                  })
+                                }
+                              >
+                                <Clock size={16} />
+                                <div>
+                                  <strong>{option.label}</strong>
+                                  <span>{option.desc}</span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <p className="qj-settings-subhead">兜底草稿保留</p>
+                        <div
+                          className="qj-settings-seg-grid is-triple"
+                          role="radiogroup"
+                          aria-label="兜底草稿保留天数"
+                        >
+                          {DRAFT_KEEP_DAYS_OPTIONS.map((option) => {
+                            const active =
+                              editorSettings.draftKeepDays === option.value;
+                            return (
+                              <button
+                                key={option.value}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                className={
+                                  "qj-settings-seg-card" +
+                                  (active ? " active" : "")
+                                }
+                                onClick={() =>
+                                  updateEditorSettings({
+                                    draftKeepDays: option.value,
+                                  })
+                                }
+                              >
+                                <History size={16} />
+                                <div>
+                                  <strong>{option.label}</strong>
+                                  <span>{option.desc}</span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <label
+                          className="qj-settings-switch-row"
+                          htmlFor="qj-show-word-count"
+                        >
+                          <span className="qj-settings-switch-copy">
+                            <strong>显示字数统计</strong>
+                            <span>
+                              正文末尾显示「N 字 · 预计阅读 M 分钟」，关掉后不再显示
+                            </span>
+                          </span>
+                          <span className="qj-switch">
+                            <input
+                              id="qj-show-word-count"
+                              type="checkbox"
+                              checked={editorSettings.showWordCount}
+                              onChange={(e) =>
+                                updateEditorSettings({
+                                  showWordCount: e.target.checked,
+                                })
+                              }
+                            />
+                            <span className="qj-switch-track" aria-hidden="true">
+                              <span className="qj-switch-knob" />
+                            </span>
+                          </span>
+                        </label>
+                        <p className="qj-settings-note">
+                          落盘失败时内容会留在本地草稿里，下次打开仍可恢复；笔记正文另有历史版本可回退，
+                          这两项始终开启，不提供关闭开关。
+                        </p>
+                      </section>
+                      <section className="qj-settings-section" data-settings-sub="style">
+                        <div className="qj-settings-section-head">
+                          <span className="qj-settings-icon">
+                            <Type size={15} />
+                          </span>
+                          <div>
+                            <h3>编辑器排版风格</h3>
+                            <p>
+                              每一张都是真实排版预览，点一下立刻生效；星标收藏常用的两三套。
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            className="qj-settings-reset-btn"
+                            title="把排版风格、字体字号、正文页宽与行距恢复为默认"
+                            onClick={handleResetEditorLook}
+                          >
+                            恢复默认
+                          </button>
+                        </div>
+                        {(() => {
+                          // 收藏的排最前，其余按用途分组，避免 11 套平铺挑不出常用
+                          const favoriteOptions = EDITOR_STYLE_OPTIONS.filter(
+                            (o) => styleFavorites.includes(o.value),
+                          );
+                          const groups = EDITOR_STYLE_GROUPS.map((group) => ({
+                            group,
+                            options: EDITOR_STYLE_OPTIONS.filter(
+                              (o) =>
+                                o.group === group.value &&
+                                !styleFavorites.includes(o.value),
+                            ),
+                          })).filter((entry) => entry.options.length > 0);
+                          const renderCard = (option: EditorStyleOption) => {
+                            const active = editorStyle === option.value;
+                            const favorite = styleFavorites.includes(
+                              option.value,
+                            );
+                            return (
+                              <div
+                                key={option.value}
+                                className={
+                                  "qj-style-card" + (active ? " active" : "")
+                                }
+                              >
+                                <div className="qj-style-card-head">
+                                  <button
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={active}
+                                    className="qj-style-card-pick"
+                                    onClick={() =>
+                                      handleEditorStyleChange(
+                                        option.value as EditorStyle,
+                                      )
+                                    }
+                                  >
+                                    <span
+                                      className="qj-style-chip-dot"
+                                      style={{ background: option.accent }}
+                                    />
+                                    <strong>{option.label}</strong>
+                                    <span className="qj-style-card-desc">
+                                      {option.desc}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={
+                                      "qj-style-card-fav" +
+                                      (favorite ? " active" : "")
+                                    }
+                                    title={
+                                      favorite ? "取消收藏这套风格" : "收藏这套风格"
+                                    }
+                                    aria-label={
+                                      favorite
+                                        ? `取消收藏 ${option.label}`
+                                        : `收藏 ${option.label}`
+                                    }
+                                    aria-pressed={favorite}
+                                    onClick={() =>
+                                      toggleStyleFavorite(option.value)
+                                    }
+                                  >
+                                    <Star
+                                      size={13}
+                                      fill={favorite ? "currentColor" : "none"}
+                                    />
+                                  </button>
+                                </div>
+                                <div
+                                  className="paper qj-style-preview"
+                                  data-editor-style={option.value}
+                                  aria-hidden="true"
+                                >
+                                  <div className="prose">
+                                    <h2>章节标题</h2>
+                                    <p>正文一段，看清行距与字号。</p>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          };
+                          return (
+                            <>
+                              {favoriteOptions.length > 0 && (
+                                <div className="qj-style-group">
+                                  <div className="qj-style-group-head">
+                                    <strong>收藏</strong>
+                                    <span>常用的排版风格，排在最前</span>
+                                  </div>
+                                  <div
+                                    className="qj-style-card-grid"
+                                    role="radiogroup"
+                                    aria-label="收藏的排版风格"
+                                  >
+                                    {favoriteOptions.map(renderCard)}
+                                  </div>
+                                </div>
+                              )}
+                              {groups.map(({ group, options }) => (
+                                <div className="qj-style-group" key={group.value}>
+                                  <div className="qj-style-group-head">
+                                    <strong>{group.label}</strong>
+                                    <span>{group.desc}</span>
+                                  </div>
+                                  <div
+                                    className="qj-style-card-grid"
+                                    role="radiogroup"
+                                    aria-label={`${group.label}排版风格`}
+                                  >
+                                    {options.map(renderCard)}
+                                  </div>
+                                </div>
+                              ))}
+                            </>
+                          );
+                        })()}
+                      </section>
+                      <section className="qj-settings-section" data-settings-sub="elements">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
                             <MessageSquare size={15} />
@@ -6598,7 +7482,7 @@ export function App() {
                           })}
                         </div>
                       </section>
-                      <section className="qj-settings-section">
+                      <section className="qj-settings-section" data-settings-sub="elements">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
                             <StickyNote size={15} />
@@ -6810,7 +7694,7 @@ export function App() {
                           })}
                         </div>
                       </section>
-                      <section className="qj-settings-section">
+                      <section className="qj-settings-section" data-settings-sub="typography">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
                             <Type size={15} />
@@ -6945,7 +7829,7 @@ export function App() {
                           </div>
                         </div>
                       </section>
-                      <section className="qj-settings-section">
+                      <section className="qj-settings-section" data-settings-sub="elements">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
                             <MessageCircleQuestion size={15} />
@@ -6983,7 +7867,7 @@ export function App() {
                           </span>
                         </label>
                       </section>
-                      <section className="qj-settings-section">
+                      <section className="qj-settings-section" data-settings-sub="import">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
                             <FileText size={15} />
@@ -7037,7 +7921,7 @@ export function App() {
                           </div>
                         </div>
                       </section>
-                      <section className="qj-settings-section">
+                      <section className="qj-settings-section" data-settings-sub="elements">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
                             <Leaf size={15} />
@@ -7054,7 +7938,7 @@ export function App() {
                   )}
                   {settingsSection === "sync" && (
                     <>
-                      <section className="qj-settings-section">
+                      <section className="qj-settings-section" data-settings-sub="webdav">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
                             <Cloud size={15} />
@@ -7072,12 +7956,17 @@ export function App() {
                           onSynced={() => void refresh(root, folder)}
                         />
                       </section>
-                      <SyncSettings />
+                      <div data-settings-sub="caldav">
+                        <SyncSettings />
+                      </div>
+                      <div data-settings-sub="clipper">
+                        <ClipperSettingsCard root={root} />
+                      </div>
                     </>
                   )}
                   {settingsSection === "behavior" && (
                     <>
-                      <section className="qj-settings-section">
+                      <section className="qj-settings-section" data-settings-sub="window">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
                             <PictureInPicture2 size={15} />
@@ -7139,7 +8028,7 @@ export function App() {
                           </button>
                         </div>
                       </section>
-                      <section className="qj-settings-section">
+                      <section className="qj-settings-section" data-settings-sub="clip">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
                             <Sparkles size={15} />
@@ -7176,8 +8065,35 @@ export function App() {
                             </span>
                           </span>
                         </label>
+                        <label
+                          className="qj-settings-switch-row"
+                          htmlFor="show-daily-notes-in-files"
+                        >
+                          <span className="qj-settings-switch-copy">
+                            <strong>在文件树中显示「每日笔记」</strong>
+                            <span>
+                              默认隐藏，每日笔记统一在「日历」中查看与编辑。
+                            </span>
+                          </span>
+                          <span className="qj-switch">
+                            <input
+                              id="show-daily-notes-in-files"
+                              type="checkbox"
+                              checked={showDailyNotesInFiles}
+                              onChange={(e) =>
+                                handleShowDailyNotesInFilesChange(e.target.checked)
+                              }
+                            />
+                            <span
+                              className="qj-switch-track"
+                              aria-hidden="true"
+                            >
+                              <span className="qj-switch-knob" />
+                            </span>
+                          </span>
+                        </label>
                       </section>
-                      <section className="qj-settings-section">
+                      <section className="qj-settings-section" data-settings-sub="nav">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
                             <ArrowLeftRight size={15} />
@@ -7215,7 +8131,7 @@ export function App() {
                           </span>
                         </label>
                       </section>
-                      <section className="qj-settings-section">
+                      <section className="qj-settings-section" data-settings-sub="nav">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
                             <Pin size={15} />
@@ -7253,7 +8169,7 @@ export function App() {
                           </span>
                         </label>
                       </section>
-                      <section className="qj-settings-section">
+                      <section className="qj-settings-section" data-settings-sub="nav">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
                             <PanelLeftClose size={15} />
@@ -7340,7 +8256,7 @@ export function App() {
                   )}
                   {settingsSection === "about" && (
                     <>
-                      <section className="qj-settings-section">
+                      <section className="qj-settings-section" data-settings-sub="library">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
                             <Info size={15} />
@@ -7389,7 +8305,7 @@ export function App() {
                           </button>
                         </div>
                       </section>
-                      <section className="qj-settings-section">
+                      <section className="qj-settings-section" data-settings-sub="export">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
                             <Download size={15} />
@@ -7424,7 +8340,7 @@ export function App() {
                         )}
                       </section>
                       {IS_DEV && (
-                        <section className="qj-settings-section">
+                        <section className="qj-settings-section" data-settings-sub="prefs">
                           <div className="qj-settings-section-head">
                             <span className="qj-settings-icon">
                               <Sparkles size={15} />
@@ -7463,17 +8379,19 @@ export function App() {
                           )}
                         </section>
                       )}
-                      <SecuritySettingsSection
-                        root={root}
-                        android={android === true}
-                        onRequestUnlock={() => setVaultUnlockOpen(true)}
-                        onVaultLocked={() => {
-                          setSelected(null);
-                          setData(null);
-                          setVaultUnlockOpen(true);
-                        }}
-                      />
-                      <section className="qj-settings-section">
+                      <div data-settings-sub="prefs">
+                        <SecuritySettingsSection
+                          root={root}
+                          android={android === true}
+                          onRequestUnlock={() => setVaultUnlockOpen(true)}
+                          onVaultLocked={() => {
+                            setSelected(null);
+                            setData(null);
+                            setVaultUnlockOpen(true);
+                          }}
+                        />
+                      </div>
+                      <section className="qj-settings-section" data-settings-sub="prefs">
                         <div className="qj-settings-section-head">
                           <span className="qj-settings-icon">
                             <RotateCcw size={15} />
@@ -7536,8 +8454,62 @@ export function App() {
                 <ChevronLeft size={17} /> 笔记
               </button>
               <ErrorBoundary fallbackTitle="编辑器渲染异常">
-                <Suspense fallback={<main className="empty">正在打开…</main>}>
-                  <EditorPane
+                {isAttachmentNote(selected) ? (
+                  <DocumentAttachmentPreview
+                    root={root}
+                    note={selected}
+                    data={data}
+                    android={android === true}
+                    sidebarCollapsed={sidebarCollapsed}
+                    onToggleSidebar={() => setSidebarCollapsed(false)}
+                    onLibraryChanged={() => refresh(root, folder)}
+                    onOpenNote={openPage}
+                    onOpenInRightPane={
+                      android === false
+                        ? async (targetNote) => {
+                            // 附件点击「右侧分栏」时，在右侧打开或新建配套笔记（而非重复显示同一份 PDF）
+                            const noteName = `${targetNote.name} - 笔记`;
+                            const noteRelPath = targetNote.folder
+                              ? `${targetNote.folder}/${noteName}.qn`
+                              : `${noteName}.qn`;
+                            try {
+                              await readNote(false, root, noteRelPath);
+                            } catch {
+                              const createdPath = await invoke<string>("create_note", {
+                                root,
+                                folder: targetNote.folder,
+                                name: noteName,
+                                format: "qingji",
+                              });
+                              await refresh(root, folder);
+                              await openInRightPane(
+                                {
+                                  path: createdPath,
+                                  name: noteName,
+                                  folder: targetNote.folder,
+                                  format: "qingji",
+                                },
+                                { forceSplit: true },
+                              );
+                              return;
+                            }
+                            await openInRightPane(
+                              {
+                                path: noteRelPath,
+                                name: noteName,
+                                folder: targetNote.folder,
+                                format: "qingji",
+                              },
+                              { forceSplit: true },
+                            );
+                          }
+                        : undefined
+                    }
+                    onReload={reload}
+                  />
+                ) : (
+                  <Suspense fallback={<main className="empty">正在打开…</main>}>
+                    <EditorPane
                     key={`${selected.path}:${data.revision}:${reloadGeneration}`}
                     root={root}
                     note={selected}
@@ -7774,7 +8746,8 @@ export function App() {
                       void refresh(root, folder);
                     }}
                   />
-                </Suspense>
+                  </Suspense>
+                )}
               </ErrorBoundary>
             </div>
           ) : (
@@ -7815,6 +8788,7 @@ export function App() {
             root={root}
             note={rightPaneNote.note}
             data={rightPaneNote.data}
+            android={android === true}
             readOnly={
               android === true || rightPaneNote.note.path === selected?.path
             }
@@ -8412,6 +9386,53 @@ export function App() {
             </button>
           )}
           <div className="qj-menu-sep" role="separator" />
+          {!isDialogPath(noteContextMenu.note.folder || "") && (
+            <button
+              type="button"
+              role="menuitem"
+              aria-label={`在同级目录中新建笔记`}
+              onClick={() => {
+                const targetFolder = noteContextMenu.note.folder || "";
+                setNoteContextMenu(null);
+                openCreateDialog(targetFolder, "normal");
+              }}
+            >
+              <Plus size={14} />
+              <span>新建笔记</span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            aria-label={`在同级目录中新建问答`}
+            onClick={() => {
+              const targetFolder = noteContextMenu.note.folder || "";
+              setNoteContextMenu(null);
+              openCreateDialog(targetFolder, "qa");
+            }}
+          >
+            <MessageCircleQuestion size={14} className="tree-dialog-icon" />
+            <span>新建问答</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            title="在这个文件所在目录中新建文件夹"
+            aria-label={`在同级目录中新建文件夹`}
+            onClick={() => {
+              const targetFolder = noteContextMenu.note.folder || "";
+              setNoteContextMenu(null);
+              selectionRequest.current++;
+              setCreationError("");
+              setNewName("");
+              setCreateFolderTarget(targetFolder);
+              setCreatingFolder(true);
+            }}
+          >
+            <FolderPlus size={14} />
+            <span>新建文件夹</span>
+          </button>
+          <div className="qj-menu-sep" role="separator" />
           {android === false && !isClipNotePath(root, noteContextMenu.note.path) && (
             <button
               type="button"
@@ -8581,6 +9602,70 @@ export function App() {
             return true;
           }}
           onClose={() => setTagPicker(null)}
+        />
+      )}
+      {batchTagPicker && (
+        <TagPicker
+          x={batchTagPicker.x}
+          y={batchTagPicker.y}
+          tags={fileTagPool}
+          // 批量：只有全部选中笔记都带这个标签才算「已选」，点一下才全摘掉；
+          // 否则点一下是给缺的补上，不会误删已有标签。
+          selected={fileTagPool.filter((tag) =>
+            batchTagPicker.paths.every((p) => (fileTags[p] || []).includes(tag)),
+          )}
+          title={`批量标签 · ${batchTagPicker.label}`}
+          onToggle={(tag) => {
+            const allHave = batchTagPicker.paths.every((p) =>
+              (fileTags[p] || []).includes(tag),
+            );
+            if (allHave) {
+              removeTagFromNotes(root, batchTagPicker.paths, tag);
+            } else {
+              addTagToNotes(root, batchTagPicker.paths, tag);
+            }
+          }}
+          onCreate={(tag) => {
+            if (!handleCreateFileTag(tag)) return false;
+            addTagToNotes(root, batchTagPicker.paths, tag);
+            return true;
+          }}
+          onClose={() => setBatchTagPicker(null)}
+        />
+      )}
+      {moveDialog && (
+        <MoveTargetDialog
+          rootName={
+            root ? root.split("/").filter(Boolean).pop() || "根目录" : "根目录"
+          }
+          folders={allFolderPaths}
+          moving={
+            moveDialog.kind === "note"
+              ? {
+                  kind: "note",
+                  path: moveDialog.note.path,
+                  label: moveDialog.label,
+                }
+              : moveDialog.kind === "folder"
+                ? {
+                    kind: "folder",
+                    path: moveDialog.path,
+                    label: moveDialog.label,
+                  }
+                : {
+                    kind: "batch",
+                    paths: moveDialog.paths,
+                    label: moveDialog.label,
+                  }
+          }
+          busy={moveBusy}
+          error={moveError}
+          onConfirm={(target) => void confirmMove(target)}
+          onClose={() => {
+            if (moveBusy) return;
+            setMoveDialog(null);
+            setMoveError("");
+          }}
         />
       )}
       {searchOpen && (

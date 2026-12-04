@@ -33,6 +33,8 @@ vi.mock("./storage", () => ({
   ),
   listNotes: vi.fn(async () => []),
   readNote: vi.fn(async () => ({ content: "内容", revision: "r1" })),
+  // main.tsx 换库/建笔记后会清缓存，mock 里补上这个导出，否则整个组件树渲染失败
+  invalidateLibraryCache: vi.fn(),
 }));
 vi.mock("./EditorPane", () => ({
   default: ({ note }: { note: import("./types").Note }) => (

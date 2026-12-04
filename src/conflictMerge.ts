@@ -1,3 +1,5 @@
+import { decodeDocument, encodeDocument, type QNoteDocument } from "./model";
+
 /**
  * 冲突合并：以「块」为单位做 LCS 对齐，而不是逐字符自动合并。
  *
@@ -31,15 +33,14 @@ function splitMarkdown(text: string): Block[] {
     .map((block) => ({ key: block }));
 }
 
+/** 读走 decodeDocument：解析失败（含版本校验不过）时返回 null，与旧行为一致。 */
 function splitQNote(
   text: string,
-): { blocks: Block[]; file: Record<string, unknown> } | null {
+): { blocks: Block[]; file: QNoteDocument } | null {
   try {
-    const parsed = JSON.parse(text) as Record<string, unknown> & {
-      content?: { content?: unknown[] };
-    };
-    const nodes = parsed?.content?.content;
-    if (!parsed || !Array.isArray(nodes)) return null;
+    const parsed = decodeDocument(text);
+    const nodes = parsed.content.content;
+    if (!Array.isArray(nodes)) return null;
     return {
       blocks: nodes.map((node) => ({ key: JSON.stringify(node) })),
       file: parsed,
@@ -148,16 +149,15 @@ export function mergeConflictContent(
     const remote = splitQNote(remoteContent);
     if (local && remote) {
       const { keys, stats } = mergeBlocks(local.blocks, remote.blocks);
-      const docNode = local.file.content as Record<string, unknown>;
-      const mergedDoc = {
-        ...local.file,
-        content: {
-          ...docNode,
-          content: keys.map((key) => JSON.parse(key)),
-        },
+      const docNode = local.file.content;
+      const mergedContent = {
+        ...docNode,
+        content: keys.map((key) => JSON.parse(key)),
       };
+      // 写走 encodeDocument：版本号统一为 CURRENT_DOCUMENT_VERSION，
+      // 避免 local 是 v1、remote 是 v2 时合并结果版本倒退成「混血文件」。
       return {
-        content: `${JSON.stringify(mergedDoc, null, 2)}\n`,
+        content: encodeDocument(mergedContent, local.file),
         stats,
       };
     }

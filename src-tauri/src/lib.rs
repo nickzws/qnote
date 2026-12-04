@@ -1,4 +1,6 @@
 mod caldav;
+#[cfg(not(target_os = "android"))]
+mod clipper;
 mod diag;
 mod envelope;
 mod history;
@@ -151,20 +153,25 @@ fn file_revision(path: &Path) -> Result<String, String> {
 /// 全应用唯一的 QNote 笔记扩展名，新建、写入、导出、重命名统一使用。
 const NOTE_EXT: &str = "qn";
 
+/// `.qn` 文档 JSON 的 format 版本号（对应前端 `CURRENT_DOCUMENT_VERSION`）。
+/// 新建空笔记与剪藏落盘都必须写这个值，避免再散落硬编码。
+/// 注意：与 `envelope.rs` 的 `ENVELOPE_VERSION`（二进制信封版本）是两个正交的版本轴。
+pub(crate) const QN_DOCUMENT_VERSION: u32 = 2;
+
 /// 内部格式标识仍使用 "qingji"，避免影响前端与文档内容格式。
 fn is_qingji_ext(ext: &str) -> bool {
     ext == NOTE_EXT
 }
 fn is_note_ext(ext: &str) -> bool {
-    ext == "md" || is_qingji_ext(ext)
+    note_format(ext).is_some()
 }
 fn note_format(ext: &str) -> Option<&'static str> {
-    if ext == "md" {
-        Some("md")
-    } else if is_qingji_ext(ext) {
-        Some("qingji")
-    } else {
-        None
+    match ext.to_ascii_lowercase().as_str() {
+        "md" => Some("md"),
+        "qn" => Some("qingji"),
+        "pdf" => Some("pdf"),
+        "html" | "htm" => Some("html"),
+        _ => None,
     }
 }
 fn collect_notes(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Result<(), String> {
@@ -277,6 +284,11 @@ async fn read_note(
         let file = existing_file(&root_dir, &path)?;
         let bytes = fs::read(&file).map_err(|e| format!("读取失败：{e}"))?;
         let rev = revision(&bytes);
+        let ext_lower = file
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
         let content = if is_qnote_path(&file) {
             match envelope::decode_note_bytes(&bytes, dek.as_deref()) {
                 Ok((text, _level)) => text,
@@ -296,6 +308,10 @@ async fn read_note(
                     return Err(err.to_string());
                 }
             }
+        } else if ext_lower == "pdf" {
+            String::new()
+        } else if ext_lower == "html" || ext_lower == "htm" {
+            String::from_utf8_lossy(&bytes).into_owned()
         } else {
             String::from_utf8(bytes).map_err(|_| "文件不是 UTF-8 文本".to_string())?
         };
@@ -313,18 +329,21 @@ async fn read_asset(root: String, path: String, asset: String) -> Result<String,
         .await
         .map_err(|e| format!("读取图片失败：{e}"))?
 }
-fn read_limited_image(path: &Path) -> Result<Vec<u8>, String> {
+fn read_limited_bytes(path: &Path, limit: u64, label: &str) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    const LIMIT: u64 = 16 * 1024 * 1024;
-    let file = fs::File::open(path).map_err(|e| format!("读取图片失败：{e}"))?;
+    let file = fs::File::open(path).map_err(|e| format!("读取{label}失败：{e}"))?;
     let mut bytes = Vec::new();
-    file.take(LIMIT + 1)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("读取图片失败：{e}"))?;
-    if bytes.len() as u64 > LIMIT {
-        return Err("图片超过 16 MB".into());
+        .map_err(|e| format!("读取{label}失败：{e}"))?;
+    if bytes.len() as u64 > limit {
+        let mb = limit / (1024 * 1024);
+        return Err(format!("{label}超过 {mb} MB 上限，建议使用系统应用打开"));
     }
     Ok(bytes)
+}
+fn read_limited_image(path: &Path) -> Result<Vec<u8>, String> {
+    read_limited_bytes(path, 16 * 1024 * 1024, "图片")
 }
 fn read_asset_file(root: String, path: String, asset: String) -> Result<String, String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
@@ -363,6 +382,50 @@ async fn import_image(root: String, path: String, source: String) -> Result<Stri
     tauri::async_runtime::spawn_blocking(move || import_image_file(root, path, source))
         .await
         .map_err(|e| format!("导入图片失败：{e}"))?
+}
+#[tauri::command]
+async fn save_pasted_image(
+    root: String,
+    path: String,
+    data_b64: String,
+    extension: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let root_dir = root_path(&root)?;
+        let note_file = existing_file(&root_dir, &path)?;
+        let raw_b64 = data_b64
+            .trim()
+            .split_once(";base64,")
+            .map(|(_, body)| body)
+            .unwrap_or_else(|| data_b64.trim());
+        let bytes = STANDARD
+            .decode(raw_b64.as_bytes())
+            .map_err(|_| "剪贴板图片数据无效".to_string())?;
+        const LIMIT: usize = 16 * 1024 * 1024;
+        if bytes.is_empty() {
+            return Err("剪贴板图片为空".into());
+        }
+        if bytes.len() > LIMIT {
+            return Err("图片超过 16 MB".into());
+        }
+        let ext_lower = extension.trim().trim_start_matches('.').to_ascii_lowercase();
+        let ext = if is_image_ext(&ext_lower) {
+            ext_lower
+        } else {
+            "png".to_string()
+        };
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let stem = format!("paste-{ts}");
+        save_image_bytes(&root_dir, &note_file, &stem, &ext, &bytes)
+    })
+    .await
+    .map_err(|e| format!("保存粘贴图片失败：{e}"))?
 }
 fn save_image_bytes(
     root: &Path,
@@ -785,13 +848,15 @@ fn create_note_file_with_dek(
         format!("{folder}/{filename}")
     };
     let content = if ext == "md" {
-        ""
+        String::new()
     } else {
-        "{\"format\":\"qingji\",\"version\":1,\"content\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\"}]}}\n"
+        format!(
+            "{{\"format\":\"qingji\",\"version\":{QN_DOCUMENT_VERSION},\"content\":{{\"type\":\"doc\",\"content\":[{{\"type\":\"paragraph\"}}]}}}}\n"
+        )
     };
     use std::io::Write;
     let target = dir.join(filename);
-    let encoded = encode_content_for_path(&target, content, dek)?;
+    let encoded = encode_content_for_path(&target, &content, dek)?;
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -888,11 +953,13 @@ fn create_subpage_file_with_dek(
     };
     let stem = sanitize_subpage_stem(title);
     let body = if content.trim().is_empty() {
-        "{\"format\":\"qingji\",\"version\":1,\"content\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\"}]}}\n"
+        format!(
+            "{{\"format\":\"qingji\",\"version\":{QN_DOCUMENT_VERSION},\"content\":{{\"type\":\"doc\",\"content\":[{{\"type\":\"paragraph\"}}]}}}}\n"
+        )
     } else {
-        content
+        content.to_string()
     };
-    let encoded = envelope::encode_note_bytes(body, dek).map_err(|e| e.to_string())?;
+    let encoded = envelope::encode_note_bytes(&body, dek).map_err(|e| e.to_string())?;
     for index in 0..=10000 {
         let candidate_name = if index == 0 {
             stem.clone()
@@ -974,6 +1041,64 @@ async fn save_copy(
 #[allow(dead_code)]
 fn save_copy_file(root: &str, path: &str, content: &str) -> Result<CopyData, String> {
     save_copy_file_with_dek(root, path, content, None)
+}
+
+/// 把内容另存到笔记库**以外**的任意位置（磁盘满 / 库被锁时的最后一条落盘出路）。
+///
+/// 与 `save_copy` / `write_export_file` 的区别：
+/// - 目标路径来自前端的保存对话框，是**完整文件路径**且文件可能尚不存在，
+///   所以只能 canonicalize 父目录，不能走 `relative_path`（它只允许库内相对路径）；
+/// - 用户在对话框里已经确认过覆盖，所以这里允许覆盖（`truncate`），
+///   而 `write_export_file` 是「已存在就跳过」；
+/// - 库外文件没有 vault_meta，DEK 无处存放，因此 `.qn` 一律写**明文**，
+///   由前端明确提示「库外副本未加密」。
+#[tauri::command]
+async fn save_note_outside(
+    target: String,
+    content: String,
+) -> Result<CopyData, String> {
+    tauri::async_runtime::spawn_blocking(move || save_note_outside_inner(target, content))
+        .await
+        .map_err(|e| format!("另存失败：{e}"))?
+}
+
+fn save_note_outside_inner(target: String, content: String) -> Result<CopyData, String> {
+    use std::io::Write;
+    let target_path = Path::new(&target);
+    let file_name = target_path
+        .file_name()
+        .and_then(|v| v.to_str())
+        .filter(|v| !v.is_empty())
+        .ok_or("文件名无效")?;
+    if file_name == "." || file_name == ".." || file_name.contains('/') || file_name.contains('\\') {
+        return Err("文件名无效".into());
+    }
+    let parent = target_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or("保存位置无效")?;
+    // 目标文件可能还不存在，只能校验父目录
+    let dir = fs::canonicalize(parent).map_err(|e| format!("无法访问保存位置：{e}"))?;
+    if !dir.is_dir() {
+        return Err("保存位置不是文件夹".into());
+    }
+    let destination = dir.join(file_name);
+    let encoded = content.as_bytes().to_vec();
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&destination)
+        .map_err(|e| format!("无法写入文件：{e}"))?;
+    if let Err(e) = file.write_all(&encoded).and_then(|_| file.sync_all()) {
+        drop(file);
+        return Err(format!("另存失败：{e}"));
+    }
+    Ok(CopyData {
+        path: destination.to_string_lossy().into_owned(),
+        content,
+        revision: revision(&encoded),
+    })
 }
 fn save_copy_file_with_dek(
     root: &str,
@@ -1699,12 +1824,19 @@ mod tests {
         let (decoded_qn, level) = envelope::decode_note_bytes(&raw_qn, None).unwrap();
         assert_eq!(level, 1);
         assert!(decoded_qn.contains("\"format\":\"qingji\""));
+        // 新建空笔记必须写成当前文档版本号，与前端 CURRENT_DOCUMENT_VERSION 对齐
+        assert!(decoded_qn.contains("\"version\":2"));
+        assert_eq!(QN_DOCUMENT_VERSION, 2);
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn note_format_only_accepts_qn() {
         assert_eq!(note_format("md"), Some("md"));
         assert_eq!(note_format("qn"), Some("qingji"));
+        assert_eq!(note_format("pdf"), Some("pdf"));
+        assert_eq!(note_format("html"), Some("html"));
+        assert_eq!(note_format("htm"), Some("html"));
+        assert_eq!(note_format("PDF"), Some("pdf"));
         assert_eq!(note_format("qnote"), None);
         assert_eq!(note_format("qingji"), None);
         assert_eq!(note_format("txt"), None);
@@ -2257,6 +2389,16 @@ fn is_syncable_image_ext(path: &Path) -> bool {
     )
 }
 
+fn is_syncable_doc_attachment_ext(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("pdf" | "html" | "htm")
+    )
+}
+
 fn collect_local_assets_recursive(
     root: &Path,
     dir: &Path,
@@ -2276,7 +2418,9 @@ fn collect_local_assets_recursive(
         if path.is_dir() {
             let next_in_assets = in_assets || name_str.eq_ignore_ascii_case("assets");
             collect_local_assets_recursive(root, &path, next_in_assets, out);
-        } else if in_assets && path.is_file() && is_syncable_image_ext(&path) {
+        } else if path.is_file()
+            && ((in_assets && is_syncable_image_ext(&path)) || is_syncable_doc_attachment_ext(&path))
+        {
             if let Ok(rel) = path.strip_prefix(root) {
                 let rel_str = rel.to_string_lossy().replace('\\', "/");
                 let meta = fs::metadata(&path).ok();
@@ -2311,11 +2455,82 @@ async fn read_local_asset_b64(root: String, path: String) -> Result<String, Stri
     tauri::async_runtime::spawn_blocking(move || {
         use base64::{engine::general_purpose::STANDARD, Engine};
         let target = existing_file(&root_dir, &path)?;
-        let bytes = read_limited_image(&target)?;
+        let bytes = if is_syncable_doc_attachment_ext(&target) {
+            read_limited_bytes(&target, 50 * 1024 * 1024, "附件")?
+        } else {
+            read_limited_image(&target)?
+        };
         Ok(STANDARD.encode(&bytes))
     })
     .await
-    .map_err(|e| format!("读取本地图片失败：{e}"))?
+    .map_err(|e| format!("读取本地附件失败：{e}"))?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultBinaryFile {
+    data: String,
+    size: u64,
+}
+
+#[tauri::command]
+async fn read_vault_file_b64(root: String, path: String) -> Result<VaultBinaryFile, String> {
+    let root_dir = root_path(&root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let target = existing_file(&root_dir, &path)?;
+        if !is_syncable_doc_attachment_ext(&target) {
+            return Err("仅支持读取 PDF 或 HTML 文档附件".into());
+        }
+        let bytes = read_limited_bytes(&target, 64 * 1024 * 1024, "文档附件")?;
+        let size = bytes.len() as u64;
+        Ok(VaultBinaryFile {
+            data: STANDARD.encode(&bytes),
+            size,
+        })
+    })
+    .await
+    .map_err(|e| format!("读取文档失败：{e}"))?
+}
+
+#[tauri::command]
+async fn open_local_file(root: String, path: String) -> Result<(), String> {
+    let root_dir = root_path(&root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = existing_file(&root_dir, &path)?;
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("open")
+                .arg(&target)
+                .spawn()
+                .map_err(|e| format!("无法调用系统应用打开：{e}"))?;
+            return Ok(());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let target_str = target.to_string_lossy().into_owned();
+            std::process::Command::new("cmd")
+                .args(["/C", "start", "", &target_str])
+                .spawn()
+                .map_err(|e| format!("无法调用系统应用打开：{e}"))?;
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            std::process::Command::new("xdg-open")
+                .arg(&target)
+                .spawn()
+                .map_err(|e| format!("无法调用系统应用打开：{e}"))?;
+            return Ok(());
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        {
+            let _ = target;
+            Err("当前平台暂不支持外部打开本地文件".into())
+        }
+    })
+    .await
+    .map_err(|e| format!("打开本地文件失败：{e}"))?
 }
 
 #[tauri::command]
@@ -2329,8 +2544,9 @@ async fn write_sync_asset_b64(
         use base64::{engine::general_purpose::STANDARD, Engine};
         let lower = path.replace('\\', "/").to_ascii_lowercase();
         let in_assets = lower.starts_with("assets/") || lower.contains("/assets/");
-        if !in_assets {
-            return Err("仅允许写入 assets/ 目录下的图片附件".into());
+        let is_doc_attachment = is_syncable_doc_attachment_ext(Path::new(&lower));
+        if !in_assets && !is_doc_attachment {
+            return Err("仅允许写入 assets/ 图片或 PDF/HTML 附件".into());
         }
         let mut target = root_dir.clone();
         for seg in path.replace('\\', "/").split('/') {
@@ -2340,8 +2556,8 @@ async fn write_sync_asset_b64(
             }
             target.push(trimmed);
         }
-        if !is_syncable_image_ext(&target) {
-            return Err("不支持的图片附件格式".into());
+        if !((in_assets && is_syncable_image_ext(&target)) || is_syncable_doc_attachment_ext(&target)) {
+            return Err("不支持的附件格式".into());
         }
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("创建附件目录失败：{e}"))?;
@@ -3511,11 +3727,181 @@ fn move_entry_path(root: &str, path: &str, target_folder: &str) -> Result<String
         .to_string_lossy()
         .into_owned())
 }
+#[cfg(not(target_os = "android"))]
+#[derive(Default)]
+struct NotesWatcherState(Mutex<Option<(String, notify::RecommendedWatcher)>>);
+
+#[cfg(target_os = "android")]
+#[derive(Default)]
+struct NotesWatcherState;
+
+#[cfg(not(target_os = "android"))]
+fn should_watch_rel_path(rel: &str) -> bool {
+    if rel.is_empty() {
+        return false;
+    }
+    for seg in rel.split('/') {
+        if seg.is_empty() || seg.starts_with('.') {
+            return false;
+        }
+    }
+    let lower = rel.to_ascii_lowercase();
+    lower.ends_with(".qn")
+        || lower.ends_with(".md")
+        || lower.ends_with(".markdown")
+        || lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".gif")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".svg")
+}
+
+#[tauri::command]
+fn watch_notes_root(
+    app: tauri::AppHandle,
+    state: State<'_, NotesWatcherState>,
+    root: String,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, state, root);
+        return Ok(());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        use notify::{EventKind, RecursiveMode, Watcher};
+        use std::collections::BTreeSet;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let trimmed = root.trim();
+        let mut guard = state.0.lock().map_err(|_| "文件监听锁异常".to_string())?;
+        if trimmed.is_empty() {
+            *guard = None;
+            return Ok(());
+        }
+        if let Some((current_root, _)) = guard.as_ref() {
+            if current_root == trimmed {
+                return Ok(());
+            }
+        }
+
+        let root_path = PathBuf::from(trimmed);
+        if !root_path.is_dir() {
+            return Err("笔记库根目录不存在".to_string());
+        }
+        let canonical_root = fs::canonicalize(&root_path).unwrap_or_else(|_| root_path.clone());
+        let (tx, rx) = mpsc::channel::<String>();
+        let root_for_cb = root_path.clone();
+        let canonical_for_cb = canonical_root.clone();
+
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            let Ok(event) = res else {
+                return;
+            };
+            match event.kind {
+                EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => {}
+                _ => return,
+            }
+            for p in event.paths {
+                let rel_opt = p
+                    .strip_prefix(&root_for_cb)
+                    .or_else(|_| p.strip_prefix(&canonical_for_cb))
+                    .ok();
+                if let Some(rel) = rel_opt {
+                    let rel_str = rel.to_string_lossy().replace('\\', "/");
+                    if should_watch_rel_path(&rel_str) {
+                        let _ = tx.send(rel_str);
+                    }
+                }
+            }
+        })
+        .map_err(|e| format!("启动文件监听失败：{e}"))?;
+
+        watcher
+            .watch(&root_path, RecursiveMode::Recursive)
+            .map_err(|e| format!("监听笔记库目录失败：{e}"))?;
+
+        let emit_root = trimmed.to_string();
+        let emit_app = app.clone();
+        std::thread::spawn(move || {
+            while let Ok(first) = rx.recv() {
+                let mut batch = BTreeSet::new();
+                batch.insert(first);
+                loop {
+                    match rx.recv_timeout(Duration::from_millis(350)) {
+                        Ok(next) => {
+                            batch.insert(next);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => break,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+                let paths: Vec<String> = batch.into_iter().collect();
+                if !paths.is_empty() {
+                    let _ = emit_app.emit(
+                        "qingji://fs-changed",
+                        serde_json::json!({ "root": emit_root, "paths": paths }),
+                    );
+                }
+            }
+        });
+
+        *guard = Some((trimmed.to_string(), watcher));
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+fn clipper_start(
+    app: tauri::AppHandle,
+    state: State<'_, clipper::ClipperState>,
+    root: String,
+    port: u16,
+    token: String,
+) -> Result<clipper::ClipperStatus, String> {
+    clipper::start(app, &state, root, port, token)
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+fn clipper_stop(state: State<'_, clipper::ClipperState>) {
+    clipper::stop(&state);
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+fn clipper_status(state: State<'_, clipper::ClipperState>) -> clipper::ClipperStatus {
+    clipper::status(&state)
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn clipper_start(_root: String, _port: u16, _token: String) -> Result<serde_json::Value, String> {
+    Err("移动端暂不支持本地剪藏端口服务".into())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn clipper_stop() {}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn clipper_status() -> serde_json::Value {
+    serde_json::json!({ "running": false, "port": 0, "root": "", "lastError": "" })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
         .manage(FileLock::default())
         .manage(VaultKeyState::default())
+        .manage(NotesWatcherState::default());
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.manage(clipper::ClipperState::default());
+    let builder = builder
         .plugin(tauri_plugin_dialog::init());
     // 单实例：再次启动时只把已有窗口唤到前台，不新建第二个窗口
     #[cfg(not(target_os = "android"))]
@@ -3706,6 +4092,7 @@ pub fn run() {
             read_note,
             read_asset,
             import_image,
+            save_pasted_image,
             scan_import_sources,
             import_markdown_image,
             download_image_asset,
@@ -3713,6 +4100,7 @@ pub fn run() {
             create_subpage,
             create_directory,
             save_copy,
+        save_note_outside,
             backup_notes,
             restore_backup,
             export_markdown,
@@ -3744,6 +4132,8 @@ pub fn run() {
             s3_put_bytes_b64,
             list_local_assets,
             read_local_asset_b64,
+            read_vault_file_b64,
+            open_local_file,
             write_sync_asset_b64,
             write_sync_note,
             vault_security_status,
@@ -3761,7 +4151,11 @@ pub fn run() {
             list_note_history,
             read_note_history_version,
             record_note_history_version,
-            delete_note_history_version
+            delete_note_history_version,
+            watch_notes_root,
+            clipper_start,
+            clipper_stop,
+            clipper_status
         ])
         .run(tauri::generate_context!())
         .expect("QNote 启动失败");

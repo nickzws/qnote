@@ -14,6 +14,7 @@ import {
   DEFAULT_REMOTE_DIR,
   JIANGUOYUN_WEBDAV_URL,
   formatSyncClock,
+  loadDirtyQueue,
   loadWebDavConfig,
   saveWebDavConfig,
   testWebDavConnection,
@@ -55,6 +56,7 @@ export function CloudSyncPanel({
     PendingSyncConflict[]
   >(() => loadPendingConflicts(root));
   const [conflictModalOpen, setConflictModalOpen] = useState(false);
+  const [restoreConfirmOpen, setRestoreConfirmOpen] = useState(false);
   const [notice, setNotice] = useState<{
     kind: "ok" | "error";
     text: string;
@@ -538,7 +540,7 @@ export function CloudSyncPanel({
             type="button"
             className="qj-cloud-mini-action"
             disabled={busy || !root}
-            onClick={() => void handleRunSync("restore")}
+            onClick={() => setRestoreConfirmOpen(true)}
           >
             {syncingMode === "restore" ? (
               <Loader2 size={14} className="qj-spin" />
@@ -548,6 +550,50 @@ export function CloudSyncPanel({
             <span>从云端恢复</span>
           </button>
         </div>
+
+        {restoreConfirmOpen && (
+          <div className="qj-cloud-notice is-error" role="alertdialog" aria-label="确认从云端恢复">
+            <AlertTriangle size={14} />
+            <div style={{ flex: 1 }}>
+              <div>
+                「从云端恢复」会直接用云端版本覆盖本地文件
+                {loadDirtyQueue(root).length > 0
+                  ? `（当前有 ${loadDirtyQueue(root).length} 项未上传修改，直接覆盖将丢失！）`
+                  : ""}
+                ，通常建议优先使用「立即同步」安全合并。
+              </div>
+              <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="qj-cloud-test-btn"
+                  onClick={() => {
+                    setRestoreConfirmOpen(false);
+                    void handleRunSync("sync");
+                  }}
+                >
+                  改用立即同步
+                </button>
+                <button
+                  type="button"
+                  className="qj-cloud-test-btn"
+                  onClick={() => {
+                    setRestoreConfirmOpen(false);
+                    void handleRunSync("restore");
+                  }}
+                >
+                  仍要覆盖本地
+                </button>
+                <button
+                  type="button"
+                  className="qj-cloud-test-btn"
+                  onClick={() => setRestoreConfirmOpen(false)}
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         <label className="qj-cloud-row qj-cloud-toggle-row">
           <span className="qj-cloud-action-copy">

@@ -255,6 +255,36 @@ export function TasksAggregatePane({
   const [deletedTask, setDeletedTask] = useState<LibraryTaskItem | null>(null);
   const deleteUndoTimer = useRef<number | undefined>(undefined);
 
+  useEffect(() => {
+    if (!android) return;
+    const win = window as unknown as {
+      __qnoteTasksCloseOverlay?: () => boolean;
+    };
+    win.__qnoteTasksCloseOverlay = () => {
+      if (dateEditor) {
+        setDateEditor(null);
+        return true;
+      }
+      if (dateMenuOpen) {
+        setDateMenuOpen(false);
+        return true;
+      }
+      if (mobileComposerOpen) {
+        setMobileComposerOpen(false);
+        return true;
+      }
+      if (editingId) {
+        cancelEditRef.current = true;
+        setEditingId(null);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete win.__qnoteTasksCloseOverlay;
+    };
+  }, [android, dateEditor, dateMenuOpen, mobileComposerOpen, editingId]);
+
   const today = useMemo(() => todayKey(), []);
 
   const reload = useCallback(

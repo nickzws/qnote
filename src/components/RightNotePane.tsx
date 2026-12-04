@@ -1,7 +1,8 @@
 import { lazy, Suspense, useRef, useState } from "react";
 import type { EditorDocBridge } from "../EditorPane";
 import type { EditorStyle } from "../model";
-import type { Data, Note } from "../types";
+import { isAttachmentNote, type Data, type Note } from "../types";
+import { DocumentAttachmentPreview } from "./DocumentAttachmentPreview";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { toggleZoomOnDoubleClick } from "../windowZoom";
 
@@ -12,6 +13,7 @@ export function RightNotePane({
   root,
   note,
   data,
+  android = false,
   readOnly,
   editorStyle,
   onEditorStyleChange,
@@ -32,6 +34,7 @@ export function RightNotePane({
   root: string;
   note: Note;
   data: Data;
+  android?: boolean;
   readOnly: boolean;
   editorStyle: EditorStyle;
   onEditorStyleChange: (style: EditorStyle) => void;
@@ -88,6 +91,27 @@ export function RightNotePane({
   };
 
   const toggleOutline = () => setOutlineOpen((open) => !open);
+
+  if (isAttachmentNote(note)) {
+    return (
+      <aside
+        ref={asideRef}
+        className="qj-right-note-pane"
+        style={width ? { width: `${width}px` } : undefined}
+        aria-label="右侧分屏预览区"
+      >
+        <DocumentAttachmentPreview
+          root={root}
+          note={note}
+          data={data}
+          android={android}
+          compact
+          onClose={onClose}
+          onReload={onReload}
+        />
+      </aside>
+    );
+  }
 
   return (
     <aside

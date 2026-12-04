@@ -25,6 +25,8 @@ vi.mock("./storage", () => ({
   })),
   listNotes: vi.fn(async () => []),
   readNote: vi.fn(async () => ({ content: "原笔记", revision: "original" })),
+  // main.tsx 换库/建笔记后会清缓存，mock 里补上这个导出，否则整个组件树渲染失败
+  invalidateLibraryCache: vi.fn(),
 }));
 vi.mock("./EditorPane", () => ({
   default: ({
@@ -371,7 +373,9 @@ it("窗口重新获得焦点时刷新当前文件夹", async () => {
       window.dispatchEvent(new Event("focus"));
     });
     expect(host.textContent).toContain("新笔记");
-    expect(listDirectory).toHaveBeenLastCalledWith(false, "/old", "");
+    expect(listDirectory).toHaveBeenLastCalledWith(false, "/old", "", {
+      force: true,
+    });
   } finally {
     await act(async () => {
       root.unmount();

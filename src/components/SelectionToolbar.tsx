@@ -264,6 +264,7 @@ export function SelectionToolbar({
   const rangeRef = useRef<{ from: number; to: number } | null>(null);
   // Cmd/Ctrl+A 全选时抑制悬浮格式工具栏弹出，避免遮挡阅读或打断复制/删除操作
   const selectAllSuppressedRef = useRef(false);
+  const contextMenuSuppressedRef = useRef(false);
   const [lockedHighlight, setLockedHighlight] = useState("");
   const [colorExpanded, setColorExpanded] = useState(false);
   const [underlineExpanded, setUnderlineExpanded] = useState(false);
@@ -636,7 +637,7 @@ export function SelectionToolbar({
     };
 
     const update = () => {
-      if (selectAllSuppressedRef.current) {
+      if (selectAllSuppressedRef.current || contextMenuSuppressedRef.current) {
         clear();
         return;
       }
@@ -736,12 +737,24 @@ export function SelectionToolbar({
     };
 
     const onDocPointerDown = (e: PointerEvent) => {
+      if (e.button === 2) {
+        contextMenuSuppressedRef.current = true;
+        clear();
+        setMarkPill(null);
+        return;
+      }
       const target = e.target as Node | null;
       if (!target) return;
       if (toolbarRef.current?.contains(target)) return;
       if (!editor.view.dom.contains(target)) {
         clear();
       }
+    };
+
+    const onContextMenu = () => {
+      contextMenuSuppressedRef.current = true;
+      clear();
+      setMarkPill(null);
     };
 
     // 滚动或窗口尺寸变化时让浮层继续贴着选区
@@ -777,10 +790,23 @@ export function SelectionToolbar({
         }
         selectAllSuppressedRef.current = false;
       }
+      if (
+        contextMenuSuppressedRef.current &&
+        e.key !== "Meta" &&
+        e.key !== "Control" &&
+        e.key !== "Shift" &&
+        e.key !== "Alt"
+      ) {
+        contextMenuSuppressedRef.current = false;
+      }
     };
-    const onPointerResetSelectAll = () => {
+    const onPointerResetSelectAll = (e: MouseEvent) => {
+      if (e.button !== 0) return;
       if (selectAllSuppressedRef.current) {
         selectAllSuppressedRef.current = false;
+      }
+      if (contextMenuSuppressedRef.current) {
+        contextMenuSuppressedRef.current = false;
       }
     };
 
@@ -789,6 +815,7 @@ export function SelectionToolbar({
     editor.on("selectionUpdate", scheduleUpdate);
     editor.on("blur", handleBlur);
     document.addEventListener("pointerdown", onDocPointerDown, true);
+    window.addEventListener("contextmenu", onContextMenu, true);
     window.addEventListener("keydown", onKeyDownSelectAll, true);
     window.addEventListener("mousedown", onPointerResetSelectAll, true);
     window.addEventListener("scroll", scheduleUpdate, true);
@@ -803,6 +830,7 @@ export function SelectionToolbar({
       editor.off("selectionUpdate", scheduleUpdate);
       editor.off("blur", handleBlur);
       document.removeEventListener("pointerdown", onDocPointerDown, true);
+      window.removeEventListener("contextmenu", onContextMenu, true);
       window.removeEventListener("keydown", onKeyDownSelectAll, true);
       window.removeEventListener("mousedown", onPointerResetSelectAll, true);
       window.removeEventListener("scroll", scheduleUpdate, true);

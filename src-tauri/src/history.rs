@@ -88,8 +88,42 @@ fn content_sha256(content: &str) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+fn collect_json_text_chars(val: &serde_json::Value, acc: &mut usize) {
+    match val {
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                collect_json_text_chars(item, acc);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::String(text)) = map.get("text") {
+                *acc += text.chars().filter(|c| !c.is_whitespace()).count();
+            }
+            if let Some(serde_json::Value::Object(attrs)) = map.get("attrs") {
+                if let Some(serde_json::Value::String(q)) = attrs.get("question") {
+                    *acc += q.chars().filter(|c| !c.is_whitespace()).count();
+                }
+            }
+            if let Some(serde_json::Value::String(q)) = map.get("question") {
+                *acc += q.chars().filter(|c| !c.is_whitespace()).count();
+            }
+            if let Some(content) = map.get("content") {
+                collect_json_text_chars(content, acc);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn approx_char_count(content: &str) -> usize {
-    content.chars().count()
+    if content.trim_start().starts_with('{') {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(content) {
+            let mut acc = 0usize;
+            collect_json_text_chars(&val, &mut acc);
+            return acc;
+        }
+    }
+    content.chars().filter(|c| !c.is_whitespace()).count()
 }
 
 fn history_dir_for_note(app_data_dir: &Path, root: &str, path: &str) -> PathBuf {

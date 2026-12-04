@@ -173,7 +173,13 @@ export function looksLikeMarkdown(raw: string): boolean {
   if (/^>[ \t]?\S/m.test(text)) return true;
   if (/^[ \t]*[-*+][ \t]+\[[ xX]\][ \t]+/m.test(text)) return true;
   if (/^[ \t]*[-*+][ \t]+\S/m.test(text)) return true;
+  if (/^[ \t]*[·•●▪◦‣⁃∙・][ \t]+\S/m.test(text)) return true;
+  if ((text.match(/^[ \t]*[·•●▪◦‣⁃∙・]\S/gm) || []).length >= 2) return true;
   if (/^[ \t]*\d+\.[ \t]+\S/m.test(text)) return true;
+  if ((text.match(/^[ \t]*\d+[．、）][ \t]*\S/gm) || []).length >= 2) return true;
+  if ((text.match(/^[ \t]*\d+\.(?=[\u4e00-\u9fffA-Za-z“"「『(（])/gm) || []).length >= 2) {
+    return true;
+  }
   if (/^[ \t]*(?:---+|\*\*\*+|___+)[ \t]*$/m.test(text) && text.includes("\n")) return true;
   // GFM table: header row with pipe followed by separator row
   if (/\|.+\n[ \t]*\|?[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)+\|?[ \t]*(?:\n|$)/.test(text)) {
@@ -281,14 +287,25 @@ export function shouldParseClipboardAsMarkdown(
       return true;
     }
   }
-  // Even if HTML has some tags, if plain text clearly contains raw Markdown
-  // block syntax (e.g., copied Markdown source from a webpage/GitHub raw view)
-  // and HTML doesn't already contain rendered tables/headings, prefer Markdown.
-  if (
-    hasStrongBlockMarkdown(normalizedPlain) &&
-    !/<(?:h[1-6]|table|blockquote|ul|ol)\b/i.test(html)
-  ) {
-    return true;
+  // Even if HTML has semantic tags (e.g. Google Gemini / AI chats copying both
+  // rich HTML with <button>/<svg> noise and full Markdown source in text/plain),
+  // prefer Markdown when plain text has unmistakable block-level Markdown syntax
+  // and HTML won't lose exclusive rich formatting (unrepresented images / highlights).
+  if (hasStrongBlockMarkdown(normalizedPlain)) {
+    const hasUiNoise =
+      INTERACTIVE_WIDGET_HTML_RE.test(html) ||
+      /<button\b|<input\b|<svg\b/i.test(html);
+    const hasUnrepresentedImg =
+      /<img\b/i.test(html) &&
+      !/!\[[^\]]*\]\([^)]+\)|!\[\[[^\]]+\]\]/.test(normalizedPlain);
+    const hasRichHighlight = /<(?:mark|u)\b|background-color/i.test(html);
+    if (
+      hasUiNoise ||
+      !/<(?:h[1-6]|table|blockquote|ul|ol)\b/i.test(html) ||
+      (!hasUnrepresentedImg && !hasRichHighlight)
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -365,6 +382,40 @@ export function preprocessExternalMarkdown(
     }
     return display;
   });
+
+  // Normalize Unicode bullets (· / • / ● / ▪ / ◦) & Chinese/compact ordered markers (1、 / 1． / 1.中文)
+  text = text.replace(/^([ \t]*)[·•●▪◦‣⁃∙・][ \t]+(?=\S)/gm, "$1- ");
+  text = text.replace(/^([ \t]*)[·•●▪◦‣⁃∙・](?=[\u4e00-\u9fffA-Za-z])/gm, "$1- ");
+  text = text.replace(/^([ \t]*)(\d+)[．、）][ \t]*(?=\S)/gm, "$1$2. ");
+  text = text.replace(
+    /^([ \t]*)(\d+)\.(?=[\u4e00-\u9fffA-Za-z“"「『(（])/gm,
+    "$1$2. ",
+  );
+
+  // Collapse single blank lines between consecutive list items pasted from AI chats
+  const tightenLines = text.split("\n");
+  const tightened: string[] = [];
+  const isOrderedLine = (l: string) => /^[ \t]*\d+\.[ \t]+\S/.test(l);
+  const isBulletLine = (l: string) => /^[ \t]*[-*+][ \t]+\S/.test(l);
+  for (let i = 0; i < tightenLines.length; i++) {
+    const cur = tightenLines[i];
+    if (
+      cur.trim() === "" &&
+      tightened.length > 0 &&
+      i + 1 < tightenLines.length
+    ) {
+      const prev = tightened[tightened.length - 1];
+      const next = tightenLines[i + 1];
+      if (
+        (isOrderedLine(prev) && isOrderedLine(next)) ||
+        (isBulletLine(prev) && isBulletLine(next))
+      ) {
+        continue;
+      }
+    }
+    tightened.push(cur);
+  }
+  text = tightened.join("\n");
 
   // Fix CommonMark flanking delimiter failures when **bold** touches CJK punctuation
   // (e.g. `**结论：**内容` or `支持**“无缝粘贴”**后文`).
@@ -862,6 +913,138 @@ export function isStandaloneHttpUrl(raw: string): string | null {
   }
 }
 
+const UNICODE_BULLET_PREFIX_RE =
+  /^[ \t]*[·•●▪◦‣⁃∙・](?:[ \t]+|(?=[\u4e00-\u9fffA-Za-z]))/;
+const FAKE_ORDERED_PREFIX_RE =
+  /^[ \t]*(\d+)(?:[.．、）][ \t]+|\.(?=[\u4e00-\u9fffA-Za-z“"「『(（])|[．、）](?=\S))/;
+
+function findFirstTextNode(root: Node): Text | null {
+  const walker = root.ownerDocument?.createTreeWalker(
+    root,
+    NodeFilter.SHOW_TEXT,
+  );
+  if (!walker) return null;
+  let cur = walker.nextNode();
+  while (cur) {
+    if ((cur.textContent || "").length > 0) return cur as Text;
+    cur = walker.nextNode();
+  }
+  return null;
+}
+
+function stripLeadingListMarker(el: Element, re: RegExp): void {
+  const firstText = findFirstTextNode(el);
+  if (!firstText || !firstText.textContent) return;
+  const cleaned = firstText.textContent.replace(re, "");
+  if (cleaned !== firstText.textContent) {
+    firstText.textContent = cleaned;
+  }
+}
+
+function detectFakeListItem(
+  el: Element,
+): { kind: "ol" | "ul"; start?: number } | null {
+  const tag = el.tagName.toLowerCase();
+  if (tag !== "p" && tag !== "div") return null;
+  if (el.querySelector("p, div, ul, ol, table, pre, blockquote, h1, h2, h3, h4, h5, h6")) {
+    return null;
+  }
+  const text = normalizeClipboardMarkdownText(el.textContent || "");
+  if (!text.trim()) return null;
+  if (UNICODE_BULLET_PREFIX_RE.test(text)) {
+    return { kind: "ul" };
+  }
+  const om = FAKE_ORDERED_PREFIX_RE.exec(text);
+  if (om) {
+    return { kind: "ol", start: Number(om[1]) || 1 };
+  }
+  return null;
+}
+
+/**
+ * Normalizes Google Gemini / web-chat HTML where list items were emitted as
+ * plain `<p>` / `<div>` elements starting with `1. ` / `· ` instead of semantic `<ol>` / `<ul>`.
+ */
+export function normalizeFakeListHtml(html: string): string | null {
+  if (!html.trim() || typeof DOMParser === "undefined") return null;
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  let changed = false;
+
+  doc.querySelectorAll("li").forEach((li) => {
+    const firstText = findFirstTextNode(li);
+    if (
+      firstText?.textContent &&
+      UNICODE_BULLET_PREFIX_RE.test(firstText.textContent)
+    ) {
+      firstText.textContent = firstText.textContent.replace(
+        UNICODE_BULLET_PREFIX_RE,
+        "",
+      );
+      changed = true;
+    }
+  });
+
+  const containers: Element[] = [
+    doc.body,
+    ...Array.from(doc.body.querySelectorAll("div, section, article, blockquote")),
+  ];
+
+  for (const container of containers) {
+    const children = Array.from(container.children);
+    let i = 0;
+    while (i < children.length) {
+      const firstInfo = detectFakeListItem(children[i]);
+      if (!firstInfo) {
+        i++;
+        continue;
+      }
+      let j = i + 1;
+      while (j < children.length) {
+        const nextInfo = detectFakeListItem(children[j]);
+        if (!nextInfo || nextInfo.kind !== firstInfo.kind) break;
+        j++;
+      }
+      const runLen = j - i;
+      const shouldConvert =
+        firstInfo.kind === "ul"
+          ? runLen >= 1
+          : runLen >= 2 || firstInfo.start === 1;
+      if (!shouldConvert) {
+        i = j;
+        continue;
+      }
+
+      const listEl = doc.createElement(firstInfo.kind);
+      if (firstInfo.kind === "ol" && firstInfo.start && firstInfo.start > 1) {
+        listEl.setAttribute("start", String(firstInfo.start));
+      }
+      const anchor = children[i];
+      container.insertBefore(listEl, anchor);
+
+      const markerRe =
+        firstInfo.kind === "ul"
+          ? UNICODE_BULLET_PREFIX_RE
+          : FAKE_ORDERED_PREFIX_RE;
+      for (let k = i; k < j; k++) {
+        const itemEl = children[k];
+        stripLeadingListMarker(itemEl, markerRe);
+        const li = doc.createElement("li");
+        const p = doc.createElement("p");
+        while (itemEl.firstChild) {
+          p.appendChild(itemEl.firstChild);
+        }
+        li.appendChild(p);
+        listEl.appendChild(li);
+        itemEl.remove();
+      }
+      changed = true;
+      i = j;
+    }
+  }
+
+  return changed ? doc.body.innerHTML : null;
+}
+
 /**
  * Handles a ProseMirror `paste` event, routing Markdown clipboards & external
  * interactive HTML widgets through structured parsers with zero text loss.
@@ -947,16 +1130,32 @@ export function handleSmartMarkdownPaste(
       /<button\b|<input\b|<svg\b/i.test(html));
 
   if (!shouldMarkdown && !htmlMayDropText) {
-    return false;
+    const normalizedHtml = normalizeFakeListHtml(html);
+    if (!normalizedHtml) {
+      return false;
+    }
+    event.preventDefault();
+    const fromBefore = editor.state.selection.from;
+    const ok = editor.chain().focus().insertContent(normalizedHtml).run();
+    if (ok && plain.trim() && (plain.includes("\n") || plain.length > 16)) {
+      options?.onPasteFeedback?.({
+        plain,
+        insertedRange: { from: fromBefore, to: editor.state.selection.to },
+      });
+    }
+    return ok;
   }
 
-  const nodes = shouldMarkdown
-    ? parseExternalMarkdownForEditor(editor, plain, options)
-    : plain
-        .split(/\r?\n/)
-        .map((line) => line.trimEnd())
-        .filter((line) => line.trim().length > 0)
-        .map((line) => makeParagraphNode(line));
+  const parsePlainAsMarkdown = shouldMarkdown || looksLikeMarkdown(plain);
+  const nodes =
+    (parsePlainAsMarkdown
+      ? parseExternalMarkdownForEditor(editor, plain, options)
+      : null) ??
+    plain
+      .split(/\r?\n/)
+      .map((line) => line.trimEnd())
+      .filter((line) => line.trim().length > 0)
+      .map((line) => makeParagraphNode(line));
   if (!nodes || nodes.length === 0) return false;
 
   event.preventDefault();

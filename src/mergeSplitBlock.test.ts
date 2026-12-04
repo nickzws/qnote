@@ -99,4 +99,40 @@ describe("mergeSplitBlock (现代风格合并块 / 拆开块)", () => {
 
     editor.destroy();
   });
+
+  it("merges and splits list items as well as mixed paragraph + list selections", () => {
+    const editor = createEditor({
+      type: "doc",
+      content: [
+        {
+          type: "bulletList",
+          content: [
+            {
+              type: "listItem",
+              content: [{ type: "paragraph", content: [{ type: "text", text: "列表一" }] }],
+            },
+            {
+              type: "listItem",
+              content: [{ type: "paragraph", content: [{ type: "text", text: "列表二" }] }],
+            },
+          ],
+        },
+      ],
+    });
+
+    // 跨两个列表项选中
+    editor.commands.setTextSelection({ from: 4, to: 13 });
+    expect(canMergeBlocks(editor)).toBe(true);
+    expect(mergeSelectedBlocks(editor)).toBe(true);
+    expect(editor.state.doc.child(0).childCount).toBe(1);
+
+    // 拆回两个独立列表项
+    expect(canSplitBlock(editor)).toBe(true);
+    expect(splitCurrentBlock(editor)).toBe(true);
+    expect(editor.state.doc.child(0).childCount).toBe(2);
+    expect(editor.state.doc.child(0).child(0).textContent).toBe("列表一");
+    expect(editor.state.doc.child(0).child(1).textContent).toBe("列表二");
+
+    editor.destroy();
+  });
 });

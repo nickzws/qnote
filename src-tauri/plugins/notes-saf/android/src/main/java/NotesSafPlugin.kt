@@ -238,9 +238,8 @@ class NotesSafPlugin(private val activity: Activity) : Plugin(activity) {
             val fileName = parts.last()
             val parentDir = parts.dropLast(1).joinToString("/")
             val dir = ensureDirectory(args.root, parentDir)
-            // Android SAF 对 application/json 会自动追加 .json 后缀导致 .qn 变成 .qn.json，
-            // 因此 .qn 统一使用 application/octet-stream 以保留精确文件名。
-            val mime = if (fileName.substringAfterLast('.') in QINGJI_EXTENSIONS) "application/octet-stream" else "text/markdown"
+            // Android SAF 对部分后缀会自动追加扩展名，因此 .qn 与 .md 统一使用 application/octet-stream 以保留精确文件名。
+            val mime = "application/octet-stream"
             val bytes = args.content.toByteArray(Charsets.UTF_8)
             val lockKey = "${args.root}::$cleanPath"
             synchronized(lockFor(lockKey)) {
@@ -449,6 +448,92 @@ class NotesSafPlugin(private val activity: Activity) : Plugin(activity) {
             if (!file.isFile) throw Exception("只能删除笔记文件")
             if (!file.delete()) throw Exception("无法删除文件：$cleanPath")
             JSObject().put("deleted", true)
+        }
+    }
+
+    @Command fun deleteDirectory(invoke: Invoke) {
+        val args = invoke.parseArgs(PathArgs::class.java)
+        execute(invoke) {
+            val cleanFolder = args.folder.trim('/').trim()
+            if (cleanFolder.isEmpty() || cleanFolder == "." || cleanFolder == "..") {
+                throw Exception("无效的文件夹路径")
+            }
+            val dir = document(args.root, cleanFolder)
+            if (!dir.isDirectory) throw Exception("目标不是文件夹：$cleanFolder")
+            val deletedPaths = JSONArray()
+            fun collectFiles(curr: DocumentFile, prefix: String) {
+                for (child in curr.listFiles()) {
+                    val name = child.name ?: continue
+                    val rel = "$prefix/$name"
+                    if (child.isDirectory) {
+                        collectFiles(child, rel)
+                    } else if (child.isFile) {
+                        deletedPaths.put(rel)
+                    }
+                }
+            }
+            collectFiles(dir, cleanFolder)
+            if (!dir.delete()) throw Exception("无法删除文件夹：$cleanFolder")
+            JSObject().put("deleted", true).put("deletedPaths", deletedPaths)
+        }
+    }
+
+    @Command fun pickMarkdownFiles(invoke: Invoke) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf("text/markdown", "text/plain", "application/octet-stream")
+            )
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivityForResult(invoke, intent, "markdownPickResult")
+    }
+
+    @ActivityCallback fun markdownPickResult(invoke: Invoke, result: ActivityResult) {
+        if (result.resultCode != Activity.RESULT_OK || result.data == null) {
+            invoke.resolve(JSObject().put("files", JSONArray()))
+            return
+        }
+        val uris = mutableListOf<Uri>()
+        val clip = result.data?.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount.coerceAtMost(30)) {
+                clip.getItemAt(i)?.uri?.let { uris.add(it) }
+            }
+        } else {
+            result.data?.data?.let { uris.add(it) }
+        }
+        if (uris.isEmpty()) {
+            invoke.resolve(JSObject().put("files", JSONArray()))
+            return
+        }
+        execute(invoke) {
+            val files = JSONArray()
+            for ((idx, uri) in uris.withIndex()) {
+                val displayName = DocumentFile.fromSingleUri(activity, uri)?.name
+                    ?: "导入笔记-${idx + 1}.md"
+                val out = ByteArrayOutputStream()
+                activity.contentResolver.openInputStream(uri)?.use { stream ->
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n < 0) break
+                        if (out.size() + n > 8 * 1024 * 1024) {
+                            throw Exception("单个 Markdown 文件不能超过 8 MB：$displayName")
+                        }
+                        out.write(buf, 0, n)
+                    }
+                } ?: throw Exception("无法读取所选文件：$displayName")
+                files.put(
+                    JSObject()
+                        .put("name", displayName)
+                        .put("content", String(out.toByteArray(), Charsets.UTF_8))
+                )
+            }
+            JSObject().put("files", files)
         }
     }
     @Command fun notifySync(invoke: Invoke) {

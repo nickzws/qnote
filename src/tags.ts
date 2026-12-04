@@ -231,6 +231,34 @@ export function toggleNoteTag(root: string, path: string, tag: string): string[]
 }
 
 /** 批量从指定文件中移除某个标签。 */
+/**
+ * 给多篇笔记**加上**同一个标签（已带该标签的保持不变）。
+ *
+ * 不能用 toggleNoteTag 循环实现：它是「切换」语义，
+ * 对已带该标签的笔记会变成移除，批量场景下等于误删。
+ */
+export function addTagToNotes(
+  root: string,
+  paths: readonly string[],
+  tag: string,
+) {
+  const normalized = normalizeTagName(tag);
+  if (paths.length === 0 || !normalized) return;
+  const scope = scopeKey(root);
+  const state = loadStore(scope);
+  if (!state.poolTags.includes(normalized)) return;
+  const fileTags = { ...state.fileTags };
+  let changed = false;
+  for (const path of paths) {
+    const current = fileTags[path] ?? [];
+    if (current.includes(normalized)) continue;
+    fileTags[path] = dedupeTags([...current, normalized]);
+    changed = true;
+  }
+  if (changed) commit(scope, { ...state, fileTags });
+}
+
+/** 从多篇笔记上摘除某个标签。 */
 export function removeTagFromNotes(
   root: string,
   paths: readonly string[],

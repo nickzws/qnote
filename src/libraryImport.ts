@@ -118,7 +118,7 @@ export async function migrateMarkdownLocalImages(params: {
     }
   };
 
-  // 1. Obsidian 风格 ![[image.png]] 或 ![[image.png|300]]
+  // 1. 维基式嵌入语法 ![[image.png]] 或 ![[image.png|300]]
   let next = "";
   let cursor = 0;
   const wikiRe = /!\[\[([^\]|\n]+?)(?:\|([^\]]*))?\]\]/g;

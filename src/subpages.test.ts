@@ -122,7 +122,7 @@ describe("subpages helpers", () => {
 
   it("builds valid .qn JSON for empty and non-empty blocks", () => {
     const empty = JSON.parse(buildSubpageDoc(null));
-    expect(empty.version).toBe(1);
+    expect(empty.version).toBe(2);
     expect(empty.content.content).toEqual([{ type: "paragraph" }]);
 
     const withBlocks = JSON.parse(

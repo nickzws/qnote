@@ -1,6 +1,6 @@
 [package]
 name = "qingji"
-version = "0.1.7"
+version = "0.1.8"
 description = "QNote笔记"
 edition = "2021"
 
@@ -28,15 +28,16 @@ argon2 = "0.5"
 rand = "0.8"
 zeroize = { version = "1", features = ["derive"] }
 # CalDAV 客户端依赖：reqwest 纯 rustls（不依赖系统 openssl）
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "http2", "gzip"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "http2", "gzip", "blocking"] }
 quick-xml = "0.36"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSString", "NSError"] }
 
-# 桌面端单实例：重复启动只聚焦已有窗口，避免两个窗口各显示不同页面
+# 桌面端单实例与原生文件监听：重复启动只聚焦已有窗口；外部改动增量入脏队列，避免全盘扫描
 [target.'cfg(not(target_os = "android"))'.dependencies]
 tauri-plugin-single-instance = "2"
+notify = "7"
 
 [target.'cfg(target_os = "android")'.dependencies]
 tauri-plugin-notes-saf = { path = "plugins/notes-saf" }

@@ -3116,7 +3116,9 @@ export function SuijiPane({
                                 replyingEntryId === entry.id;
                               const entryTimeLabel = isPinnedGroup
                                 ? `${formatSuijiDateHeading(entry.date).primary} ${entry.time}`
-                                : entry.time;
+                                : android
+                                  ? `${entry.date.slice(5)} ${entry.time}`
+                                  : entry.time;
                               return (
                                 <div
                                   key={entry.id}
@@ -3126,10 +3128,21 @@ export function SuijiPane({
                                     className="qj-suiji-axis-time"
                                     aria-label={`时间 ${entryTimeLabel}`}
                                   >
-                                    <span className="qj-suiji-axis-time-label">
-                                      {entryTimeLabel}
-                                    </span>
-                                    <span className="qj-suiji-axis-time-dot" />
+                                    {android ? (
+                                      <>
+                                        <span className="qj-suiji-axis-time-dot" />
+                                        <span className="qj-suiji-axis-time-label">
+                                          {entryTimeLabel}
+                                        </span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <span className="qj-suiji-axis-time-label">
+                                          {entryTimeLabel}
+                                        </span>
+                                        <span className="qj-suiji-axis-time-dot" />
+                                      </>
+                                    )}
                                   </div>
                                   <SwipeDeleteRow
                                     enabled={android && !batchMode}

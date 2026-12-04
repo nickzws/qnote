@@ -494,6 +494,78 @@ describe("编辑器内容", () => {
     }
     e.destroy();
   });
+
+  it("图片无扩展属性时输出标准 Markdown，带尺寸/对齐/边框/图注时输出兼容 HTML 并可往返还原", () => {
+    expect(
+      renderImageMarkdown({
+        type: "image",
+        attrs: { src: "assets/plain.png", alt: "纯图" },
+      }),
+    ).toBe("![纯图](assets/plain.png)");
+
+    const richMd = renderImageMarkdown({
+      type: "image",
+      attrs: {
+        src: "assets/arch.png",
+        alt: "架构图",
+        width: "60%",
+        align: "center",
+        bordered: true,
+        caption: "图 1：系统架构",
+      },
+    });
+    expect(richMd).toContain("<img ");
+    expect(richMd).toContain('width="60%"');
+    expect(richMd).toContain('data-align="center"');
+    expect(richMd).toContain('data-bordered="true"');
+    expect(richMd).toContain('data-caption="图 1：系统架构"');
+
+    const e = new Editor({
+      extensions: [
+        StarterKit,
+        Markdown,
+        Image.extend({
+          renderMarkdown: renderImageMarkdown,
+          addAttributes() {
+            return {
+              ...this.parent?.(),
+              width: {
+                default: null,
+                parseHTML: (el: HTMLElement) =>
+                  el.getAttribute("width") || el.style.width || null,
+              },
+              height: {
+                default: null,
+                parseHTML: (el: HTMLElement) =>
+                  el.getAttribute("height") || el.style.height || null,
+              },
+              align: {
+                default: null,
+                parseHTML: (el: HTMLElement) => el.getAttribute("data-align"),
+              },
+              caption: {
+                default: null,
+                parseHTML: (el: HTMLElement) => el.getAttribute("data-caption"),
+              },
+              bordered: {
+                default: false,
+                parseHTML: (el: HTMLElement) =>
+                  el.getAttribute("data-bordered") === "true",
+              },
+            };
+          },
+        }),
+      ],
+    });
+    e.commands.setContent(richMd, { contentType: "markdown" });
+    const attrs = e.getJSON().content?.[0].attrs;
+    expect(attrs?.src).toBe("assets/arch.png");
+    expect(attrs?.width).toBe("60%");
+    expect(attrs?.align).toBe("center");
+    expect(attrs?.bordered).toBe(true);
+    expect(attrs?.caption).toBe("图 1：系统架构");
+    e.destroy();
+  });
   it("在图片组中插入页面时不拆分图片或丢失引用", () => {
     const e = new Editor({
       extensions: [

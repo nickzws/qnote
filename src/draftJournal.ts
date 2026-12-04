@@ -14,8 +14,23 @@ export type NoteDraft = {
 };
 
 const PREFIX = "qingji.note-draft.v1::";
-const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 12;
+
+let maxAgeMs = DEFAULT_MAX_AGE_MS;
+
+/**
+ * 设置草稿保留时长。settings → 编辑器 → 保存与恢复 里可调。
+ * 传入非法值时保持当前值，避免误把兜底关掉。
+ */
+export function setDraftMaxAgeMs(ms: number): void {
+  if (!Number.isFinite(ms) || ms <= 0) return;
+  maxAgeMs = Math.round(ms);
+}
+
+export function getDraftMaxAgeMs(): number {
+  return maxAgeMs;
+}
 
 function storageKey(root: string, path: string): string {
   return `${PREFIX}${encodeURIComponent(root)}::${encodeURIComponent(path)}`;
@@ -51,7 +66,7 @@ function prune(now: number): void {
       const raw = window.localStorage.getItem(key);
       if (!raw) continue;
       const draft = JSON.parse(raw) as NoteDraft;
-      if (!draft?.at || now - draft.at > MAX_AGE_MS) {
+      if (!draft?.at || now - draft.at > maxAgeMs) {
         window.localStorage.removeItem(key);
       } else {
         entries.push({ key, at: draft.at });
@@ -101,7 +116,7 @@ export function loadNoteDraft(root: string, path: string): NoteDraft | null {
     if (!raw) return null;
     const draft = JSON.parse(raw) as NoteDraft;
     if (!draft?.content || !draft.at) return null;
-    if (Date.now() - draft.at > MAX_AGE_MS) {
+    if (Date.now() - draft.at > maxAgeMs) {
       window.localStorage.removeItem(storageKey(root, path));
       return null;
     }

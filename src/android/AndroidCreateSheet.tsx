@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FileText,
+  FileUp,
   Folder,
   FolderPlus,
   MessageCircleQuestion,
@@ -21,6 +22,7 @@ export function AndroidCreateSheet({
   error,
   onClose,
   onStartSuiji,
+  onImportMarkdown,
   onCreate,
 }: {
   open: boolean;
@@ -30,6 +32,7 @@ export function AndroidCreateSheet({
   error: string;
   onClose: () => void;
   onStartSuiji: () => void;
+  onImportMarkdown?: (targetFolder: string) => void | Promise<void>;
   onCreate: (
     kind: AndroidCreateKind,
     name: string,
@@ -192,6 +195,27 @@ export function AndroidCreateSheet({
               </span>
               <ChevronRight size={15} color="var(--faint)" />
             </button>
+
+            {onImportMarkdown && !inQaFolder && (
+              <button
+                type="button"
+                className="and-sheet-option"
+                onClick={() => {
+                  setStep("menu");
+                  setName("");
+                  void onImportMarkdown(targetFolder);
+                }}
+              >
+                <span className="and-sheet-opt-icon">
+                  <FileUp size={18} />
+                </span>
+                <span className="and-sheet-opt-text">
+                  <strong>导入 Markdown</strong>
+                  <span>选择 .md 文件并转换为 QNote 笔记</span>
+                </span>
+                <ChevronRight size={15} color="var(--faint)" />
+              </button>
+            )}
           </div>
         ) : (
           <form className="and-sheet-form" onSubmit={(e) => void handleSubmit(e)}>

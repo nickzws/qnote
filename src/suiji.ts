@@ -797,6 +797,62 @@ export async function saveSuijiDay(
   enqueueNoteSync(false, root, filePath);
 }
 
+/** 将未选定笔记库前暂存在 localStorage 的闪念自动合并迁入当前笔记库。 */
+export async function migrateLocalStorageSuijiToVault(
+  android: boolean,
+  root: string,
+): Promise<number> {
+  if ((!isTauri() && !isAndroidWebPreview()) || !root) return 0;
+  let migratedCount = 0;
+  const keysToInspect = Array.from(new Set(["", root]));
+
+  for (const mapKey of keysToInspect) {
+    const map = readLocalSuijiMap(mapKey);
+    const dates = Object.keys(map);
+    if (dates.length === 0) continue;
+    const remaining: Record<string, string> = {};
+    for (const date of dates) {
+      const raw = map[date];
+      if (!raw) continue;
+      const { filePath } = getSuijiDayPath(date);
+      const localEntries = parseSuijiMarkdown(date, filePath, raw);
+      if (localEntries.length === 0) continue;
+
+      try {
+        let existingEntries: SuijiEntry[] = [];
+        try {
+          const existing = await readNote(android, root, filePath);
+          existingEntries = parseSuijiMarkdown(date, filePath, existing.content);
+        } catch {
+          existingEntries = [];
+        }
+        const bySig = new Map<string, SuijiEntry>();
+        for (const e of [...existingEntries, ...localEntries]) {
+          const sig = `${e.time}::${e.content.replace(/\s+/g, " ").trim()}`;
+          if (!bySig.has(sig)) bySig.set(sig, e);
+        }
+        const merged = Array.from(bySig.values()).sort((a, b) =>
+          b.time.localeCompare(a.time),
+        );
+        await saveSuijiDay(android, root, date, merged);
+        migratedCount += localEntries.length;
+      } catch {
+        remaining[date] = raw;
+      }
+    }
+    if (Object.keys(remaining).length === 0) {
+      try {
+        localStorage.removeItem(localStorageKey(mapKey));
+      } catch {
+        /* ignore */
+      }
+    } else {
+      writeLocalSuijiMap(mapKey, remaining);
+    }
+  }
+  return migratedCount;
+}
+
 const LOCAL_SUIJI_TAGS_PREFIX = "qingji.suiji.tags.v1:";
 
 export function normalizeSuijiTag(raw: string): string {

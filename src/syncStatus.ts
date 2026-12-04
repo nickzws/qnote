@@ -9,6 +9,7 @@
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  isRemoteNotFoundError,
   isSyncConfigReady,
   loadDirtyQueue,
   loadWebDavConfig,
@@ -239,6 +240,8 @@ export function startBackgroundWebDavSync(params: {
   mode?: SyncMode;
   /** true 表示自动静默同步：0 变化时不弹完成提示 */
   silent?: boolean;
+  /** true 时强制跳过云端单文件索引，走全量目录扫描以自愈索引不一致 */
+  forceFullScan?: boolean;
   onSynced?: (res: WebDavSyncResult) => void;
 }): Promise<WebDavSyncResult> {
   if (inflightWebDav) return inflightWebDav;
@@ -249,6 +252,7 @@ export function startBackgroundWebDavSync(params: {
     config,
     mode = "sync",
     silent = false,
+    forceFullScan = false,
     onSynced,
   } = params;
 
@@ -295,7 +299,8 @@ export function startBackgroundWebDavSync(params: {
     root,
     config,
     mode,
-    fastDelta: silent && mode === "sync",
+    forceFullScan,
+    fastDelta: !forceFullScan && silent && mode === "sync",
     onProgressDetail: (detail) => {
       if (snapshot.activeTask?.id !== taskId) return;
       emit({
@@ -380,6 +385,7 @@ export function startBackgroundWebDavSync(params: {
     .catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
       const isAuthErr = msg.includes("鉴权") || msg.includes("401") || msg.includes("403") || msg.includes("密码");
+      const isNotFoundErr = isRemoteNotFoundError(err);
       emit({
         activeTask: snapshot.activeTask?.id === taskId ? null : snapshot.activeTask,
         ...(!silent || isAuthErr
@@ -399,6 +405,7 @@ export function startBackgroundWebDavSync(params: {
                     config,
                     mode,
                     silent: false,
+                    forceFullScan: isNotFoundErr || mode === "sync",
                     onSynced,
                   });
                 },
@@ -604,9 +611,9 @@ export function startBackgroundCalDavSync(params: {
   return promise;
 }
 
-// ── 单文件保存防抖合并推送队列（15s 防抖 / 最长 60s 必推一次，防坚果云 503 限流且不丢更新） ──
-const COALESCE_DEBOUNCE_MS = 15_000;
-const COALESCE_MAX_WAIT_MS = 60_000;
+// ── 单文件保存防抖合并推送队列（5s 防抖 / 最长 30s 必推一次，兼顾实时性与坚果云 503 防护） ──
+const COALESCE_DEBOUNCE_MS = 5_000;
+const COALESCE_MAX_WAIT_MS = 30_000;
 
 let coalesceTimer: number | null = null;
 let coalesceFirstQueuedAt = 0;
@@ -663,9 +670,19 @@ function bindLifecycleFlushOnce(): void {
       flushCoalescedSyncNow();
     }
   });
+  window.addEventListener("blur", () => {
+    flushCoalescedSyncNow();
+  });
   window.addEventListener("pagehide", () => {
     flushCoalescedSyncNow();
   });
+}
+
+/**
+ * 立即冲刷待同步的脏队列（用于切换笔记、关闭标签页等时机，确保修改第一时间上云）。
+ */
+export function flushPendingNoteSync(): void {
+  flushCoalescedSyncNow();
 }
 
 /**
@@ -704,7 +721,7 @@ export function enqueueNoteSync(
 }
 
 let lastForegroundCheckAt = 0;
-const FOREGROUND_CHECK_COOLDOWN_MS = 30_000;
+const FOREGROUND_CHECK_COOLDOWN_MS = 4_000;
 
 /**
  * 切回前台 / 窗口重新聚焦时 0.2s 秒级预拉取（仅检查 .qingji-sync-index.json ETag，无变动返回 304）。

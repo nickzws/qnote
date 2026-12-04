@@ -630,6 +630,31 @@ export function loadLibraryTasks(
 
 export const DAILY_NOTES_FOLDER = "每日笔记";
 export const MEETING_NOTES_FOLDER = "会议笔记";
+export const SHOW_DAILY_NOTES_IN_FILES_KEY = "qingji.show-daily-notes-in-files";
+
+export function isDailyNotesPath(path: string): boolean {
+  const clean = path.replace(/\\/g, "/").replace(/^\/+/, "");
+  return (
+    clean === DAILY_NOTES_FOLDER ||
+    clean.startsWith(`${DAILY_NOTES_FOLDER}/`)
+  );
+}
+
+export function loadShowDailyNotesInFiles(): boolean {
+  try {
+    return localStorage.getItem(SHOW_DAILY_NOTES_IN_FILES_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function saveShowDailyNotesInFiles(show: boolean): void {
+  try {
+    localStorage.setItem(SHOW_DAILY_NOTES_IN_FILES_KEY, show ? "true" : "false");
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 /** Formats a Date into Daily Note target: 每日笔记/YYYY-MM-DD.qn (one file per day). */
 export function formatDailyNoteTarget(date: Date): {

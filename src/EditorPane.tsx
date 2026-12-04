@@ -8,8 +8,8 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import type { JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
@@ -101,6 +101,7 @@ import {
   historyTriggerLabel,
 } from "./historyDiff";
 import { HistoryVisualPreview } from "./components/HistoryVisualPreview";
+import { HistoryDiffView } from "./components/HistoryDiffView";
 import { enqueueNoteIo, noteIoKey, pendingNoteIo } from "./noteSaveQueue";
 import { enqueueNoteSync } from "./syncStatus";
 import { recordRecentFile } from "./recentFiles";
@@ -115,8 +116,14 @@ import {
   loadNoteDraft,
   pruneNoteDrafts,
   saveNoteDraft,
+  setDraftMaxAgeMs,
   type NoteDraft,
 } from "./draftJournal";
+import {
+  loadEditorSettings,
+  subscribeEditorSettings,
+  type EditorSettings,
+} from "./editorSettings";
 import { buildConflictPath } from "./webdavSync";
 import { registerOpenNote } from "./openNotesRegistry";
 import { SlashTrigger } from "./extensions/SlashTrigger";
@@ -130,6 +137,8 @@ import {
   findTextMatches,
 } from "./documentSearch";
 import { readEditorStyle, type EditorStyle } from "./model";
+import { syncTypographyForEditorStyle } from "./typography";
+import { saveEditorTypography } from "./typography";
 import {
   Bold,
   CheckSquare,
@@ -164,6 +173,7 @@ import {
   RefreshCw,
   Scissors,
   Search,
+  ShieldAlert,
   Shuffle,
   Sigma,
   SlidersHorizontal,
@@ -257,7 +267,13 @@ import {
   extractUnderlinesFromDoc,
   type UnderlineExtractionResult,
 } from "./underlines";
-import { FormatPopover, type ContentWidth } from "./components/FormatPopover";
+import { FormatPopover } from "./components/FormatPopover";
+import {
+  loadContentWidth,
+  saveContentWidth,
+  subscribeContentWidth,
+  type ContentWidth,
+} from "./contentWidth";
 import { ViewFilterPopover } from "./components/ViewFilterPopover";
 import {
   VIEW_FILTER_PLUGIN_KEY,
@@ -266,6 +282,7 @@ import {
 import {
   countActiveFilters,
   countViewFilterTargets,
+  EMPTY_VIEW_FILTER_STATE,
   loadViewFilterState,
   saveViewFilterState,
   useViewFilterPrefs,
@@ -297,6 +314,27 @@ import { autoFitSingleColumn } from "./tableOperations";
 import { POLISH_RULES } from "./documentPolish";
 import { fileManagerName, trashCopy } from "./platformTerms";
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * 保存失败横幅的分类：后端只回传中文串（错误码只写进 recovery draft 与日志），
+ * 这里按文案把 badge 分流，避免只读 / 磁盘满 / 库被锁时一律显示「保存冲突」。
+ */
+export function classifySaveError(message: string): { badge: string } {
+  if (message.includes("VAULT_LOCKED")) return { badge: "笔记库未解锁" };
+  if (message.includes("只读")) return { badge: "文件只读" };
+  if (message.includes("外部修改") || message.includes("保存期间被修改")) {
+    return { badge: "保存冲突" };
+  }
+  if (
+    message.includes("磁盘") ||
+    message.includes("空间") ||
+    message.includes("No space left")
+  ) {
+    return { badge: "磁盘空间不足" };
+  }
+  if (message.includes("保存副本失败")) return { badge: "副本保存失败" };
+  return { badge: "保存失败" };
+}
 
 /**
  * 编辑器会在文档末尾补一个空段落，保证光标总能落到最后一行。
@@ -480,6 +518,11 @@ export default function EditorPane({
   const [viewFilterState, setViewFilterState] = useState<ViewFilterState>(() =>
     loadViewFilterState(note.path, viewFilterPrefs.memoryScope),
   );
+  const [viewFilterAllowEdit, setViewFilterAllowEdit] = useState(false);
+  const viewFilterActive = countActiveFilters(viewFilterState) > 0;
+  const viewFilterLocked = viewFilterActive && !viewFilterAllowEdit;
+  const viewFilterLockedRef = useRef(viewFilterLocked);
+  viewFilterLockedRef.current = viewFilterLocked;
   const viewFilterWrapRef = useRef<HTMLDivElement>(null);
   const viewFilterPopoverRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -487,6 +530,11 @@ export default function EditorPane({
       loadViewFilterState(note.path, viewFilterPrefs.memoryScope),
     );
   }, [note.path, viewFilterPrefs.memoryScope]);
+  useEffect(() => {
+    if (!viewFilterActive && viewFilterAllowEdit) {
+      setViewFilterAllowEdit(false);
+    }
+  }, [viewFilterActive, viewFilterAllowEdit]);
   useEffect(() => {
     if (!viewFilterOpen) return;
     const onPointerDown = (e: PointerEvent) => {
@@ -522,15 +570,14 @@ export default function EditorPane({
   useEffect(() => {
     setPageDefaultCodeLang(loadPageDefaultCodeLang(note.path));
   }, [note.path]);
-  const [contentWidth, setContentWidth] = useState<ContentWidth>(() => {
-    const saved =
-      typeof localStorage !== "undefined" &&
-      typeof localStorage.getItem === "function"
-        ? localStorage.getItem("qingji.content-width")
-        : null;
-    if (saved === "narrow" || saved === "wide") return saved;
-    return "standard";
-  });
+  const [contentWidth, setContentWidth] = useState<ContentWidth>(() =>
+    loadContentWidth(),
+  );
+  // 设置面板改动正文页宽时，已打开的编辑器要立刻跟上
+  useEffect(
+    () => subscribeContentWidth((next) => setContentWidth(next)),
+    [],
+  );
   const [localEditorStyle, setLocalEditorStyle] = useState<EditorStyle>(() =>
     typeof localStorage !== "undefined" &&
     typeof localStorage.getItem === "function"
@@ -564,6 +611,7 @@ export default function EditorPane({
       } catch {
         // Ignore storage errors in restricted environments.
       }
+      syncTypographyForEditorStyle(next);
     }
   };
   const [editLocked, setEditLocked] = useState(Boolean(externalEditLocked));
@@ -657,12 +705,20 @@ export default function EditorPane({
   const [historyItems, setHistoryItems] = useState<NoteHistoryEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyViewMode, setHistoryViewMode] = useState<"diff" | "preview">(
-    "preview",
+    "diff",
   );
+  const [historyCompareTarget, setHistoryCompareTarget] = useState<
+    "prev" | "current"
+  >("prev");
   const [historyOnlyMilestones, setHistoryOnlyMilestones] = useState(false);
   const [milestoneLabel, setMilestoneLabel] = useState("");
   const [historyPreview, setHistoryPreview] = useState<{
     id: string;
+    content: string;
+  } | null>(null);
+  const [historyPrevPreview, setHistoryPrevPreview] = useState<{
+    id: string | null;
+    label: string;
     content: string;
   } | null>(null);
   const [tapeCount, setTapeCount] = useState(0);
@@ -709,6 +765,22 @@ export default function EditorPane({
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
+  );
+  // 保存与恢复偏好：设置面板改动后已打开的编辑器立刻跟随。
+  // 延迟用 ref 读，避免 queue/save 的 useCallback 闭包捕获旧值。
+  const [editorSettings, setEditorSettings] = useState<EditorSettings>(() =>
+    loadEditorSettings(),
+  );
+  const autosaveDelayRef = useRef(editorSettings.autosaveDelayMs);
+  const draftDelayRef = useRef(editorSettings.draftDelayMs);
+  useEffect(() => {
+    autosaveDelayRef.current = editorSettings.autosaveDelayMs;
+    draftDelayRef.current = editorSettings.draftDelayMs;
+    setDraftMaxAgeMs(editorSettings.draftKeepDays * 24 * 60 * 60 * 1000);
+  }, [editorSettings]);
+  useEffect(
+    () => subscribeEditorSettings((next) => setEditorSettings(next)),
+    [],
   );
   const snapshotRef = useRef<DeferredSnapshot<ProseMirrorNode> | null>(null);
   const mountedRef = useRef(true);
@@ -1454,6 +1526,11 @@ export default function EditorPane({
       setSaveState("保存失败");
       // 落盘失败时兜底：把内容留在本地草稿里，下次打开还能恢复
       saveNoteDraft(root, note.path, value, revision.current);
+      // Rust 侧同时写了 recovery draft；通知外层立刻重新拉取，
+      // 否则恢复横幅要等下次启动才出现，等于这段时间没有兜底。
+      window.dispatchEvent(
+        new CustomEvent("qingji:save-failed", { detail: { root } }),
+      );
     } finally {
       saving.current = false;
       inFlightSaveValue.current = null;
@@ -1465,7 +1542,7 @@ export default function EditorPane({
         clearTimeout(timer.current);
         timer.current = setTimeout(() => {
           void save();
-        }, 700);
+        }, autosaveDelayRef.current);
       }
       // 只有把当前最新内容也写完才算「保存完成」，否则等下一次补写
       onSaveSettledRef.current?.(
@@ -1490,7 +1567,7 @@ export default function EditorPane({
       clearTimeout(timer.current);
       timer.current = setTimeout(() => {
         void save();
-      }, 700);
+      }, autosaveDelayRef.current);
       if (draftTimer.current) clearTimeout(draftTimer.current);
       draftTimer.current = setTimeout(() => {
         // 打开笔记时编辑器会补默认属性、合并相邻文本节点，这类序列化噪音不该留下草稿
@@ -1499,7 +1576,7 @@ export default function EditorPane({
           return;
         }
         saveNoteDraft(root, note.path, value, revision.current);
-      }, 400);
+      }, draftDelayRef.current);
     },
     [save, setSaveState, note.format, root, note.path],
   );
@@ -1647,6 +1724,9 @@ export default function EditorPane({
           saveNoteDraft(root, note.path, value, revision.current);
           setSaveState("保存失败");
           setError(errorText(e));
+          window.dispatchEvent(
+            new CustomEvent("qingji:save-failed", { detail: { root } }),
+          );
         }
       });
     };
@@ -1793,7 +1873,7 @@ export default function EditorPane({
       clearTimeout(timer.current);
       timer.current = setTimeout(() => {
         void save();
-      }, 700);
+      }, autosaveDelayRef.current);
     }
     return () => clearTimeout(timer.current);
   }, [status, save]);
@@ -1932,6 +2012,11 @@ export default function EditorPane({
         TaskList,
         TaskItemDates.configure({
           nested: true,
+          onReadOnlyChecked: () =>
+            viewFilterLockedRef.current &&
+            !editLockedRef.current &&
+            !readOnly &&
+            !sourceStateRef.current,
           onEditDates: (payload) => setTaskDateTarget(payload),
         }),
         OutlineList,
@@ -2201,6 +2286,91 @@ export default function EditorPane({
             return false;
           }
           const currentEditor = editorInstanceRef.current;
+          if (!currentEditor || !currentEditor.isEditable) {
+            return false;
+          }
+          const clipboard = event.clipboardData;
+          if (clipboard && !currentEditor.isActive("codeBlock")) {
+            const items = Array.from(clipboard.items || []);
+            const imageItem = items.find((item) =>
+              item.type.startsWith("image/"),
+            );
+            const imageFile =
+              imageItem?.getAsFile() ||
+              Array.from(clipboard.files || []).find((f) =>
+                f.type.startsWith("image/"),
+              ) ||
+              null;
+            const plainText = clipboard.getData("text/plain") || "";
+            const hasRichNonImageText =
+              Boolean(plainText.trim()) &&
+              (!imageFile ||
+                (plainText.trim() !== imageFile.name &&
+                  !/^https?:\/\/\S+$/i.test(plainText.trim())));
+            if (imageFile && !hasRichNonImageText) {
+              event.preventDefault();
+              const mime = (imageFile.type || "image/png").toLowerCase();
+              const ext =
+                mime === "image/jpeg" || mime === "image/jpg"
+                  ? "jpg"
+                  : mime === "image/webp"
+                    ? "webp"
+                    : mime === "image/gif"
+                      ? "gif"
+                      : mime === "image/svg+xml"
+                        ? "svg"
+                        : "png";
+              const alt =
+                imageFile.name && imageFile.name !== "image.png"
+                  ? imageFile.name
+                  : "粘贴图片";
+              const reader = new FileReader();
+              reader.onload = () => {
+                const dataUrl =
+                  typeof reader.result === "string" ? reader.result : "";
+                if (!dataUrl) return;
+                const ed = editorInstanceRef.current;
+                if (!ed || ed.isDestroyed || !mountedRef.current) return;
+                if (!android && isTauri()) {
+                  const dataB64 = dataUrl.includes(",")
+                    ? dataUrl.slice(dataUrl.indexOf(",") + 1)
+                    : dataUrl;
+                  void invoke<string>("save_pasted_image", {
+                    root,
+                    path: note.path,
+                    dataB64,
+                    extension: ext,
+                  })
+                    .then((savedRelPath) => {
+                      const activeEd = editorInstanceRef.current;
+                      if (!activeEd || activeEd.isDestroyed || !mountedRef.current)
+                        return;
+                      activeEd
+                        .chain()
+                        .focus()
+                        .insertContent({
+                          type: "image",
+                          attrs: { src: encodeAssetPath(savedRelPath), alt },
+                        })
+                        .run();
+                    })
+                    .catch((err) => {
+                      setExportMessage(errorText(err));
+                    });
+                } else {
+                  ed.chain()
+                    .focus()
+                    .insertContent({
+                      type: "image",
+                      attrs: { src: dataUrl, alt },
+                    })
+                    .run();
+                }
+              };
+              reader.readAsDataURL(imageFile);
+              return true;
+            }
+          }
           return handleSmartMarkdownPaste(currentEditor, event, {
             resolveWikiLink: buildWikiLinkResolver(
               note.folder,
@@ -2492,6 +2662,43 @@ export default function EditorPane({
     setDraftPrompt(null);
   }, [root, note.path]);
 
+  const readVersionContent = useCallback(
+    async (id: string) =>
+      id.startsWith("legacy:")
+        ? readNoteSnapshot(root, note.path, id.slice("legacy:".length))
+        : readNoteHistoryVersion(root, note.path, id),
+    [root, note.path],
+  );
+
+  const loadHistoryPair = useCallback(
+    async (id: string, list: NoteHistoryEntry[]) => {
+      const idx = list.findIndex((it) => it.id === id);
+      const prevItem =
+        idx >= 0 && idx + 1 < list.length ? list[idx + 1] : null;
+      const [content, prevContent] = await Promise.all([
+        readVersionContent(id),
+        prevItem ? readVersionContent(prevItem.id) : Promise.resolve(""),
+      ]);
+      setHistoryPreview({ id, content });
+      setHistoryPrevPreview(
+        prevItem
+          ? {
+              id: prevItem.id,
+              label: new Date(prevItem.createdAtMs).toLocaleTimeString(
+                "zh-CN",
+                {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                },
+              ),
+              content: prevContent,
+            }
+          : { id: null, label: "初始版本", content: "" },
+      );
+    },
+    [readVersionContent],
+  );
+
   const openHistory = useCallback(async () => {
     setHistoryOpen(true);
     setHistoryLoading(true);
@@ -2516,37 +2723,27 @@ export default function EditorPane({
       }
       setHistoryItems(items);
       if (items.length > 0) {
-        const firstId = items[0].id;
-        const content = firstId.startsWith("legacy:")
-          ? await readNoteSnapshot(
-              root,
-              note.path,
-              firstId.slice("legacy:".length),
-            )
-          : await readNoteHistoryVersion(root, note.path, firstId);
-        setHistoryPreview({ id: firstId, content });
+        await loadHistoryPair(items[0].id, items);
       } else {
         setHistoryPreview(null);
+        setHistoryPrevPreview(null);
       }
     } catch (e) {
       setError(errorText(e));
     } finally {
       setHistoryLoading(false);
     }
-  }, [root, note.path]);
+  }, [root, note.path, loadHistoryPair]);
 
   const previewSnapshot = useCallback(
     async (id: string) => {
       try {
-        const content = id.startsWith("legacy:")
-          ? await readNoteSnapshot(root, note.path, id.slice("legacy:".length))
-          : await readNoteHistoryVersion(root, note.path, id);
-        setHistoryPreview({ id, content });
+        await loadHistoryPair(id, historyItems);
       } catch (e) {
         setError(errorText(e));
       }
     },
-    [root, note.path],
+    [loadHistoryPair, historyItems],
   );
 
   const saveMilestone = useCallback(async () => {
@@ -2563,12 +2760,12 @@ export default function EditorPane({
       const refreshed = await listNoteHistory(root, note.path);
       setHistoryItems(refreshed);
       if (created) {
-        setHistoryPreview({ id: created.id, content: latest.current });
+        await loadHistoryPair(created.id, refreshed);
       }
     } catch (e) {
       setError(errorText(e));
     }
-  }, [android, root, note.path, milestoneLabel]);
+  }, [android, root, note.path, milestoneLabel, loadHistoryPair]);
 
   const restoreHistory = useCallback(async () => {
     if (!historyPreview || !editor) return;
@@ -5002,12 +5199,7 @@ export default function EditorPane({
 
   const handleContentWidthChange = (width: ContentWidth) => {
     setContentWidth(width);
-    if (
-      typeof localStorage !== "undefined" &&
-      typeof localStorage.setItem === "function"
-    ) {
-      localStorage.setItem("qingji.content-width", width);
-    }
+    saveContentWidth(width);
   };
   const handleDocumentColorChange = (color: string) => {
     setDocumentColor(color);
@@ -5328,33 +5520,97 @@ export default function EditorPane({
     }
   };
   const saveAsCopy = async () => {
-    if (reloadingRef.current || saving.current || fileOperationRef.current)
-      return;
+    // 保存失败时这就是唯一的逃生出口：只读、磁盘满、库被锁都必须能点，
+    // 所以这里只挡「正在重载 / 正在写另一个文件」，不再要求「必须先保存成功」。
+    if (reloadingRef.current || fileOperationRef.current) return;
     if (snapshotRef.current && !snapshotRef.current.flush()) return;
-    if (latest.current === saved.current) return;
+    // 内容与已落盘一致时没有可救的东西；保存失败态下 latest≠saved，照常放行
+    if (latest.current === saved.current && statusRef.current !== "保存失败")
+      return;
     reloadingRef.current = true;
     setReloading(true);
     clearTimeout(timer.current);
     setSaveState("正在保存");
     editor?.setEditable(false, false);
     try {
-      const copy = await invoke<Data & { path: string }>("save_copy", {
-        root,
-        path: note.path,
-        content: latest.current,
-      });
+      let copy: Data & { path: string };
+      if (android) {
+        // Android SAF 插件没有 save_copy：换一个不冲突的新路径直接写入
+        const copyPath = buildConflictPath(note.path);
+        const res = await writeAndroidNote(root, copyPath, latest.current);
+        copy = {
+          path: copyPath,
+          content: latest.current,
+          revision: res.revision,
+        };
+      } else {
+        copy = await invoke<Data & { path: string }>("save_copy", {
+          root,
+          path: note.path,
+          content: latest.current,
+        });
+      }
       onSavedCopy(copy);
     } catch (e) {
       reloadingRef.current = false;
       setReloading(false);
       setSaveState("保存失败");
       setError(`保存副本失败：${errorText(e)}`);
+      // 副本也写不进去（磁盘满 / 库被锁）时，内容只剩内存里这一份，
+      // 必须落一份本地草稿，否则关掉窗口就彻底丢了。
+      saveNoteDraft(root, note.path, latest.current, revision.current);
       editor?.setEditable(
         !readOnly &&
           !unsupportedRef.current &&
           (note.format === "qingji" || (!source && markdownSafeRef.current)),
         false,
       );
+    }
+  };
+  /**
+   * 最后一道出口：保存与另存为副本都失败（磁盘满、库被锁）时，
+   * 至少让用户把全文复制走。剪贴板不依赖磁盘，永远可用。
+   */
+  const copyContentToClipboard = async () => {
+    if (snapshotRef.current && !snapshotRef.current.flush()) return;
+    const text =
+      editor?.getMarkdown() || editor?.getText() || latest.current;
+    try {
+      await navigator.clipboard.writeText(text);
+      setExportMessage("已把全文复制到剪贴板，可粘贴到任意编辑器保存。");
+    } catch (e) {
+      setError(`复制失败：${errorText(e)}`);
+    }
+  };
+  /**
+   * 最后一道落盘出路：连同目录副本都写不进去（磁盘满 / 库被锁）时，
+   * 允许把内容存到笔记库以外的位置。库外文件没有 vault_meta，
+   * 所以 .qn 会写成明文，UI 上必须说清楚。
+   */
+  const saveOutsideLibrary = async () => {
+    if (android || reloadingRef.current || fileOperationRef.current) return;
+    if (snapshotRef.current && !snapshotRef.current.flush()) return;
+    const ext = note.path.toLowerCase().endsWith(".md") ? "md" : "qn";
+    const baseName = note.name || "未命名笔记";
+    try {
+      const target = await saveDialog({
+        defaultPath: `${baseName}.${ext}`,
+        filters: [
+          ext === "md"
+            ? { name: "Markdown", extensions: ["md"] }
+            : { name: "QNote 笔记", extensions: ["qn"] },
+        ],
+      });
+      if (!target) return;
+      const copy = await invoke<Data & { path: string }>("save_note_outside", {
+        target,
+        content: latest.current,
+      });
+      setExportMessage(
+        `已另存到库外：${copy.path}${ext === "qn" ? "（库外副本未加密）" : ""}`,
+      );
+    } catch (e) {
+      setError(`另存到库外失败：${errorText(e)}`);
     }
   };
   const renameCurrentNote = async (explicitName?: string) => {
@@ -5448,15 +5704,17 @@ export default function EditorPane({
       !readOnly &&
       !isPresentation &&
       !editLocked &&
+      !viewFilterLocked &&
       !reloading &&
       !unsupported &&
       (note.format === "qingji" || (!source && markdownSafe));
     editor.setEditable(allowEdit, false);
-  }, [editor, readOnly, isPresentation, editLocked, reloading, unsupported, note.format, source, markdownSafe]);
+  }, [editor, readOnly, isPresentation, editLocked, viewFilterLocked, reloading, unsupported, note.format, source, markdownSafe]);
   const canVisualEdit =
     !readOnly &&
     !isPresentation &&
     !editLocked &&
+    !viewFilterLocked &&
     !reloading &&
     !imageImporting &&
     !creatingPages &&
@@ -6698,7 +6956,13 @@ export default function EditorPane({
                 )}
             </div>
           )}
-          {canVisualEdit && editor && !mobileMode && (
+          {(canVisualEdit || viewFilterActive) &&
+            editor &&
+            !mobileMode &&
+            !readOnly &&
+            !isPresentation &&
+            !editLocked &&
+            !source && (
             <div ref={viewFilterWrapRef} className="qj-vf-anchor">
               <button
                 type="button"
@@ -7831,7 +8095,9 @@ export default function EditorPane({
       {error && (
         <div className="error qj-conflict-banner" role="alert">
           <div className="qj-conflict-banner-msg">
-            <span className="qj-conflict-banner-badge">保存冲突 / 提示</span>
+            <span className="qj-conflict-banner-badge">
+              {classifySaveError(error).badge}
+            </span>
             <span className="qj-conflict-banner-text">{error}</span>
           </div>
           <div className="qj-conflict-banner-actions">
@@ -7846,17 +8112,32 @@ export default function EditorPane({
             <button
               type="button"
               className="qj-conflict-btn is-secondary"
-              disabled={
-                reloading ||
-                imageImporting ||
-                creatingPages ||
-                (latest.current === saved.current &&
-                  !snapshotRef.current?.hasPending())
-              }
+              title="把当前内容另存成一篇新笔记，原文件保持不动"
+              disabled={reloading || imageImporting || creatingPages}
               onClick={() => void saveAsCopy()}
             >
-              保存副本
+              另存为副本
             </button>
+            <button
+              type="button"
+              className="qj-conflict-btn is-ghost"
+              title="连副本都写不进去（磁盘满 / 库被锁）时，把全文复制到剪贴板"
+              disabled={reloading || imageImporting || creatingPages}
+              onClick={() => void copyContentToClipboard()}
+            >
+              复制全文
+            </button>
+            {!android && (
+              <button
+                type="button"
+                className="qj-conflict-btn is-ghost"
+                title="把内容存到笔记库以外的位置（磁盘满时也能成功）"
+                disabled={reloading || imageImporting || creatingPages}
+                onClick={() => void saveOutsideLibrary()}
+              >
+                存到库外…
+              </button>
+            )}
             {confirmReload ? (
               <>
                 <span className="qj-conflict-confirm-note">
@@ -7988,6 +8269,57 @@ export default function EditorPane({
             }
             data-editor-style={activeEditorStyle}
           >
+            {viewFilterActive &&
+              !readOnly &&
+              !isPresentation &&
+              !editLocked &&
+              !source && (
+                <div
+                  className={
+                    "qj-vf-lock-banner" +
+                    (viewFilterAllowEdit ? " is-unlocked" : "")
+                  }
+                  role="status"
+                >
+                  <span className="qj-vf-lock-text">
+                    {viewFilterLocked ? (
+                      <Lock size={13} />
+                    ) : (
+                      <ShieldAlert size={13} />
+                    )}
+                    <span>
+                      {viewFilterLocked
+                        ? `当前处于${viewFilterState.mode === "only" ? "只显示" : "隐藏"}过滤视图，已开启防误改保护`
+                        : "已临时允许编辑：修改可能影响被隐藏的内容"}
+                    </span>
+                  </span>
+                  <span className="qj-vf-lock-actions">
+                    <button
+                      type="button"
+                      className="qj-vf-lock-link"
+                      onClick={() => setViewFilterAllowEdit((v) => !v)}
+                    >
+                      {viewFilterLocked ? "临时允许修改" : "恢复保护"}
+                    </button>
+                    <button
+                      type="button"
+                      className="qj-vf-lock-exit"
+                      onClick={() => {
+                        const saved = saveViewFilterState(
+                          note.path,
+                          viewFilterPrefs.memoryScope,
+                          { ...EMPTY_VIEW_FILTER_STATE },
+                        );
+                        setViewFilterState(saved);
+                        setViewFilterAllowEdit(false);
+                        requestAnimationFrame(() => editor?.commands.focus());
+                      }}
+                    >
+                      退出过滤并编辑
+                    </button>
+                  </span>
+                </div>
+              )}
             {!readOnly && !editLocked ? (
               <input
                 type="text"
@@ -8523,7 +8855,7 @@ export default function EditorPane({
                             saved.current = data.content;
                             const parsed =
                               note.format === "qingji"
-                                ? JSON.parse(data.content)
+                                ? decodeDocument(data.content).content
                                 : data.content;
                             editor?.commands.setContent(parsed, {
                               emitUpdate: false,
@@ -8546,16 +8878,46 @@ export default function EditorPane({
                           )
                         : historyItems;
                       const grouped = groupHistoryByDay(visibleItems);
+                      const selectedItem =
+                        historyItems.find(
+                          (it) => it.id === historyPreview?.id,
+                        ) ?? null;
+                      const selectedLabel = selectedItem
+                        ? new Date(selectedItem.createdAtMs).toLocaleTimeString(
+                            "zh-CN",
+                            {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            },
+                          )
+                        : "选中版本";
+                      const diffOldContent =
+                        historyCompareTarget === "prev"
+                          ? (historyPrevPreview?.content ?? "")
+                          : (historyPreview?.content ?? "");
+                      const diffNewContent =
+                        historyCompareTarget === "prev"
+                          ? (historyPreview?.content ?? "")
+                          : latest.current;
                       const diffBlocks =
                         historyPreview && historyViewMode === "diff"
                           ? computeBlockDiff(
                               extractReadableBlocks(
-                                historyPreview.content,
+                                diffOldContent,
                                 note.format,
                               ),
-                              extractReadableBlocks(latest.current, note.format),
+                              extractReadableBlocks(
+                                diffNewContent,
+                                note.format,
+                              ),
                             )
                           : [];
+                      const compareLabel =
+                        historyCompareTarget === "prev"
+                          ? historyPrevPreview?.id
+                            ? `${historyPrevPreview.label} → ${selectedLabel}（本次变动）`
+                            : `初始版本 → ${selectedLabel}（首次记录）`
+                          : `${selectedLabel} → 当前文档`;
                       return (
                         <div
                           className="qj-history-backdrop"
@@ -8712,31 +9074,69 @@ export default function EditorPane({
                               </div>
                               <div className="qj-history-preview">
                                 <div className="qj-history-preview-bar">
-                                  <div className="qj-history-mode-switch">
-                                    <button
-                                      type="button"
-                                      className={
-                                        historyViewMode === "preview"
-                                          ? "active"
-                                          : ""
-                                      }
-                                      onClick={() =>
-                                        setHistoryViewMode("preview")
-                                      }
-                                    >
-                                      可视化预览
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className={
-                                        historyViewMode === "diff"
-                                          ? "active"
-                                          : ""
-                                      }
-                                      onClick={() => setHistoryViewMode("diff")}
-                                    >
-                                      对比差异
-                                    </button>
+                                  <div className="qj-history-bar-left">
+                                    <div className="qj-history-mode-switch">
+                                      <button
+                                        type="button"
+                                        className={
+                                          historyViewMode === "diff"
+                                            ? "active"
+                                            : ""
+                                        }
+                                        onClick={() =>
+                                          setHistoryViewMode("diff")
+                                        }
+                                      >
+                                        变动对比
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={
+                                          historyViewMode === "preview"
+                                            ? "active"
+                                            : ""
+                                        }
+                                        onClick={() =>
+                                          setHistoryViewMode("preview")
+                                        }
+                                      >
+                                        完整预览
+                                      </button>
+                                    </div>
+                                    {historyViewMode === "diff" && (
+                                      <div
+                                        className="qj-history-mode-switch"
+                                        role="group"
+                                        aria-label="对比基准"
+                                      >
+                                        <button
+                                          type="button"
+                                          className={
+                                            historyCompareTarget === "prev"
+                                              ? "active"
+                                              : ""
+                                          }
+                                          onClick={() =>
+                                            setHistoryCompareTarget("prev")
+                                          }
+                                        >
+                                          对比上一版本
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className={
+                                            historyCompareTarget === "current"
+                                              ? "active"
+                                              : ""
+                                          }
+                                          onClick={() =>
+                                            setHistoryCompareTarget("current")
+                                          }
+                                        >
+                                          对比当前文档
+                                        </button>
+                                      </div>
+                                    )}
                                   </div>
                                   {historyPreview && (
                                     <button
@@ -8763,65 +9163,14 @@ export default function EditorPane({
                                 </div>
                                 {historyPreview ? (
                                   historyViewMode === "diff" ? (
-                                    <div className="qj-history-diff-view">
-                                      {diffBlocks.length === 0 ? (
-                                        <p className="qj-history-empty">
-                                          该版本内容为空
-                                        </p>
-                                      ) : (
-                                        diffBlocks.map((blk, i) => {
-                                          if (blk.type === "same") {
-                                            return (
-                                              <div
-                                                key={i}
-                                                className="qj-diff-block is-same"
-                                              >
-                                                {blk.text}
-                                              </div>
-                                            );
-                                          }
-                                          if (blk.type === "added") {
-                                            return (
-                                              <div
-                                                key={i}
-                                                className="qj-diff-block is-added"
-                                              >
-                                                <span className="qj-diff-tag">
-                                                  当前新增
-                                                </span>
-                                                <div>{blk.text}</div>
-                                              </div>
-                                            );
-                                          }
-                                          if (blk.type === "removed") {
-                                            return (
-                                              <div
-                                                key={i}
-                                                className="qj-diff-block is-removed"
-                                              >
-                                                <span className="qj-diff-tag">
-                                                  历史旧有
-                                                </span>
-                                                <div>{blk.text}</div>
-                                              </div>
-                                            );
-                                          }
-                                          return (
-                                            <div
-                                              key={i}
-                                              className="qj-diff-block is-modified"
-                                            >
-                                              <div className="qj-diff-old">
-                                                − {blk.oldText}
-                                              </div>
-                                              <div className="qj-diff-new">
-                                                + {blk.newText}
-                                              </div>
-                                            </div>
-                                          );
-                                        })
-                                      )}
-                                    </div>
+                                    <HistoryDiffView
+                                      blocks={diffBlocks}
+                                      compareLabel={compareLabel}
+                                      isInitialVersion={
+                                        historyCompareTarget === "prev" &&
+                                        !historyPrevPreview?.id
+                                      }
+                                    />
                                   ) : (
                                     <HistoryVisualPreview
                                       content={historyPreview.content}
@@ -9345,11 +9694,13 @@ export default function EditorPane({
               </>
             )}
           </div>
-          <footer className="doc-word-stats">
-            <span>
-              {wordStats.words} 字 · 预计阅读 {wordStats.minutes} 分钟
-            </span>
-          </footer>
+          {editorSettings.showWordCount && (
+            <footer className="doc-word-stats">
+              <span>
+                {wordStats.words} 字 · 预计阅读 {wordStats.minutes} 分钟
+              </span>
+            </footer>
+          )}
         </article>
         {!(qaCompareOpen && !source && editor && qaStats.total > 0) &&
           dockedFormatPopover}

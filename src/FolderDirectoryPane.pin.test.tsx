@@ -92,9 +92,10 @@ it("图钉只加载被钉住的目录，并记住默认展开", async () => {
     });
     await vi.waitFor(() => {
       expect(host.textContent).toContain("暂无文内标题");
-      expect(
-        localStorage.getItem("qingji.dirPin./root::测试"),
-      ).toBe("b.md");
+      // 多篇钉住：存储为 JSON 数组
+      expect(localStorage.getItem("qingji.dirPin./root::测试")).toBe(
+        '["b.md"]',
+      );
     });
     expect(readNote).toHaveBeenCalledTimes(1);
     expect(vi.mocked(readNote).mock.calls[0][2]).toBe("b.md");

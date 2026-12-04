@@ -600,6 +600,406 @@
   animation: oa-popup-in var(--oa-dur-2) var(--oa-ease-spring);
 }
 
+/* ==========================================================================
+   Layer 3: Crafted Polish — 商业级精致度统一
+   目标：消除 style.css 中的硬编码 rgba/颜色、统一圆角间距、
+         让所有交互有一致的 hover/active/disabled 反馈质感。
+   优先级高于 style.css 的同选择器声明，覆盖零散值。
+   ========================================================================== */
+
+/* ----- 统一按钮系统：hover / active / disabled ----- */
+.actions > button,
+.outline-menu > button,
+.qj-vf-trigger {
+  transition:
+    background-color var(--oa-dur-1) var(--oa-ease-spring),
+    color var(--oa-dur-1) ease,
+    transform 0.12s var(--oa-ease-spring);
+}
+
+.actions > button:hover:not(:disabled),
+.outline-menu > button:hover:not(:disabled),
+.qj-vf-trigger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 5.5%, transparent);
+  color: var(--ink);
+}
+
+.actions > button:active:not(:disabled),
+.outline-menu > button:active:not(:disabled),
+.qj-vf-trigger:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.actions > button:disabled,
+.outline-menu > button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+/* 悬停在图标按钮上的微弱缩放反馈 */
+.qj-icon-btn:hover:not(:disabled) {
+  transform: none;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+/* ----- 侧栏条目：更清晰的层级 + 激活态品质 ----- */
+.note.active,
+.tree-note-btn.active {
+  background: var(--card);
+  color: var(--ink);
+  font-weight: 500;
+  box-shadow: var(--oa-ring-subtle);
+  transform: scale(1);
+}
+
+.note:hover:not(.active),
+.tree-note-btn:hover:not(.active) {
+  background: color-mix(in srgb, var(--ink) 4.8%, transparent);
+}
+
+/* 侧栏搜索框：更干净的边界 */
+.search {
+  transition: box-shadow var(--oa-dur-2) var(--oa-ease-spring),
+    border-color var(--oa-dur-2) ease;
+}
+.search:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+/* ----- 主文档卡片：升级阴影系统 ----- */
+/* style.css 末尾 L24778 有"去卡片化"规则把 box-shadow 改成 none，
+   必须用更高优先级选择器 + !important 强制覆盖 */
+.app .qj-note-doc {
+  border: 1px solid var(--border) !important;
+  border-radius: 14px !important;
+  margin: 8px 10px 12px !important;
+  box-shadow: var(--oa-card-shadow) !important;
+  transition: box-shadow var(--oa-dur-3) var(--oa-ease-spring) !important;
+}
+
+/* 顶栏玻璃强化 + 更舒适的高度 */
+.app .qj-note-doc > .document-bar {
+  height: 48px !important;
+  border-bottom: 0 !important;
+  background: color-mix(in srgb, var(--card) 88%, transparent) !important;
+  backdrop-filter: blur(20px) saturate(1.3) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(1.3) !important;
+}
+
+/* ----- 弹层/菜单统一：毛玻璃 + oa-popup-shadow ----- */
+.outline-list,
+.qj-context-menu,
+.qj-format-submenu,
+.qj-table-menu,
+.qj-table-submenu,
+.qj-bubble-toolbar,
+.qj-formula-popover,
+.insert-menu,
+.qj-lib-popover,
+.qj-app-context-menu,
+.qj-folder-context-menu,
+.qj-tag-picker {
+  background: color-mix(in srgb, var(--card) 94%, transparent);
+  backdrop-filter: blur(22px) saturate(1.35);
+  -webkit-backdrop-filter: blur(22px) saturate(1.35);
+  border-color: transparent !important;
+  box-shadow: var(--oa-popup-shadow) !important;
+  border-radius: var(--oa-radius-md);
+  animation: oa-popup-in var(--oa-dur-2) var(--oa-ease-spring);
+}
+
+/* 弹层按钮统一 hover */
+.outline-list button,
+.qj-context-menu button,
+.qj-format-submenu button {
+  transition: background-color var(--oa-dur-1) var(--oa-ease-spring),
+    color var(--oa-dur-1) ease, transform 0.1s var(--oa-ease-spring);
+}
+.outline-list button:hover,
+.qj-context-menu button:hover,
+.qj-format-submenu button:hover {
+  background: color-mix(in srgb, var(--ink) 5.5%, transparent) !important;
+}
+.outline-list button:active,
+.qj-context-menu button:active,
+.qj-format-submenu button:active {
+  transform: scale(0.97);
+}
+
+/* ----- Format Popover 去硬编码颜色 #dee4e8 ----- */
+.qj-format-row-3 button.active,
+.qj-format-row-4 button.active {
+  background: color-mix(in srgb, var(--ink) 8.5%, var(--card)) !important;
+  color: var(--ink) !important;
+  font-weight: 600;
+}
+
+/* 移除 style.css 中硬编码的 rgba(43, 51, 44, x) 阴影，统一用 --oa-popup-shadow */
+.note-search,
+.qj-img-preview-dialog {
+  box-shadow: var(--oa-popup-shadow);
+}
+
+/* 搜索框聚焦态 ring 优化 */
+.note-search:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  box-shadow: var(--oa-popup-shadow),
+    0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+/* ----- Code Block 圆角统一 ----- */
+.qj-code-block,
+.prose > pre {
+  border-radius: var(--oa-radius-lg);
+}
+.prose :not(pre) > code {
+  border-radius: var(--oa-radius-sm);
+}
+
+/* ----- Math Formula 圆角统一 ----- */
+.math-formula-inline {
+  border-radius: var(--oa-radius-sm);
+}
+.math-formula-block {
+  border-radius: var(--oa-radius-md);
+}
+
+/* ----- Task checkbox 圆角统一 ----- */
+.prose ul[data-type="taskList"] li > label input[type="checkbox"],
+.prose li[data-checked] > label input[type="checkbox"],
+.prose li[data-type="taskItem"] > label input[type="checkbox"] {
+  border-radius: 5px;
+  transition: background-color var(--oa-dur-1) var(--oa-ease-spring),
+    border-color var(--oa-dur-1) ease,
+    box-shadow var(--oa-dur-1) ease;
+}
+.prose ul[data-type="taskList"] li > label input[type="checkbox"]:hover,
+.prose li[data-checked] > label input[type="checkbox"]:hover,
+.prose li[data-type="taskItem"] > label input[type="checkbox"]:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+/* ----- Table cell 圆角统一 ----- */
+.prose th:first-child,
+.prose td:first-child {
+  border-top-left-radius: var(--oa-radius-sm);
+  border-bottom-left-radius: var(--oa-radius-sm);
+}
+.prose th:last-child,
+.prose td:last-child {
+  border-top-right-radius: var(--oa-radius-sm);
+  border-bottom-right-radius: var(--oa-radius-sm);
+}
+
+/* ----- 分隔线统一：透明色 + 更好的对比度 ----- */
+.paper-divider,
+.qj-format-popover.is-docked .qj-format-header,
+.qj-format-extra {
+  border-color: var(--border);
+}
+
+/* ----- 目录树（doc-panel）统一 hover 反馈 ----- */
+.qj-doc-outline-item,
+.qj-doc-subpage-mini,
+.qj-doc-attach-item,
+.qj-doc-subpage-item {
+  transition: background-color var(--oa-dur-1) var(--oa-ease-spring),
+    color var(--oa-dur-1) ease;
+}
+.qj-doc-outline-item:hover,
+.qj-doc-subpage-mini:hover,
+.qj-doc-attach-item:hover,
+.qj-doc-subpage-item:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--ink);
+}
+
+/* ----- 内联公式中的硬编码颜色修复 ----- */
+.qj-formula-head small {
+  color: var(--muted);
+}
+
+/* ----- 任务日期 chip 圆角/hover 统一 ----- */
+.prose li[data-type="taskItem"] .qj-task-date {
+  border-radius: 999px;
+  transition: border-color var(--oa-dur-1) ease,
+    background-color var(--oa-dur-1) ease,
+    color var(--oa-dur-1) ease;
+}
+
+/* ----- Tab bar 更轻 ----- */
+.qj-tabs-bar {
+  border-bottom-color: var(--border);
+}
+
+/* ----- 首页卡片（chapter/row）更精致 ----- */
+.home-chapter-card {
+  border-radius: var(--oa-radius-lg);
+  overflow: hidden;
+  border: 1px solid transparent;
+  transition: transform var(--oa-dur-3) var(--oa-ease-pop),
+    box-shadow var(--oa-dur-3) var(--oa-ease-spring),
+    border-color var(--oa-dur-2) ease;
+}
+.home-chapter-card:hover {
+  border-color: var(--hairline);
+  transform: translateY(-1px);
+}
+.home-chapter-row {
+  transition: background-color var(--oa-dur-1) var(--oa-ease-spring),
+    transform 0.12s var(--oa-ease-spring);
+}
+.home-chapter-row:hover {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+
+/* ----- Sidebar 展开书签按钮统一 ----- */
+.qj-outline-bookmark {
+  border-radius: 0 var(--oa-radius-md) var(--oa-radius-md) 0;
+  box-shadow: var(--oa-popup-shadow);
+}
+
+/* ----- Pill 开关（doc-tabs / switcher / width-toggle）统一 ----- */
+.qj-doc-tabs,
+.qj-switcher-pill,
+.qj-width-toggle {
+  background: color-mix(in srgb, var(--ink) 5%, var(--panel));
+  border-radius: var(--oa-radius-md);
+}
+.qj-doc-tabs button,
+.qj-switcher-pill button {
+  transition: background-color var(--oa-dur-1) var(--oa-ease-spring),
+    color var(--oa-dur-1) ease, transform 0.1s var(--oa-ease-spring);
+}
+.qj-doc-tabs button.active,
+.qj-switcher-pill button.active {
+  background: var(--card);
+  color: var(--accent);
+  box-shadow: var(--oa-ring-subtle);
+}
+
+/* ----- 闪念/任务/Hub 卡片群 hover 更可控 ----- */
+.qj-suiji-card,
+.qj-hub-card,
+.qj-task-group-card {
+  border-radius: var(--oa-radius-lg);
+  transition: transform var(--oa-dur-3) var(--oa-ease-pop),
+    box-shadow var(--oa-dur-3) var(--oa-ease-spring),
+    background-color var(--oa-dur-2) ease;
+}
+.qj-suiji-card:hover,
+.qj-hub-card:hover,
+.qj-task-group-card:hover {
+  transform: translateY(-1px);
+}
+
+/* ----- Primary / Secondary Button 统一（弹窗底部按钮） ----- */
+.qj-btn-primary {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 500;
+}
+.qj-btn-primary:hover {
+  filter: brightness(1.05);
+  box-shadow: var(--shadow-cta);
+}
+.qj-btn-secondary {
+  background: color-mix(in srgb, var(--ink) 5%, var(--card));
+  color: var(--ink-soft);
+}
+.qj-btn-secondary:hover {
+  background: color-mix(in srgb, var(--ink) 8%, var(--card));
+  color: var(--ink);
+}
+
+/* ----- Save Pill 保存状态更精致 ----- */
+.save-pill {
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success);
+  font-weight: 500;
+}
+
+/* ----- Doc 空状态 + 提示文字更统一 ----- */
+.hint,
+.error {
+  color: var(--muted);
+  font-size: 13px;
+}
+.error {
+  color: var(--danger);
+}
+
+/* ----- QA Compare / QA Block 圆角统一 ----- */
+.qa-block,
+.qj-qa-compare-item {
+  border-radius: var(--oa-radius-md);
+}
+
+/* ----- Dir card（目录页面卡片）统一 ----- */
+.dir-card,
+.dir-folder-card,
+.page-card-row {
+  border-radius: var(--oa-radius-md);
+  transition: transform var(--oa-dur-3) var(--oa-ease-pop),
+    box-shadow var(--oa-dur-3) var(--oa-ease-spring);
+}
+
+/* ----- Color picker custom 去硬编码 #8ca6e1 ----- */
+.qj-color-custom {
+  border-color: var(--accent);
+}
+
+/* 表格列宽手柄去 fallback 硬编码 var(--green, #2f7d4f) */
+.prose .column-resize-handle {
+  background: var(--accent);
+  opacity: 0.55;
+}
+
+/* ----- 暗色主题专属微调 ----- */
+:root[data-theme="qnote-dark"] {
+  /* 暗色下弹层毛玻璃效果需要更强的 blur，因为背景本身较深 */
+  --oa-popup-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08),
+    0 18px 44px -8px rgba(0, 0, 0, 0.55),
+    0 4px 10px rgba(0, 0, 0, 0.3);
+}
+
+:root[data-theme="qnote-dark"] .qj-note-doc {
+  background: var(--card);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+:root[data-theme="qnote-dark"] .qj-note-doc > .document-bar {
+  background: color-mix(in srgb, var(--card) 80%, transparent);
+}
+
+:root[data-theme="qnote-dark"] .outline-list,
+:root[data-theme="qnote-dark"] .qj-context-menu,
+:root[data-theme="qnote-dark"] .qj-format-submenu,
+:root[data-theme="qnote-dark"] .qj-table-menu,
+:root[data-theme="qnote-dark"] .qj-table-submenu,
+:root[data-theme="qnote-dark"] .qj-bubble-toolbar,
+:root[data-theme="qnote-dark"] .qj-formula-popover,
+:root[data-theme="qnote-dark"] .insert-menu,
+:root[data-theme="qnote-dark"] .qj-lib-popover,
+:root[data-theme="qnote-dark"] .qj-app-context-menu,
+:root[data-theme="qnote-dark"] .qj-folder-context-menu,
+:root[data-theme="qnote-dark"] .qj-tag-picker {
+  background: color-mix(in srgb, var(--card) 85%, rgba(20, 22, 28, 0.4));
+  border-color: rgba(255, 255, 255, 0.06) !important;
+}
+
+:root[data-theme="qnote-dark"] .home-chapter-card:hover {
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+:root[data-theme="qnote-dark"] .qj-format-row-3 button.active,
+:root[data-theme="qnote-dark"] .qj-format-row-4 button.active {
+  background: color-mix(in srgb, var(--ink) 15%, var(--card)) !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

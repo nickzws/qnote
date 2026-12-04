@@ -1,4 +1,10 @@
-import { parseSuijiMarkdown, serializeSuijiDay, type SuijiEntry } from "./suiji";
+import {
+  isCalendarEventsPath,
+  parseCalendarEventsDoc,
+  serializeCalendarEventsDoc,
+} from "./calendarEventsStore";
+import { parseSuijiMarkdown, serializeSuijiDay, type SuijiEntry, type SuijiReply } from "./suiji";
+import { decodeDocument, encodeDocument } from "./model";
 
 export type MergeOutcome =
   | { status: "merged"; content: string; autoMerged: boolean }
@@ -297,77 +303,229 @@ export function threeWayMergeSequence(
   return { ok: true, merged: out };
 }
 
-// ── 4. 闪念条目级合并（同天不同条目 100% 自动合并） ──
+// ── 4. 闪念条目级合并（按内容指纹匹配 + 无 Base 首次双端无损并集合并） ──
 function extractSuijiDate(relPath: string): string | null {
   const m = relPath.match(/(\d{4}-\d{2}-\d{2})\.md$/);
   return m ? m[1] : null;
 }
 
-function entryKey(e: SuijiEntry): string {
-  return e.id || `${e.time}::${e.content.slice(0, 32)}`;
+function suijiEntrySignature(e: SuijiEntry): string {
+  return `${e.time}::${e.content.replace(/\s+/g, " ").trim()}`;
+}
+
+function mergeSuijiReplies(
+  a: SuijiReply[] | undefined,
+  b: SuijiReply[] | undefined,
+): SuijiReply[] | undefined {
+  const listA = a || [];
+  const listB = b || [];
+  if (listA.length === 0 && listB.length === 0) return undefined;
+  const bySig = new Map<string, SuijiReply>();
+  for (const r of [...listA, ...listB]) {
+    const trimmed = r.content.trim();
+    if (!trimmed) continue;
+    const sig = `${r.timestamp}::${trimmed}`;
+    const prev = bySig.get(sig);
+    if (prev) {
+      if (r.pinned && !prev.pinned) bySig.set(sig, { ...prev, pinned: true });
+    } else {
+      bySig.set(sig, { ...r, content: trimmed });
+    }
+  }
+  const out = Array.from(bySig.values()).sort((x, y) =>
+    x.timestamp.localeCompare(y.timestamp),
+  );
+  return out.length > 0 ? out : undefined;
 }
 
 function mergeSuiji(
   relPath: string,
-  base: string,
+  base: string | null,
   local: string,
   remote: string,
 ): MergeOutcome {
   const date = extractSuijiDate(relPath);
   if (!date) return { status: "conflict", reason: "无法识别闪念日期" };
 
-  const bEntries = parseSuijiMarkdown(date, relPath, base);
   const lEntries = parseSuijiMarkdown(date, relPath, local);
   const rEntries = parseSuijiMarkdown(date, relPath, remote);
 
-  const bMap = new Map(bEntries.map((e) => [entryKey(e), e]));
-  const lMap = new Map(lEntries.map((e) => [entryKey(e), e]));
-  const rMap = new Map(rEntries.map((e) => [entryKey(e), e]));
+  // 无 Base（首次双端同步 / IndexedDB 缓存清空）：执行无损并集合并，绝不丢弃任何一条闪念
+  if (base === null) {
+    const bySig = new Map<string, SuijiEntry>();
+    for (const e of [...lEntries, ...rEntries]) {
+      const sig = suijiEntrySignature(e);
+      const prev = bySig.get(sig);
+      if (prev) {
+        const replies = mergeSuijiReplies(prev.replies, e.replies);
+        bySig.set(sig, {
+          ...prev,
+          ...(replies ? { replies } : {}),
+        });
+      } else {
+        bySig.set(sig, e);
+      }
+    }
+    const merged = Array.from(bySig.values()).sort((a, b) =>
+      b.time.localeCompare(a.time),
+    );
+    return {
+      status: "merged",
+      content: serializeSuijiDay(date, merged),
+      autoMerged: true,
+    };
+  }
 
-  const allKeys = Array.from(
-    new Set([...bMap.keys(), ...lMap.keys(), ...rMap.keys()]),
-  );
+  const bEntries = parseSuijiMarkdown(date, relPath, base);
+
+  // 统计每个 time 在各自集合中是否唯一，以便安全支持同时间单条原地编辑
+  const countByTime = (list: SuijiEntry[]) => {
+    const counts = new Map<string, number>();
+    for (const e of list) counts.set(e.time, (counts.get(e.time) || 0) + 1);
+    return counts;
+  };
+  const bTimeCount = countByTime(bEntries);
+  const lTimeCount = countByTime(lEntries);
+  const rTimeCount = countByTime(rEntries);
+
+  const lBySig = new Map(lEntries.map((e) => [suijiEntrySignature(e), e]));
+  const rBySig = new Map(rEntries.map((e) => [suijiEntrySignature(e), e]));
+  const lUsed = new Set<string>();
+  const rUsed = new Set<string>();
   const merged: SuijiEntry[] = [];
 
-  for (const k of allKeys) {
-    const b = bMap.get(k);
-    const l = lMap.get(k);
-    const r = rMap.get(k);
+  for (const b of bEntries) {
+    const bSig = suijiEntrySignature(b);
+    let lMatch = lBySig.get(bSig);
+    let rMatch = rBySig.get(bSig);
 
-    if (!b) {
-      // 新增条目
-      if (l && r) {
-        if (JSON.stringify(l) === JSON.stringify(r)) merged.push(l);
-        else return { status: "conflict", reason: "同时间闪念条目在双端均被修改" };
-      } else if (l) {
-        merged.push(l);
-      } else if (r) {
-        merged.push(r);
+    // 若内容被原地编辑，且该时间点在各自文件中唯一，则按 time 关联
+    if (!lMatch && bTimeCount.get(b.time) === 1 && lTimeCount.get(b.time) === 1) {
+      const cand = lEntries.find((e) => e.time === b.time);
+      if (cand && !lUsed.has(suijiEntrySignature(cand))) lMatch = cand;
+    }
+    if (!rMatch && bTimeCount.get(b.time) === 1 && rTimeCount.get(b.time) === 1) {
+      const cand = rEntries.find((e) => e.time === b.time);
+      if (cand && !rUsed.has(suijiEntrySignature(cand))) rMatch = cand;
+    }
+
+    if (lMatch) lUsed.add(suijiEntrySignature(lMatch));
+    if (rMatch) rUsed.add(suijiEntrySignature(rMatch));
+
+    const bBody = b.content.trim();
+    const lBody = lMatch?.content.trim() ?? null;
+    const rBody = rMatch?.content.trim() ?? null;
+
+    if (lBody === null && rBody === null) {
+      continue;
+    }
+    if (lBody === bBody && rBody === bBody) {
+      const replies = mergeSuijiReplies(lMatch?.replies, rMatch?.replies);
+      merged.push({ ...b, ...(replies ? { replies } : {}) });
+      continue;
+    }
+    if (lBody === bBody) {
+      // 仅 remote 改动或删除
+      if (rMatch) {
+        const replies = mergeSuijiReplies(lMatch?.replies, rMatch.replies);
+        merged.push({ ...rMatch, ...(replies ? { replies } : {}) });
       }
       continue;
     }
-
-    const bJson = JSON.stringify(b);
-    const lJson = l ? JSON.stringify(l) : null;
-    const rJson = r ? JSON.stringify(r) : null;
-
-    if (lJson === bJson && rJson === bJson) {
-      merged.push(b);
-    } else if (lJson === bJson) {
-      if (r) merged.push(r); // 仅 remote 改动或删除
-    } else if (rJson === bJson) {
-      if (l) merged.push(l); // 仅 local 改动或删除
-    } else if (lJson === rJson) {
-      if (l) merged.push(l);
-    } else {
-      return { status: "conflict", reason: "同一条闪念在双端均被修改" };
+    if (rBody === bBody) {
+      // 仅 local 改动或删除
+      if (lMatch) {
+        const replies = mergeSuijiReplies(lMatch.replies, rMatch?.replies);
+        merged.push({ ...lMatch, ...(replies ? { replies } : {}) });
+      }
+      continue;
     }
+    if (lBody !== null && lBody === rBody) {
+      const replies = mergeSuijiReplies(lMatch?.replies, rMatch?.replies);
+      merged.push({ ...lMatch!, ...(replies ? { replies } : {}) });
+      continue;
+    }
+    // 同一条闪念在双端都被修改了正文：两条都保留避免丢字
+    if (lMatch) merged.push(lMatch);
+    if (rMatch) merged.push(rMatch);
   }
 
-  merged.sort((a, b) => a.time.localeCompare(b.time));
+  // 处理双端新增条目（不在 base 中）
+  const extraBySig = new Map<string, SuijiEntry>();
+  for (const e of [...lEntries, ...rEntries]) {
+    const sig = suijiEntrySignature(e);
+    if (lUsed.has(sig) || rUsed.has(sig)) continue;
+    const prev = extraBySig.get(sig);
+    if (prev) {
+      const replies = mergeSuijiReplies(prev.replies, e.replies);
+      extraBySig.set(sig, { ...prev, ...(replies ? { replies } : {}) });
+    } else {
+      extraBySig.set(sig, e);
+    }
+  }
+  merged.push(...extraBySig.values());
+
+  merged.sort((a, b) => b.time.localeCompare(a.time));
   return {
     status: "merged",
     content: serializeSuijiDay(date, merged),
+    autoMerged: true,
+  };
+}
+
+function mergeCalendarEvents(
+  base: string | null,
+  local: string,
+  remote: string,
+): MergeOutcome {
+  const bDoc = base ? parseCalendarEventsDoc(base) : null;
+  const lDoc = parseCalendarEventsDoc(local);
+  const rDoc = parseCalendarEventsDoc(remote);
+
+  const mergedDeleted: Record<string, number> = {};
+  for (const src of [lDoc.deleted, rDoc.deleted]) {
+    for (const [uid, ts] of Object.entries(src)) {
+      mergedDeleted[uid] = Math.max(mergedDeleted[uid] || 0, ts);
+    }
+  }
+
+  const bMap = new Map((bDoc?.events || []).map((ev) => [ev.uid, ev]));
+  const lMap = new Map(lDoc.events.map((ev) => [ev.uid, ev]));
+  const rMap = new Map(rDoc.events.map((ev) => [ev.uid, ev]));
+  const allUids = Array.from(
+    new Set([...lMap.keys(), ...rMap.keys()]),
+  );
+  const mergedEvents = [];
+
+  for (const uid of allUids) {
+    if (mergedDeleted[uid]) continue;
+    const lEv = lMap.get(uid);
+    const rEv = rMap.get(uid);
+    const bEv = bMap.get(uid);
+
+    if (bEv) {
+      if (!lEv && rEv && JSON.stringify(rEv) === JSON.stringify(bEv)) continue;
+      if (!rEv && lEv && JSON.stringify(lEv) === JSON.stringify(bEv)) continue;
+    }
+    if (lEv && rEv) {
+      const lMod = lEv.lastModified || "";
+      const rMod = rEv.lastModified || "";
+      mergedEvents.push(rMod > lMod ? rEv : lEv);
+    } else if (lEv) {
+      mergedEvents.push(lEv);
+    } else if (rEv) {
+      mergedEvents.push(rEv);
+    }
+  }
+
+  return {
+    status: "merged",
+    content: serializeCalendarEventsDoc({
+      format: "qingji-calendar-events",
+      version: 1,
+      events: mergedEvents,
+      deleted: mergedDeleted,
+    }),
     autoMerged: true,
   };
 }
@@ -382,6 +540,18 @@ export function threeWayMergeNote(
   if (local === remote) {
     return { status: "merged", content: local, autoMerged: false };
   }
+
+  const normalized = relPath.replace(/\\/g, "/");
+  if (isCalendarEventsPath(normalized)) {
+    return mergeCalendarEvents(base, local, remote);
+  }
+  if (
+    (normalized.startsWith("闪念/") || normalized.startsWith("随记/")) &&
+    normalized.endsWith(".md")
+  ) {
+    return mergeSuiji(normalized, base, local, remote);
+  }
+
   if (base === null) {
     return { status: "conflict", reason: "首次双端同步且两端均有不同内容" };
   }
@@ -392,42 +562,35 @@ export function threeWayMergeNote(
     return { status: "merged", content: local, autoMerged: false };
   }
 
-  const normalized = relPath.replace(/\\/g, "/");
-  if (
-    (normalized.startsWith("闪念/") || normalized.startsWith("随记/")) &&
-    normalized.endsWith(".md")
-  ) {
-    return mergeSuiji(normalized, base, local, remote);
-  }
-
   if (normalized.toLowerCase().endsWith(".qn")) {
     try {
-      const bDoc = JSON.parse(base);
-      const lDoc = JSON.parse(local);
-      const rDoc = JSON.parse(remote);
-      const bBlocks = Array.isArray(bDoc?.content?.content)
+      // 读走 decodeDocument：老版本文件在这里就地升级，解析/校验失败仍走 conflict
+      const bDoc = decodeDocument(base);
+      const lDoc = decodeDocument(local);
+      const rDoc = decodeDocument(remote);
+      const bBlocks = Array.isArray(bDoc.content.content)
         ? bDoc.content.content.map((x: unknown) => JSON.stringify(x))
         : null;
-      const lBlocks = Array.isArray(lDoc?.content?.content)
+      const lBlocks = Array.isArray(lDoc.content.content)
         ? lDoc.content.content.map((x: unknown) => JSON.stringify(x))
         : null;
-      const rBlocks = Array.isArray(rDoc?.content?.content)
+      const rBlocks = Array.isArray(rDoc.content.content)
         ? rDoc.content.content.map((x: unknown) => JSON.stringify(x))
         : null;
 
       if (bBlocks && lBlocks && rBlocks) {
         const res = threeWayMergeSequence(bBlocks, lBlocks, rBlocks);
         if (res.ok) {
-          const mergedDoc = {
-            ...lDoc,
-            content: {
-              ...lDoc.content,
-              content: res.merged.map((s) => JSON.parse(s)),
-            },
+          const mergedContent = {
+            ...lDoc.content,
+            content: res.merged.map((s) => JSON.parse(s)),
           };
+          // 写走 encodeDocument：版本号统一为 CURRENT_DOCUMENT_VERSION，
+          // 输出格式（缩进 + 结尾换行）也与 encodeDocument 一致，
+          // 否则合并结果与后续保存的字符串永不相等，会反复触发重写。
           return {
             status: "merged",
-            content: JSON.stringify(mergedDoc),
+            content: encodeDocument(mergedContent, lDoc),
             autoMerged: true,
           };
         }

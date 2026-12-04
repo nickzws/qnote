@@ -13,6 +13,7 @@ import {
   stripCodeBlockWrapperBrackets,
 } from "./extensions/QNoteCodeBlock";
 import { emptyDocument } from "./model";
+import { loadEditorTypography, saveEditorTypography } from "./typography";
 
 if (!Range.prototype.getClientRects)
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
@@ -200,9 +201,29 @@ describe("QNote 编辑器增强能力", () => {
     expect(
       host.querySelector(".paper")?.getAttribute("data-editor-style"),
     ).toBe("compact");
+    saveEditorTypography({
+      fontPreset: "lxgw",
+      fontSize: 17,
+      textColor: "#3F342A",
+    });
+    const handbookBtn = await pickFormatBtn("蓝图");
+    await act(async () => handbookBtn.click());
+    expect(host.querySelector(".paper-style-compact")).toBeNull();
+    expect(
+      host.querySelector(".paper")?.getAttribute("data-editor-style"),
+    ).toBe("handbook");
+    // 切风格不能静默清掉用户自定义的字体设置
+    expect(loadEditorTypography()).toEqual({
+      fontPreset: "lxgw",
+      fontSize: 17,
+      textColor: "#3F342A",
+    });
     const defaultStyleBtn = await pickFormatBtn("默认");
     await act(async () => defaultStyleBtn.click());
     expect(host.querySelector(".paper-style-compact")).toBeNull();
+    expect(
+      host.querySelector(".paper")?.getAttribute("data-editor-style"),
+    ).toBe("default");
 
     // Toggle edit lock
     const lockBtn = host.querySelector<HTMLButtonElement>(

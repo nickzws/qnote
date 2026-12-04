@@ -27,7 +27,8 @@ export type PolishRuleId =
   | "tableCleanup"
   | "headingLevels"
   | "orderedRenumber"
-  | "sortTasks";
+  | "sortTasks"
+  | "removeBlockEmptyLines";
 
 /** 默认开启的安全规则；其余为可选规则，默认关闭。 */
 export const SAFE_RULE_IDS: PolishRuleId[] = [
@@ -49,6 +50,8 @@ export type PolishRuleMeta = {
   id: PolishRuleId;
   label: string;
   desc: string;
+  /** 需要用户谨慎操作的规则（UI 展示红色警示标识） */
+  caution?: boolean;
 };
 
 export const POLISH_RULES: PolishRuleMeta[] = [
@@ -71,6 +74,12 @@ export const POLISH_RULES: PolishRuleMeta[] = [
     id: "blockSpacing",
     label: "标题 / 表格 / 图片前后空行",
     desc: "缺少呼吸感的位置补一个空行，不重复堆叠",
+  },
+  {
+    id: "removeBlockEmptyLines",
+    label: "删除块与块之间空行",
+    desc: "移除正文、标题、引用、表格、代码块等块之间的所有空段落",
+    caution: true,
   },
   {
     id: "zeroWidth",
@@ -434,6 +443,35 @@ function collapseEmptyParagraphs(
   if (removed === 0) return { node: container, count: 0 };
   return {
     node: container.copy(Fragment.fromArray([...fixedHead, ...kept])),
+    count: removed,
+  };
+}
+
+function removeEmptyLinesBetweenBlocks(
+  container: PMNode,
+  ctx: Context,
+): { node: PMNode; count: number } {
+  const children: PMNode[] = [];
+  container.forEach((child) => children.push(child));
+  const preserveFirst =
+    container.type.name === "toggleBlock" && children.length > 0;
+  const fixedHead = preserveFirst ? [children[0]] : [];
+  const target = preserveFirst ? children.slice(1) : children;
+
+  const kept: PMNode[] = [];
+  for (const child of target) {
+    if (!isEmptyParagraph(child)) {
+      kept.push(child);
+    }
+  }
+  if (!preserveFirst && kept.length === 0) {
+    kept.push(createEmptyParagraph(ctx.schema));
+  }
+  const finalChildren = [...fixedHead, ...kept];
+  const removed = children.length - finalChildren.length;
+  if (removed <= 0) return { node: container, count: 0 };
+  return {
+    node: container.copy(Fragment.fromArray(finalChildren)),
     count: removed,
   };
 }
@@ -933,14 +971,15 @@ function transformNode(
         bump(ctx, "headingLevels", count);
       }
     }
-    if (ctx.enabled.has("emptyParagraphs")) {
+    const removeAllBlockEmpty = ctx.enabled.has("removeBlockEmptyLines");
+    if (ctx.enabled.has("emptyParagraphs") && !removeAllBlockEmpty) {
       const collapsed = collapseEmptyParagraphs(result, ctx);
       if (collapsed.count > 0) {
         result = collapsed.node;
         bump(ctx, "emptyParagraphs", collapsed.count);
       }
     }
-    if (result.type.name === "doc" && ctx.enabled.has("blockSpacing")) {
+    if (result.type.name === "doc" && ctx.enabled.has("blockSpacing") && !removeAllBlockEmpty) {
       const spaced = addBlockSpacing(result, ctx);
       if (spaced.count > 0) {
         result = spaced.node;
@@ -952,6 +991,13 @@ function transformNode(
           result = collapsed.node;
           bump(ctx, "emptyParagraphs", collapsed.count);
         }
+      }
+    }
+    if (removeAllBlockEmpty) {
+      const stripped = removeEmptyLinesBetweenBlocks(result, ctx);
+      if (stripped.count > 0) {
+        result = stripped.node;
+        bump(ctx, "removeBlockEmptyLines", stripped.count);
       }
     }
   }

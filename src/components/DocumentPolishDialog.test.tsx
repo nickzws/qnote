@@ -114,6 +114,8 @@ describe("DocumentPolishDialog", () => {
     expect(filteredTitles).toEqual([
       "连续空行与空段落",
       "标题 / 表格 / 图片前后空行",
+      // 这条带 caution 警示，标题后面会拼上「谨慎操作」
+      "删除块与块之间空行谨慎操作",
       "清理空行空列 / 数字列右对齐",
     ]);
 
@@ -126,6 +128,7 @@ describe("DocumentPolishDialog", () => {
     expect(onToggleAll).toHaveBeenCalledWith([
       "emptyParagraphs",
       "blockSpacing",
+      "removeBlockEmptyLines",
       "tableCleanup",
     ]);
 

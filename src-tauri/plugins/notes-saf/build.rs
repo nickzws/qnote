@@ -7,6 +7,8 @@ const COMMANDS: &[&str] = &[
     "write_note",
     "create_directory",
     "delete_note",
+    "delete_directory",
+    "pick_markdown_files",
     "notify_sync",
     "pick_and_import_image",
     "list_assets",

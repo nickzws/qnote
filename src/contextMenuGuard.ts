@@ -571,6 +571,21 @@ function onContextMenu(event: MouseEvent) {
   event.preventDefault();
 }
 
+function onMouseDown(event: MouseEvent) {
+  if (event.button !== 2) return;
+  const target = event.target instanceof Element ? event.target : null;
+  const host = editableHost(target);
+  if (!host || !host.classList.contains("ProseMirror")) return;
+  if (typeof window.getSelection !== "function") return;
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+  const anchor = nodeElement(selection.anchorNode);
+  if (anchor && host.contains(anchor)) {
+    // 保留已有选区：阻止 macOS WKWebView 在右键按下瞬间把多块选区塌缩成光标
+    event.preventDefault();
+  }
+}
+
 function onPointerDown(event: PointerEvent) {
   if (event.button !== 2 && !menuEl) return;
   if (menuEl && event.target instanceof Node && menuEl.contains(event.target)) return;
@@ -593,6 +608,7 @@ function dismiss() {
 export function installContextMenuGuard(): void {
   if (installed || typeof document === "undefined") return;
   installed = true;
+  document.addEventListener("mousedown", onMouseDown, true);
   document.addEventListener("contextmenu", onContextMenu, true);
   document.addEventListener("pointerdown", onPointerDown, true);
   document.addEventListener("keydown", onKeyDown, true);

@@ -90,6 +90,8 @@ type LocalIndexCursor = {
   etag: string;
   seq: number;
   lastFullScanAt: number;
+  /** 上次索引回写失败或需要校准时置为 true，下次同步自动走全量 listRemote 重建索引 */
+  needsRebuild?: boolean;
 };
 
 type RemoteIndexFetch = {
@@ -200,16 +202,24 @@ export function clearDirtyPaths(root: string, paths: Iterable<string>): void {
 function loadIndexCursor(root: string): LocalIndexCursor {
   try {
     const raw = localStorage.getItem(cursorStorageKey(root));
-    if (!raw) return { etag: "", seq: 0, lastFullScanAt: 0 };
+    if (!raw) return { etag: "", seq: 0, lastFullScanAt: 0, needsRebuild: false };
     const parsed = JSON.parse(raw) as Partial<LocalIndexCursor>;
     return {
       etag: typeof parsed.etag === "string" ? parsed.etag : "",
       seq: Number(parsed.seq) || 0,
       lastFullScanAt: Number(parsed.lastFullScanAt) || 0,
+      needsRebuild: Boolean(parsed.needsRebuild),
     };
   } catch {
-    return { etag: "", seq: 0, lastFullScanAt: 0 };
+    return { etag: "", seq: 0, lastFullScanAt: 0, needsRebuild: false };
   }
+}
+
+export function isRemoteNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /HTTP\s*(?:404|409|410)|（(?:404|409|410)）|\b(?:404|410)\b|NoSuchKey|Not\s*Found/i.test(
+    msg,
+  );
 }
 
 function saveIndexCursor(root: string, cursor: LocalIndexCursor): void {
@@ -220,8 +230,16 @@ function saveIndexCursor(root: string, cursor: LocalIndexCursor): void {
   }
 }
 
+const MAX_SYNC_BINARY_BYTES = 50 * 1024 * 1024;
+
+function isDocAttachmentPath(relPath: string): boolean {
+  const lower = relPath.replace(/\\/g, "/").toLowerCase();
+  return /\.(?:pdf|html?)$/.test(lower);
+}
+
 function isSyncableAssetPath(relPath: string): boolean {
   const lower = relPath.replace(/\\/g, "/").toLowerCase();
+  if (isDocAttachmentPath(lower)) return true;
   if (!lower.startsWith("assets/") && !lower.includes("/assets/")) return false;
   return /\.(png|jpe?g|webp|gif|svg|bmp|avif)$/.test(lower);
 }
@@ -655,6 +673,7 @@ export async function runWebDavSync(params: {
   const shouldTryFastIndex =
     mode === "sync" &&
     !forceFullScan &&
+    !cursor.needsRebuild &&
     Object.keys(manifest).length > 0;
 
   if (shouldTryFastIndex) {
@@ -688,10 +707,12 @@ export async function runWebDavSync(params: {
   let localAssets: LocalAssetInfo[] = [];
 
   if (!canSkipLocalScan) {
-    [localNotes, localAssets] = await Promise.all([
+    const [allLocalFiles, assetsRes] = await Promise.all([
       listNotes(android, root, { includeTaskFiles: true }),
       listLocalAssetsSafe(android, root),
     ]);
+    localNotes = allLocalFiles.filter((n) => !isSyncableAssetPath(n.path));
+    localAssets = assetsRes;
   }
 
   const localNoteByPath = new Map<string, { modifiedMs?: number }>();
@@ -753,13 +774,21 @@ export async function runWebDavSync(params: {
     }
   }
 
-  // 极速短路：云端 304 无变动 + 本地无脏文件/新文件/mtime 变化 + 无未同步新图片 → 0.2s 直接结束！
-  const newLocalAssets = localAssets.filter((a) => !manifest[a.path]);
+  // 极速短路：云端 304 无变动 + 本地无脏文件/新文件/mtime 变化 + 无未同步新图片/附件 → 0.2s 直接结束！
+  const changedLocalAssets = localAssets.filter((a) => {
+    const prev = manifest[a.path];
+    if (!prev) return true;
+    if (!isDocAttachmentPath(a.path)) return false;
+    return (
+      prev.localHash !== `asset:${a.size}` ||
+      (a.modifiedMs > 0 && Boolean(prev.localMtime) && prev.localMtime !== a.modifiedMs)
+    );
+  });
   if (
     remoteUnchanged304 &&
     localNotesToRead.length === 0 &&
     dirtySet.size === 0 &&
-    newLocalAssets.length === 0 &&
+    changedLocalAssets.length === 0 &&
     // 有待传播的删除时必须走完整流程，否则云端 304 会让删除永远同步不出去
     Object.keys(tombstones).length === 0
   ) {
@@ -912,7 +941,26 @@ export async function runWebDavSync(params: {
   let tombstonesDirty = false;
   let manifestDirty = false;
   let remoteIndexDirty = !usedFastIndex;
+  let indexReconciled = false;
   const deletedRemotePaths = new Set<string>();
+  const uploadedRemotePaths = new Set<string>();
+
+  /** 拉取云端文件；若遇 HTTP 404（云端索引残留幽灵条目或外部已删），标记索引重建并返回 null 而非中断整次同步 */
+  const getRemoteFileOrNull = async (
+    relPath: string,
+  ): Promise<[string, string | null] | null> => {
+    try {
+      return await transport.getFile(relPath);
+    } catch (err) {
+      if (isRemoteNotFoundError(err)) {
+        deletedRemotePaths.add(relPath);
+        remoteNoteMap.delete(relPath);
+        remoteIndexDirty = true;
+        return null;
+      }
+      throw err;
+    }
+  };
 
   const isRemoteUntouchedSinceManifest = (
     prevEntry: SyncManifestEntry | undefined,
@@ -940,16 +988,20 @@ export async function runWebDavSync(params: {
     reportPath(idx, "删除云端", relPath);
     try {
       await transport.deleteFile(relPath);
-      await saveSyncBase(root, relPath, "");
-      delete nextManifest[relPath];
-      deletedRemotePaths.add(relPath);
-      manifestDirty = true;
-      remoteIndexDirty = true;
-      deleted++;
-      return true;
-    } catch {
-      return false;
+    } catch (err) {
+      if (!isRemoteNotFoundError(err)) {
+        return false;
+      }
     }
+    await saveSyncBase(root, relPath, "");
+    delete nextManifest[relPath];
+    remoteNoteMap.delete(relPath);
+    remoteAssetMap.delete(relPath);
+    deletedRemotePaths.add(relPath);
+    manifestDirty = true;
+    remoteIndexDirty = true;
+    deleted++;
+    return true;
   };
 
   // 若本地某个未读取文件意外需要上传（极少数边缘场景），按需懒读
@@ -1029,7 +1081,17 @@ export async function runWebDavSync(params: {
             tombstonesDirty = true;
           } else {
             // ETag/签名未命中时（如快路径/全量扫描切换、或服务端 ETag 格式差异），用真实内容哈希兜底校验
-            const [content, etag] = await transport.getFile(relPath);
+            const fetched = await getRemoteFileOrNull(relPath);
+            if (!fetched) {
+              // 云端其实已经不存在（404 幽灵条目）→ 清理本地基线、清单与墓碑
+              await saveSyncBase(root, relPath, "");
+              delete nextManifest[relPath];
+              manifestDirty = true;
+              delete nextTombstones[relPath];
+              tombstonesDirty = true;
+              continue;
+            }
+            const [content, etag] = fetched;
             const tombHash = hashSyncContent(content);
             if (tombHash === prev.localHash) {
               if (await tryDeleteRemoteForLocalDeletion(idx, relPath)) {
@@ -1071,7 +1133,9 @@ export async function runWebDavSync(params: {
             await saveSyncBase(root, relPath, "");
             delete nextManifest[relPath];
             manifestDirty = true;
-            remoteIndexDirty = true;
+            if (!usedFastIndex || Boolean(remoteIndex?.files?.[relPath])) {
+              remoteIndexDirty = true;
+            }
             deleted++;
             continue;
           } catch {
@@ -1090,6 +1154,8 @@ export async function runWebDavSync(params: {
         if (content === null) continue;
         reportPath(idx, "上传", relPath);
         const etag = await transport.putFile(relPath, content);
+        uploadedRemotePaths.add(relPath);
+        deletedRemotePaths.delete(relPath);
         await saveSyncBase(root, relPath, content);
         nextManifest[relPath] = {
           localHash: local.hash,
@@ -1121,7 +1187,15 @@ export async function runWebDavSync(params: {
             continue;
           }
           reportPath(idx, "下载", relPath);
-          const [content, etag] = await transport.getFile(relPath);
+          const fetched = await getRemoteFileOrNull(relPath);
+          if (!fetched) {
+            // 云端已不存在（404 幽灵条目）→ 清理本地旧清单并等本轮结束移除索引条目
+            await saveSyncBase(root, relPath, "");
+            delete nextManifest[relPath];
+            manifestDirty = true;
+            continue;
+          }
+          const [content, etag] = fetched;
           const h = hashSyncContent(content);
           if (h === prev.localHash) {
             if (await tryDeleteRemoteForLocalDeletion(idx, relPath)) {
@@ -1142,7 +1216,17 @@ export async function runWebDavSync(params: {
           continue;
         }
         reportPath(idx, "下载", relPath);
-        const [content, etag] = await transport.getFile(relPath);
+        const fetched = await getRemoteFileOrNull(relPath);
+        if (!fetched) {
+          // 云端索引残留幽灵条目，实际文件已不在云端 → 静默自愈跳过
+          if (nextManifest[relPath]) {
+            delete nextManifest[relPath];
+            manifestDirty = true;
+          }
+          unchanged++;
+          continue;
+        }
+        const [content, etag] = fetched;
         await writeLocalSyncedNote(android, root, relPath, content);
         await saveSyncBase(root, relPath, content);
         const h = hashSyncContent(content);
@@ -1175,6 +1259,8 @@ export async function runWebDavSync(params: {
           if (content === null) continue;
           reportPath(idx, "备份", relPath);
           const etag = await transport.putFile(relPath, content);
+          uploadedRemotePaths.add(relPath);
+          deletedRemotePaths.delete(relPath);
           await saveSyncBase(root, relPath, content);
           nextManifest[relPath] = {
             localHash: local.hash,
@@ -1195,7 +1281,13 @@ export async function runWebDavSync(params: {
             continue;
           }
           reportPath(idx, "恢复", relPath);
-          const [remoteContent, etag] = await transport.getFile(relPath);
+          const fetched = await getRemoteFileOrNull(relPath);
+          if (!fetched) {
+            // 云端已不存在，保留本地并从索引清理
+            unchanged++;
+            continue;
+          }
+          const [remoteContent, etag] = fetched;
           const remoteHash = hashSyncContent(remoteContent);
           if (remoteHash === local.hash) {
             nextManifest[relPath] = {
@@ -1248,6 +1340,8 @@ export async function runWebDavSync(params: {
           if (content === null) continue;
           reportPath(idx, "上传", relPath);
           const etag = await transport.putFile(relPath, content);
+          uploadedRemotePaths.add(relPath);
+          deletedRemotePaths.delete(relPath);
           await saveSyncBase(root, relPath, content);
           nextManifest[relPath] = {
             localHash: local.hash,
@@ -1267,8 +1361,92 @@ export async function runWebDavSync(params: {
             continue;
           }
           reportPath(idx, "下载", relPath);
-          const [remoteContent, etag] = await transport.getFile(relPath);
+          const fetched = await getRemoteFileOrNull(relPath);
+          if (!fetched) {
+            // 云端实际已删除（404 幽灵条目）且本地自上次同步未改过 → 跟随删除本地，同步清理索引
+            if (prev && prev.localHash === local.hash) {
+              reportPath(idx, "删除本地", relPath);
+              try {
+                await deleteLocalSyncedNote(android, root, relPath);
+                await saveSyncBase(root, relPath, "");
+                delete nextManifest[relPath];
+                manifestDirty = true;
+                deleted++;
+                continue;
+              } catch {
+                // 本地删除失败（只读/权限）：回退保留本地，不阻塞同步
+              }
+            }
+            unchanged++;
+            continue;
+          }
+          const [remoteContent, etag] = fetched;
           const remoteHash = hashSyncContent(remoteContent);
+
+          // Read-Before-Overwrite 安全铁律：覆盖本地前强制实读一次磁盘真实内容，防止快路径或粗粒度 SAF mtime 误判导致丢字
+          let actualLocalContent: string | null = null;
+          try {
+            const freshLocal = await readNote(android, root, relPath, { useCache: false });
+            actualLocalContent = freshLocal.content;
+          } catch {
+            actualLocalContent = null;
+          }
+
+          if (actualLocalContent !== null) {
+            const actualHash = hashSyncContent(actualLocalContent);
+            if (actualHash === remoteHash) {
+              await saveSyncBase(root, relPath, remoteContent);
+              nextManifest[relPath] = {
+                localHash: remoteHash,
+                remoteEtag: (etag || rSig).trim(),
+                syncedAt: now,
+                localMtime: local.modifiedMs,
+              };
+              manifestDirty = true;
+              unchanged++;
+              continue;
+            }
+            if (prev && actualHash !== prev.localHash) {
+              // 本地磁盘实际上有未上云修改：绝不覆盖，立即转入三路语义合并
+              const baseContent = await loadSyncBase(root, relPath);
+              const mergeRes = threeWayMergeNote(
+                relPath,
+                baseContent,
+                actualLocalContent,
+                remoteContent,
+              );
+              if (mergeRes.status === "merged") {
+                await writeLocalSyncedNote(android, root, relPath, mergeRes.content);
+                const nextEtag = await transport.putFile(relPath, mergeRes.content);
+                uploadedRemotePaths.add(relPath);
+                deletedRemotePaths.delete(relPath);
+                await saveSyncBase(root, relPath, mergeRes.content);
+                const mergedHash = hashSyncContent(mergeRes.content);
+                nextManifest[relPath] = {
+                  localHash: mergedHash,
+                  remoteEtag: (nextEtag || mergedHash).trim(),
+                  syncedAt: now,
+                };
+                syncedDirtyPaths.add(relPath);
+                manifestDirty = true;
+                remoteIndexDirty = true;
+                uploaded++;
+              } else {
+                upsertPendingConflict(root, {
+                  root,
+                  path: relPath,
+                  localContent: actualLocalContent,
+                  remoteContent,
+                  baseContent,
+                  reason: mergeRes.reason,
+                  detectedAt: now,
+                });
+                conflicts++;
+              }
+              continue;
+            }
+          }
+
           if (remoteHash !== local.hash) {
             await writeLocalSyncedNote(android, root, relPath, remoteContent);
             downloaded++;
@@ -1289,7 +1467,27 @@ export async function runWebDavSync(params: {
         const content = await ensureLocalContent(relPath);
         if (content === null) continue;
         reportPath(idx, "合并", relPath);
-        const [remoteContent, etag] = await transport.getFile(relPath);
+        const fetched = await getRemoteFileOrNull(relPath);
+        if (!fetched) {
+          // 云端已删（404）但本地有新修改 → 绝不丢字，直接上传本地版本并更新索引
+          reportPath(idx, "上传", relPath);
+          const etag = await transport.putFile(relPath, content);
+          uploadedRemotePaths.add(relPath);
+          deletedRemotePaths.delete(relPath);
+          await saveSyncBase(root, relPath, content);
+          nextManifest[relPath] = {
+            localHash: local.hash,
+            remoteEtag: (etag || local.hash).trim(),
+            syncedAt: now,
+            localMtime: local.modifiedMs,
+          };
+          syncedDirtyPaths.add(relPath);
+          manifestDirty = true;
+          remoteIndexDirty = true;
+          uploaded++;
+          continue;
+        }
+        const [remoteContent, etag] = fetched;
         const remoteHash = hashSyncContent(remoteContent);
         if (remoteHash === local.hash) {
           await saveSyncBase(root, relPath, content);
@@ -1313,6 +1511,8 @@ export async function runWebDavSync(params: {
           if (mergeRes.status === "merged") {
             await writeLocalSyncedNote(android, root, relPath, mergeRes.content);
             const nextEtag = await transport.putFile(relPath, mergeRes.content);
+            uploadedRemotePaths.add(relPath);
+            deletedRemotePaths.delete(relPath);
             await saveSyncBase(root, relPath, mergeRes.content);
             const mergedHash = hashSyncContent(mergeRes.content);
             nextManifest[relPath] = {
@@ -1341,7 +1541,62 @@ export async function runWebDavSync(params: {
       }
     }
 
-    // 6. 图片附件（assets/）按需增量同步：只传本地新增图片、只下云端新增图片；本地已删附件同步删云端
+    // 6. 图片与文档附件（assets/、.pdf、.html/.htm）按需增量同步（50MB 阈值防大文件阻塞）
+    const uploadAssetEntry = async (
+      assetPath: string,
+      localAsset: LocalAssetInfo,
+    ) => {
+      if (localAsset.size > MAX_SYNC_BINARY_BYTES) return;
+      const b64 = await readLocalAssetB64Safe(android, root, assetPath);
+      if (!b64) return;
+      const labelPrefix = isDocAttachmentPath(assetPath) ? "上传附件" : "上传图片";
+      report("transferring", `${labelPrefix} ${assetPath.split("/").pop() || assetPath}`, 1, 1, 93);
+      const etag = await transport.putBytesB64(assetPath, b64);
+      uploadedRemotePaths.add(assetPath);
+      deletedRemotePaths.delete(assetPath);
+      nextManifest[assetPath] = {
+        localHash: `asset:${localAsset.size}`,
+        remoteEtag: (etag || `asset:${localAsset.size}`).trim(),
+        syncedAt: now,
+        localMtime: localAsset.modifiedMs,
+      };
+      syncedDirtyPaths.add(assetPath);
+      manifestDirty = true;
+      remoteIndexDirty = true;
+      uploaded++;
+    };
+
+    const downloadAssetEntry = async (
+      assetPath: string,
+      remoteAsset: WebDavRemoteFile,
+    ) => {
+      if ((remoteAsset.size || 0) > MAX_SYNC_BINARY_BYTES) return;
+      const labelPrefix = isDocAttachmentPath(assetPath) ? "下载附件" : "下载图片";
+      report("transferring", `${labelPrefix} ${assetPath.split("/").pop() || assetPath}`, 1, 1, 95);
+      try {
+        const [b64, etag] = await transport.getBytesB64(assetPath);
+        await writeLocalSyncedAsset(android, root, assetPath, b64);
+        nextManifest[assetPath] = {
+          localHash: `asset:${remoteAsset.size}`,
+          remoteEtag: (etag || remoteSignature(remoteAsset)).trim(),
+          syncedAt: now,
+        };
+        manifestDirty = true;
+        downloaded++;
+      } catch (err) {
+        if (isRemoteNotFoundError(err)) {
+          deletedRemotePaths.add(assetPath);
+          remoteAssetMap.delete(assetPath);
+          if (nextManifest[assetPath]) {
+            delete nextManifest[assetPath];
+            manifestDirty = true;
+          }
+          remoteIndexDirty = true;
+        }
+        // 单个附件失败不阻塞整次笔记同步
+      }
+    };
+
     const allAssetPaths = Array.from(
       new Set([
         ...localAssetByPath.keys(),
@@ -1352,6 +1607,7 @@ export async function runWebDavSync(params: {
     for (const assetPath of allAssetPaths) {
       const localAsset = localAssetByPath.get(assetPath);
       const remoteAsset = remoteAssetMap.get(assetPath);
+      const prevAsset = manifest[assetPath];
       const tomb = nextTombstones[assetPath];
       if (localAsset && tomb) {
         delete nextTombstones[assetPath];
@@ -1370,39 +1626,63 @@ export async function runWebDavSync(params: {
         }
         continue;
       }
+      if (!localAsset && remoteAsset && prevAsset && mode === "sync") {
+        await tryDeleteRemoteForLocalDeletion(0, assetPath);
+        continue;
+      }
+      if (
+        localAsset &&
+        !remoteAsset &&
+        prevAsset &&
+        !remoteUnchanged304 &&
+        mode === "sync" &&
+        isDocAttachmentPath(assetPath)
+      ) {
+        const localUnchanged =
+          prevAsset.localHash === `asset:${localAsset.size}` &&
+          (!localAsset.modifiedMs ||
+            !prevAsset.localMtime ||
+            prevAsset.localMtime === localAsset.modifiedMs);
+        if (localUnchanged) {
+          try {
+            await deleteLocalSyncedNote(android, root, assetPath);
+            delete nextManifest[assetPath];
+            manifestDirty = true;
+            if (!usedFastIndex || Boolean(remoteIndex?.files?.[assetPath])) {
+              remoteIndexDirty = true;
+            }
+            deleted++;
+            continue;
+          } catch {
+            // 删除失败时回退为保留本地并上传
+          }
+        }
+      }
       if (localAsset && !remoteAsset && mode !== "restore") {
-        const b64 = await readLocalAssetB64Safe(android, root, assetPath);
-        if (b64) {
-          report("transferring", `上传图片 ${assetPath.split("/").pop() || assetPath}`, 1, 1, 93);
-          const etag = await transport.putBytesB64(assetPath, b64);
-          nextManifest[assetPath] = {
-            localHash: `asset:${localAsset.size}`,
-            remoteEtag: (etag || `asset:${localAsset.size}`).trim(),
-            syncedAt: now,
-            localMtime: localAsset.modifiedMs,
-          };
+        await uploadAssetEntry(assetPath, localAsset);
+      } else if (localAsset && remoteAsset) {
+        if (dirtySet.has(assetPath)) {
           syncedDirtyPaths.add(assetPath);
-          manifestDirty = true;
-          remoteIndexDirty = true;
-          uploaded++;
         }
-      } else if (localAsset && remoteAsset && dirtySet.has(assetPath)) {
-        syncedDirtyPaths.add(assetPath);
+        if (isDocAttachmentPath(assetPath) && prevAsset && mode !== "restore") {
+          const localHash = `asset:${localAsset.size}`;
+          const localAssetChanged =
+            prevAsset.localHash !== localHash ||
+            (localAsset.modifiedMs > 0 &&
+              Boolean(prevAsset.localMtime) &&
+              prevAsset.localMtime !== localAsset.modifiedMs);
+          const remoteAssetChanged = !isRemoteUntouchedSinceManifest(
+            prevAsset,
+            remoteAsset,
+          );
+          if (localAssetChanged && !remoteAssetChanged) {
+            await uploadAssetEntry(assetPath, localAsset);
+          } else if (!localAssetChanged && remoteAssetChanged && mode !== "upload") {
+            await downloadAssetEntry(assetPath, remoteAsset);
+          }
+        }
       } else if (!localAsset && remoteAsset && mode !== "upload") {
-        report("transferring", `下载图片 ${assetPath.split("/").pop() || assetPath}`, 1, 1, 95);
-        try {
-          const [b64, etag] = await transport.getBytesB64(assetPath);
-          await writeLocalSyncedAsset(android, root, assetPath, b64);
-          nextManifest[assetPath] = {
-            localHash: `asset:${remoteAsset.size}`,
-            remoteEtag: (etag || remoteSignature(remoteAsset)).trim(),
-            syncedAt: now,
-          };
-          manifestDirty = true;
-          downloaded++;
-        } catch {
-          // 单张图片失败不阻塞整次笔记同步
-        }
+        await downloadAssetEntry(assetPath, remoteAsset);
       }
     }
 
@@ -1424,6 +1704,13 @@ export async function runWebDavSync(params: {
         }
       }
       for (const [p, m] of Object.entries(nextManifest)) {
+        if (deletedRemotePaths.has(p)) continue;
+        // 仅把确认存在于云端的文件写入索引，防止因 openDirty / upload 模式残留的旧 manifest 条目把云端已删文件复活进索引
+        const existsOnRemote =
+          uploadedRemotePaths.has(p) ||
+          remoteNoteMap.has(p) ||
+          remoteAssetMap.has(p);
+        if (!existsOnRemote) continue;
         const isAsset = isSyncableAssetPath(p);
         nextIndexFiles[p] = {
           hash: m.localHash,
@@ -1445,18 +1732,39 @@ export async function runWebDavSync(params: {
           etag: (newEtag || remoteIndexEtag || "").trim(),
           seq: nextIdx.seq,
           lastFullScanAt: usedFastIndex ? cursor.lastFullScanAt : now,
+          needsRebuild: false,
         });
+        indexReconciled = true;
       } catch {
-        // 索引写入失败不影响已完成的笔记同步
+        // 索引写入失败时标记下次同步走全量目录重建，避免云端索引与真实文件长期脱节
+        saveIndexCursor(root, {
+          etag: "",
+          seq: cursor.seq,
+          lastFullScanAt: cursor.lastFullScanAt,
+          needsRebuild: true,
+        });
+        indexReconciled = true;
       }
     } else if (remoteIndexSupported && (remoteIndex || remoteUnchanged304)) {
       saveIndexCursor(root, {
         etag: remoteIndexEtag,
         seq: remoteIndex?.seq || cursor.seq,
         lastFullScanAt: cursor.lastFullScanAt,
+        needsRebuild: false,
       });
+      indexReconciled = true;
+    } else {
+      indexReconciled = true;
     }
   } finally {
+    if (!indexReconciled && remoteIndexDirty && deletedRemotePaths.size > 0) {
+      saveIndexCursor(root, {
+        etag: "",
+        seq: cursor.seq,
+        lastFullScanAt: cursor.lastFullScanAt,
+        needsRebuild: true,
+      });
+    }
     if (manifestDirty) {
       saveSyncManifest(root, nextManifest);
     }

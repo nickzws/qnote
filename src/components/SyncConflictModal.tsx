@@ -18,12 +18,13 @@ import {
   writeAndroidNote,
 } from "../storage";
 import { enqueueNoteSync } from "../syncStatus";
+import { decodeDocument, encodeDocument } from "../model";
 
 function extractPreviewLines(path: string, content: string): string[] {
   if (path.toLowerCase().endsWith(".qn")) {
     try {
-      const parsed = JSON.parse(content);
-      const blocks = parsed?.content?.content;
+      const parsed = decodeDocument(content);
+      const blocks = parsed.content.content;
       if (Array.isArray(blocks)) {
         return blocks.map((b: any, i: number) => {
           const text = collectText(b).trim();
@@ -57,20 +58,18 @@ function mergeBothContent(
 ): string {
   if (path.toLowerCase().endsWith(".qn")) {
     try {
-      const l = JSON.parse(localContent);
-      const r = JSON.parse(remoteContent);
-      const lBlocks = Array.isArray(l?.content?.content) ? l.content.content : [];
-      const rBlocks = Array.isArray(r?.content?.content) ? r.content.content : [];
+      // 读走 decodeDocument（读时迁移），写走 encodeDocument（版本号统一为当前版本）
+      const l = decodeDocument(localContent);
+      const r = decodeDocument(remoteContent);
+      const lBlocks = Array.isArray(l.content.content) ? l.content.content : [];
+      const rBlocks = Array.isArray(r.content.content) ? r.content.content : [];
       const seen = new Set(lBlocks.map((b: unknown) => JSON.stringify(b)));
       const merged = [...lBlocks];
       for (const rb of rBlocks) {
         const s = JSON.stringify(rb);
         if (!seen.has(s)) merged.push(rb);
       }
-      return JSON.stringify({
-        ...l,
-        content: { ...l.content, content: merged },
-      });
+      return encodeDocument({ ...l.content, content: merged }, l);
     } catch {
       /* fallback */
     }

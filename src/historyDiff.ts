@@ -8,6 +8,34 @@ export type DiffBlock =
   | { type: "removed"; text: string }
   | { type: "modified"; oldText: string; newText: string };
 
+export type InlineDiffSegment = {
+  type: "same" | "added" | "removed";
+  text: string;
+};
+
+export type DiffSummary = {
+  added: number;
+  removed: number;
+  modified: number;
+  totalChanges: number;
+  addedChars: number;
+  removedChars: number;
+};
+
+export type DiffDisplayItem =
+  | {
+      kind: "block";
+      index: number;
+      changeIndex: number;
+      block: DiffBlock;
+    }
+  | {
+      kind: "collapsed";
+      id: string;
+      startIndex: number;
+      blocks: Array<{ index: number; block: DiffBlock }>;
+    };
+
 function collectText(node: JSONContent | undefined): string {
   if (!node) return "";
   if (node.type === "text") return node.text || "";
@@ -129,6 +157,217 @@ export function computeBlockDiff(
     }
   }
   return merged;
+}
+
+function tokenizeInline(text: string): string[] {
+  if (!text) return [];
+  return text.match(/[A-Za-z0-9_]+|\s+|./gu) ?? Array.from(text);
+}
+
+function pushInlineSegment(
+  out: InlineDiffSegment[],
+  type: InlineDiffSegment["type"],
+  text: string,
+): void {
+  if (!text) return;
+  const last = out[out.length - 1];
+  if (last && last.type === type) {
+    last.text += text;
+  } else {
+    out.push({ type, text });
+  }
+}
+
+export function computeInlineDiff(
+  oldText: string,
+  newText: string,
+): InlineDiffSegment[] {
+  if (oldText === newText) {
+    return oldText ? [{ type: "same", text: oldText }] : [];
+  }
+  const oldTokens = tokenizeInline(oldText);
+  const newTokens = tokenizeInline(newText);
+
+  let prefix = 0;
+  while (
+    prefix < oldTokens.length &&
+    prefix < newTokens.length &&
+    oldTokens[prefix] === newTokens[prefix]
+  ) {
+    prefix += 1;
+  }
+
+  let suffix = 0;
+  while (
+    prefix + suffix < oldTokens.length &&
+    prefix + suffix < newTokens.length &&
+    oldTokens[oldTokens.length - 1 - suffix] ===
+      newTokens[newTokens.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const oldMid = oldTokens.slice(prefix, oldTokens.length - suffix);
+  const newMid = newTokens.slice(prefix, newTokens.length - suffix);
+  const out: InlineDiffSegment[] = [];
+
+  if (prefix > 0) {
+    pushInlineSegment(out, "same", oldTokens.slice(0, prefix).join(""));
+  }
+
+  const m = oldMid.length;
+  const n = newMid.length;
+  if (m === 0 && n > 0) {
+    pushInlineSegment(out, "added", newMid.join(""));
+  } else if (n === 0 && m > 0) {
+    pushInlineSegment(out, "removed", oldMid.join(""));
+  } else if (m * n > 40000) {
+    if (m > 0) pushInlineSegment(out, "removed", oldMid.join(""));
+    if (n > 0) pushInlineSegment(out, "added", newMid.join(""));
+  } else if (m > 0 && n > 0) {
+    const dp: number[][] = Array.from({ length: m + 1 }, () =>
+      new Array<number>(n + 1).fill(0),
+    );
+    for (let i = m - 1; i >= 0; i -= 1) {
+      for (let j = n - 1; j >= 0; j -= 1) {
+        dp[i][j] =
+          oldMid[i] === newMid[j]
+            ? dp[i + 1][j + 1] + 1
+            : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m || j < n) {
+      if (i < m && j < n && oldMid[i] === newMid[j]) {
+        pushInlineSegment(out, "same", oldMid[i]);
+        i += 1;
+        j += 1;
+      } else if (i < m && (j === n || dp[i + 1][j] >= dp[i][j + 1])) {
+        pushInlineSegment(out, "removed", oldMid[i]);
+        i += 1;
+      } else if (j < n) {
+        pushInlineSegment(out, "added", newMid[j]);
+        j += 1;
+      }
+    }
+  }
+
+  if (suffix > 0) {
+    pushInlineSegment(
+      out,
+      "same",
+      oldTokens.slice(oldTokens.length - suffix).join(""),
+    );
+  }
+
+  return out;
+}
+
+function countNonWhitespaceChars(text: string): number {
+  let count = 0;
+  for (const ch of text) {
+    if (!/\s/.test(ch)) count += 1;
+  }
+  return count;
+}
+
+export function summarizeDiff(blocks: DiffBlock[]): DiffSummary {
+  let added = 0;
+  let removed = 0;
+  let modified = 0;
+  let addedChars = 0;
+  let removedChars = 0;
+
+  for (const blk of blocks) {
+    if (blk.type === "added") {
+      added += 1;
+      addedChars += countNonWhitespaceChars(blk.text);
+    } else if (blk.type === "removed") {
+      removed += 1;
+      removedChars += countNonWhitespaceChars(blk.text);
+    } else if (blk.type === "modified") {
+      modified += 1;
+      for (const seg of computeInlineDiff(blk.oldText, blk.newText)) {
+        if (seg.type === "added") {
+          addedChars += countNonWhitespaceChars(seg.text);
+        } else if (seg.type === "removed") {
+          removedChars += countNonWhitespaceChars(seg.text);
+        }
+      }
+    }
+  }
+
+  return {
+    added,
+    removed,
+    modified,
+    totalChanges: added + removed + modified,
+    addedChars,
+    removedChars,
+  };
+}
+
+export function buildDiffDisplayItems(
+  blocks: DiffBlock[],
+  options: { changesOnly: boolean; contextLines?: number },
+): DiffDisplayItem[] {
+  const { changesOnly, contextLines = 1 } = options;
+  const changeIndexes = new Map<number, number>();
+  let nextChangeIdx = 0;
+  for (let i = 0; i < blocks.length; i += 1) {
+    if (blocks[i].type !== "same") {
+      changeIndexes.set(i, nextChangeIdx);
+      nextChangeIdx += 1;
+    }
+  }
+
+  if (!changesOnly) {
+    return blocks.map((block, index) => ({
+      kind: "block",
+      index,
+      changeIndex: changeIndexes.get(index) ?? -1,
+      block,
+    }));
+  }
+
+  const visible = new Array<boolean>(blocks.length).fill(false);
+  for (let i = 0; i < blocks.length; i += 1) {
+    if (blocks[i].type === "same") continue;
+    const from = Math.max(0, i - contextLines);
+    const to = Math.min(blocks.length - 1, i + contextLines);
+    for (let k = from; k <= to; k += 1) {
+      visible[k] = true;
+    }
+  }
+
+  const items: DiffDisplayItem[] = [];
+  let i = 0;
+  while (i < blocks.length) {
+    if (visible[i]) {
+      items.push({
+        kind: "block",
+        index: i,
+        changeIndex: changeIndexes.get(i) ?? -1,
+        block: blocks[i],
+      });
+      i += 1;
+      continue;
+    }
+    const startIndex = i;
+    const collapsedBlocks: Array<{ index: number; block: DiffBlock }> = [];
+    while (i < blocks.length && !visible[i]) {
+      collapsedBlocks.push({ index: i, block: blocks[i] });
+      i += 1;
+    }
+    items.push({
+      kind: "collapsed",
+      id: `collapsed-${startIndex}-${i - 1}`,
+      startIndex,
+      blocks: collapsedBlocks,
+    });
+  }
+  return items;
 }
 
 export function historyTriggerLabel(trigger: string): string {

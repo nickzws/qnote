@@ -2,10 +2,134 @@ import type { JSONContent } from "@tiptap/core";
 import type { Schema } from "@tiptap/pm/model";
 import type { NoteAnnotation } from "./annotations";
 
-export type EditorStyle = "default" | "compact";
+export type EditorStyle =
+  | "default"
+  | "compact"
+  | "editorial"
+  | "craft"
+  | "warm"
+  | "academic"
+  | "typewriter"
+  | "wechat"
+  | "notion"
+  | "ink"
+  | "handbook";
+
+export type EditorStyleOption = {
+  value: EditorStyle;
+  label: string;
+  desc: string;
+  accent: string;
+  /** 分组：11 套平铺时挑不出常用的，按用途分组后好找 */
+  group: EditorStyleGroup;
+};
+
+export type EditorStyleGroup = "reading" | "writing" | "tech" | "publish";
+
+export const EDITOR_STYLE_GROUPS: ReadonlyArray<{
+  value: EditorStyleGroup;
+  label: string;
+  desc: string;
+}> = [
+  { value: "reading", label: "阅读", desc: "长文精读与沉浸阅读" },
+  { value: "writing", label: "写作", desc: "日常写作与手记草稿" },
+  { value: "tech", label: "技术", desc: "代码、清单与结构化内容" },
+  { value: "publish", label: "发布", desc: "对外发布与长图排版" },
+];
+
+export const EDITOR_STYLE_OPTIONS: EditorStyleOption[] = [
+  {
+    value: "default",
+    label: "默认",
+    desc: "舒适的中文阅读排版与手记质感",
+    accent: "#2563eb",
+    group: "writing",
+  },
+  {
+    value: "compact",
+    label: "紧凑",
+    desc: "高密度排版与紧凑段落节奏",
+    accent: "#3370ff",
+    group: "writing",
+  },
+  {
+    value: "editorial",
+    label: "书卷",
+    desc: "杂志衬线精读风，舒展行距适合长文",
+    accent: "#8b5cf6",
+    group: "reading",
+  },
+  {
+    value: "craft",
+    label: "卡片",
+    desc: "轻模块质感，圆润块级与柔和微影",
+    accent: "#0ea5e9",
+    group: "reading",
+  },
+  {
+    value: "warm",
+    label: "暖纸",
+    desc: "温润米白护眼纸感，适合长时间写作",
+    accent: "#d97706",
+    group: "reading",
+  },
+  {
+    value: "academic",
+    label: "学术",
+    desc: "自动章节编号（1. / 1.1），严谨条理",
+    accent: "#0f766e",
+    group: "tech",
+  },
+  {
+    value: "typewriter",
+    label: "打字机",
+    desc: "等宽手稿风，极简灰阶适合技术草稿",
+    accent: "#475569",
+    group: "tech",
+  },
+  {
+    value: "wechat",
+    label: "公众号",
+    desc: "微信长文排版感，翡翠点缀与卡片引用",
+    accent: "#07c160",
+    group: "publish",
+  },
+  {
+    value: "notion",
+    label: "极简",
+    desc: "清爽无框风，极低视觉噪音",
+    accent: "#374151",
+    group: "tech",
+  },
+  {
+    value: "ink",
+    label: "墨韵",
+    desc: "东方宣纸留白与竖线雅致标题韵味",
+    accent: "#4f6d7a",
+    group: "reading",
+  },
+  {
+    value: "handbook",
+    label: "蓝图",
+    desc: "青蓝结构精读风，默认苹方黑体 15px、渐变章节条与深色代码块",
+    accent: "#007d9c",
+    group: "publish",
+  },
+];
+
+const VALID_EDITOR_STYLES = new Set<string>(
+  EDITOR_STYLE_OPTIONS.map((o) => o.value),
+);
+/**
+ * 当前 .qn 文档格式版本。写盘时一律写这个值（encodeDocument / Rust 侧），
+ * 读盘时由 migrateDocument 把老版本阶梯式升级上来。
+ */
+export const CURRENT_DOCUMENT_VERSION = 2;
+
 export type QNoteDocument = {
   format: "qingji";
-  version: 1;
+  /** 历史版本联合类型：migrate 内部需要能表示 v1，升到 v2 后老文件仍可读。 */
+  version: 1 | 2;
   content: JSONContent;
   style?: { textColor?: string; [key: string]: unknown };
   annotations?: Record<string, NoteAnnotation>;
@@ -13,10 +137,9 @@ export type QNoteDocument = {
 };
 export const emptyDocument = (): QNoteDocument => ({
   format: "qingji",
-  version: 1,
+  version: CURRENT_DOCUMENT_VERSION,
   content: { type: "doc", content: [{ type: "paragraph" }] },
 });
-export const CURRENT_DOCUMENT_VERSION = 1;
 
 /** 全应用唯一的 QNote 笔记扩展名：新建、写入、导出、重命名、Android 共用。 */
 export const NOTE_EXTENSION = ".qn";
@@ -43,21 +166,50 @@ export function noteFormatFromFilename(
 }
 
 /**
- * 格式迁移入口。以后加字段时在这里按 version 补 case、填默认值，
- * 老文件才不会一升级就打不开。当前只有 v1。
+ * v1 → v2 升级。
+ *
+ * v2 相对 v1 没有结构变更：批注（顶层 `annotations` 字典 + 节点上的 `annotationId`
+ * 外键）在 v1 时代就已经可选落地，所以这里**只升版本号、不改任何字段**。
+ *
+ * 幂等且无损：
+ * - 不覆盖、不丢弃任何既有字段（`annotations` / `style` / 任何靠索引签名透传的
+ *   自定义扩展字段都原样保留）；
+ * - 只补 `format` 默认值并把 `version` 写成 2，重复执行结果不变。
+ */
+function migrateV1ToV2(
+  doc: Partial<QNoteDocument> & { version?: number },
+): QNoteDocument {
+  return {
+    ...doc,
+    format: "qingji",
+    version: CURRENT_DOCUMENT_VERSION,
+  } as QNoteDocument;
+}
+
+/**
+ * 格式迁移入口：阶梯式逐级升级。
+ *
+ * 以后加 v3 时在这里补 `case 2: current = migrateV2ToV3(current);`（继续 fallthrough
+ * 到下一个 case），并新增对应的 migrateV2ToV3 —— 老文件才不会一升级就打不开。
+ *
+ * ⚠️ 每一级 case 都必须显式存在并 fallthrough 到 `case CURRENT_DOCUMENT_VERSION`，
+ * 否则老版本文件会掉进 default 报「格式不受支持或已损坏」。
  */
 export function migrateDocument(value: unknown): QNoteDocument {
   if (!value || typeof value !== "object") {
     throw new Error("不是有效的 QNote 文件");
   }
-  const doc = value as Partial<QNoteDocument> & { version?: number };
-  switch (doc.version) {
+  let current = value as Partial<QNoteDocument> & { version?: number };
+  switch (current.version) {
+    case 1:
+      current = migrateV1ToV2(current);
+    // fallthrough
     case CURRENT_DOCUMENT_VERSION:
-      return doc as QNoteDocument;
+      return current as QNoteDocument;
     default:
-      if (typeof doc.version === "number" && doc.version > CURRENT_DOCUMENT_VERSION) {
+      if (typeof current.version === "number" && current.version > CURRENT_DOCUMENT_VERSION) {
         throw new Error(
-          `QNote 文件版本 ${doc.version} 高于当前应用支持的版本 ${CURRENT_DOCUMENT_VERSION}，请升级应用后再打开`,
+          `QNote 文件版本 ${current.version} 高于当前应用支持的版本 ${CURRENT_DOCUMENT_VERSION}，请升级应用后再打开`,
         );
       }
       throw new Error("QNote 文件格式不受支持或已损坏");
@@ -77,14 +229,14 @@ export function decodeDocument(text: string): QNoteDocument {
 }
 export function encodeDocument(
   content: JSONContent,
-  original?: QNoteDocument,
+  original?: Partial<QNoteDocument>,
 ): string {
   return (
     JSON.stringify(
       {
         ...original,
         format: "qingji",
-        version: 1,
+        version: CURRENT_DOCUMENT_VERSION,
         content,
       } satisfies QNoteDocument,
       null,
@@ -93,17 +245,20 @@ export function encodeDocument(
   );
 }
 export function readEditorStyle(value: string | null): EditorStyle {
-  return value === "compact" ? "compact" : "default";
+  if (value && VALID_EDITOR_STYLES.has(value)) {
+    return value as EditorStyle;
+  }
+  return "default";
 }
 
 /**
  * 一次性迁移排版风格的历史取值：旧版本只存过「默认」和一种紧凑排版，
- * 非 default / compact 的历史值统一升级成 compact。
+ * 非当前合法风格的历史值统一升级成 compact。
  */
 export function migrateEditorStyleStorage(): void {
   try {
     const raw = localStorage.getItem("qingji.editor-style");
-    if (raw !== null && raw !== "default" && raw !== "compact") {
+    if (raw !== null && !VALID_EDITOR_STYLES.has(raw)) {
       localStorage.setItem("qingji.editor-style", "compact");
     }
   } catch {
@@ -132,6 +287,18 @@ function sameJsonValue(a: unknown, b: unknown): boolean {
 }
 
 /**
+ * 版本号与 format 标记不属于内容，迁移前后的文件不该被判成「有改动」。
+ *
+ * ⚠️ 只剥离**文档对象顶层**的 `version` / `format`，绝不递归：节点 attrs 里
+ * 如果恰好有叫 version 的属性，必须照常参与比较。
+ */
+function stripEnvelopeKeys(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const { version: _v, format: _f, ...rest } = value as Record<string, unknown>;
+  return rest;
+}
+
+/**
  * 语义比较两份已编码的内容：键顺序、可选属性等序列化差异不算改动。
  * 用于「草稿是否真的包含未保存的修改」与「目录笔记要不要重写」这类判断，
  * 避免编辑器重新序列化后误判成“有改动”。
@@ -139,7 +306,10 @@ function sameJsonValue(a: unknown, b: unknown): boolean {
 export function isSameDocumentContent(a: string, b: string): boolean {
   if (a === b) return true;
   try {
-    return sameJsonValue(JSON.parse(a), JSON.parse(b));
+    return sameJsonValue(
+      stripEnvelopeKeys(JSON.parse(a)),
+      stripEnvelopeKeys(JSON.parse(b)),
+    );
   } catch {
     return false;
   }
@@ -308,8 +478,8 @@ function isEmptyParagraph(node: unknown): boolean {
 export function isEquivalentDocumentContent(a: string, b: string): boolean {
   if (a === b) return true;
   try {
-    const left = canonicalizeNode(JSON.parse(a)) as Record<string, unknown>;
-    const right = canonicalizeNode(JSON.parse(b)) as Record<string, unknown>;
+    const left = canonicalizeNode(stripEnvelopeKeys(JSON.parse(a))) as Record<string, unknown>;
+    const right = canonicalizeNode(stripEnvelopeKeys(JSON.parse(b))) as Record<string, unknown>;
     const stripTrailingBlank = (node: Record<string, unknown>) => {
       const content = node?.content;
       if (!Array.isArray(content)) return;

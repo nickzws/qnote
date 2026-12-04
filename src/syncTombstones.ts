@@ -78,7 +78,7 @@ export function recordDeletedNote(
   now = Date.now(),
 ): void {
   if (!root || !path) return;
-  if (!isSyncableNotePath(path)) return;
+  if (!isSyncableTombstonePath(path)) return;
   const current = loadTombstones(root, now);
   current[path] = { deletedAt: now };
   saveTombstones(root, current);
@@ -94,7 +94,7 @@ export function recordDeletedNotes(
   const current = loadTombstones(root, now);
   let changed = false;
   for (const path of paths) {
-    if (!path || !isSyncableNotePath(path)) continue;
+    if (!path || !isSyncableTombstonePath(path)) continue;
     current[path] = { deletedAt: now };
     changed = true;
   }
@@ -110,8 +110,17 @@ export function clearDeletedNote(root: string, path: string): void {
   saveTombstones(root, current);
 }
 
-/** 只同步笔记文件，图片与临时文件不参与删除传播 */
+/** 只同步笔记文件，图片与临时文件不参与笔记同步判定 */
 export function isSyncableNotePath(path: string): boolean {
   const lower = path.toLowerCase();
   return lower.endsWith(".qn") || lower.endsWith(".md");
+}
+
+/** 同步墓碑允许记录笔记、PDF/HTML 文档附件以及随笔记清理的 assets/ 图片附件 */
+export function isSyncableTombstonePath(path: string): boolean {
+  if (isSyncableNotePath(path)) return true;
+  const lower = path.replace(/\\/g, "/").toLowerCase();
+  if (/\.(?:pdf|html?)$/.test(lower)) return true;
+  if (!lower.startsWith("assets/") && !lower.includes("/assets/")) return false;
+  return /\.(png|jpe?g|webp|gif|svg|bmp|avif)$/.test(lower);
 }

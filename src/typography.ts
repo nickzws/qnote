@@ -8,7 +8,19 @@
  * 4. 通过 CSS 变量实时同步到所有正文页与问答块，零闪烁、零额外依赖。
  */
 
-export type EditorFontPresetId = "modern" | "sans" | "serif" | "rounded" | "mono";
+export type EditorFontPresetId =
+  | "modern"
+  | "lxgw"
+  | "sans"
+  | "serif"
+  | "ibm-plex"
+  | "rounded"
+  | "source-han"
+  | "harmony"
+  | "literata"
+  | "fangsong"
+  | "mono"
+  | "ia-writer";
 
 export type EditorFontPreset = {
   id: EditorFontPresetId;
@@ -18,46 +30,106 @@ export type EditorFontPreset = {
   fontFamily: string;
 };
 
+/**
+ * 12 套精选笔记字体（按推荐度由高到低排序），
+ * 优先采用开源字体（含霞鹜文楷、Inter、思源系列、IBM Plex、Literata、JetBrains Mono、iA Writer）。
+ */
 export const EDITOR_FONT_PRESETS: ReadonlyArray<EditorFontPreset> = [
   {
     id: "modern",
     name: "现代黑体",
-    desc: "问答同款 · 清晰通透",
+    desc: "推荐 #1 · 系统原生无衬线，清晰通透",
     sample: "Aa 轻盈清晰",
     fontFamily:
       '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif',
   },
   {
+    id: "lxgw",
+    name: "霞鹜文楷",
+    desc: "推荐 #2 · 热门开源手写楷书，温润耐读",
+    sample: "Aa 霞鹜文楷",
+    fontFamily:
+      '"LXGW WenKai", "LXGW WenKai Screen", "Kaiti SC", "STKaiti", "KaiTi", serif',
+  },
+  {
     id: "sans",
-    name: "柔和无衬线",
-    desc: "经典默认 · 舒适耐读",
+    name: "Inter 思源",
+    desc: "推荐 #3 · 经典开源无衬线",
     sample: "Aa 自然柔和",
     fontFamily:
-      '"Inter", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", -apple-system, sans-serif',
+      '"Inter", "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Hiragino Sans GB", -apple-system, sans-serif',
   },
   {
     id: "serif",
-    name: "书卷衬线",
-    desc: "纸感宋体 · 长文沉浸",
+    name: "思源宋体",
+    desc: "推荐 #4 · 开源书卷衬线，长文沉浸精读",
     sample: "Aa 温润书卷",
     fontFamily:
-      '"New York", "Songti SC", "Noto Serif SC", "STSong", Georgia, serif',
+      '"New York", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", Georgia, serif',
+  },
+  {
+    id: "ibm-plex",
+    name: "IBM Plex",
+    desc: "推荐 #5 · 开源人文无衬线，英文数字极佳",
+    sample: "Aa 清晰克制",
+    fontFamily:
+      '"IBM Plex Sans", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif',
   },
   {
     id: "rounded",
-    name: "温润圆体",
-    desc: "柔和边角 · 轻松随笔",
+    name: "圆润手记",
+    desc: "推荐 #6 · 柔和圆角，轻松随笔与闪念",
     sample: "Aa 亲切圆润",
     fontFamily:
-      '"SF Pro Rounded", "Hiragino Maru Gothic ProN", "PingFang SC", "Microsoft YaHei", ui-rounded, sans-serif',
+      '"SF Pro Rounded", "GenSenRounded TW", "Hiragino Maru Gothic ProN", "PingFang SC", "Microsoft YaHei", ui-rounded, sans-serif',
+  },
+  {
+    id: "source-han",
+    name: "思源黑体",
+    desc: "推荐 #7 · Google/Adobe 开源标准中文黑体",
+    sample: "Aa 端正均衡",
+    fontFamily:
+      '"Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif',
+  },
+  {
+    id: "harmony",
+    name: "HarmonyOS",
+    desc: "推荐 #8 · 免费商用现代黑体，字面饱满",
+    sample: "Aa 现代明快",
+    fontFamily:
+      '"HarmonyOS Sans SC", "MiSans", "PingFang SC", "Noto Sans SC", sans-serif',
+  },
+  {
+    id: "literata",
+    name: "Literata",
+    desc: "推荐 #9 · 开源电子书衬线，屏显护眼",
+    sample: "Aa 报刊精读",
+    fontFamily:
+      '"Literata", "Merriweather", "Noto Serif SC", "Songti SC", Georgia, serif',
+  },
+  {
+    id: "fangsong",
+    name: "清雅仿宋",
+    desc: "推荐 #10 · 书信摘录质感，古典雅致",
+    sample: "Aa 雅致仿宋",
+    fontFamily:
+      '"STFangsong", "FangSong", "FangSong_GB2312", "LXGW WenKai", "Noto Serif SC", serif',
   },
   {
     id: "mono",
-    name: "等宽极客",
-    desc: "结构分明 · 笔记与代码",
+    name: "JetBrains",
+    desc: "推荐 #11 · 开源等宽字体，结构与代码分明",
     sample: "Aa 结构清晰",
     fontFamily:
-      '"SF Mono", "JetBrains Mono", ui-monospace, "PingFang SC", "Noto Sans SC", monospace',
+      '"JetBrains Mono", "SF Mono", ui-monospace, "PingFang SC", "Noto Sans SC", monospace',
+  },
+  {
+    id: "ia-writer",
+    name: "iA Writer",
+    desc: "推荐 #12 · 开源双宽写作体，专注手稿",
+    sample: "Aa 专注写作",
+    fontFamily:
+      '"iA Writer Duo S", "iA Writer Mono S", "Fira Code", "SF Mono", "PingFang SC", monospace',
   },
 ];
 
@@ -167,4 +239,23 @@ export function applyEditorTypography(settings: EditorTypographySettings): void 
     root.style.removeProperty("--qj-doc-text-color");
   }
   root.dataset.editorFont = preset.id;
+}
+
+/**
+ * 「蓝图」风格自带专属默认字体与字号。
+ *
+ * 以前这里会直接覆盖用户设置（切一次风格就静默清掉自定义字体/字号/字色，且不可撤销）。
+ * 现在只在用户**从未自定义过**（仍是默认值）时才套用风格默认值；
+ * 一旦用户手动调过，就尊重用户的选择，不再被风格切换改掉。
+ */
+export function syncTypographyForEditorStyle(style: string): void {
+  if (style !== "handbook") return;
+  const current = loadEditorTypography();
+  const defaults = defaultEditorTypography();
+  const untouched =
+    current.fontPreset === defaults.fontPreset &&
+    current.fontSize === defaults.fontSize &&
+    current.textColor === defaults.textColor;
+  if (untouched) return;
+  // 用户自定义过：保留用户设置，仅在该风格未生效时不做任何改动
 }

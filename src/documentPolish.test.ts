@@ -291,4 +291,25 @@ describe("polishDocument", () => {
     expect(result.doc.child(1).textContent).toBe('[\n  {"a": 1}\n]');
     expect(result.counts.codeBlockBrackets).toBe(1);
   });
+
+  it("删除块与块之间空行：移除标题、引用、段落之间的所有空段落，并覆盖 blockSpacing", () => {
+    const h = schema.nodes.heading.create({ level: 2 }, text("标题"));
+    const empty1 = p();
+    const quote = schema.nodes.blockquote.create(null, [p(text("引用内容"))]);
+    const empty2 = p();
+    const body = p(text("正文内容"));
+
+    const result = polishDocument(
+      doc(h, empty1, quote, empty2, body),
+      schema,
+      options(["blockSpacing", "emptyParagraphs", "removeBlockEmptyLines"]),
+    );
+
+    expect(result.doc.childCount).toBe(3);
+    expect(result.doc.child(0).type.name).toBe("heading");
+    expect(result.doc.child(1).type.name).toBe("blockquote");
+    expect(result.doc.child(2).type.name).toBe("paragraph");
+    expect(result.counts.removeBlockEmptyLines).toBe(2);
+    expect(result.counts.blockSpacing).toBeUndefined();
+  });
 });

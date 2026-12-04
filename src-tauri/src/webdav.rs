@@ -415,6 +415,9 @@ fn is_syncable_note_path(rel_path: &str) -> bool {
 
 fn is_syncable_asset_path(rel_path: &str) -> bool {
     let lower = rel_path.to_ascii_lowercase();
+    if matches!(lower.rsplit('.').next(), Some("pdf" | "html" | "htm")) {
+        return true;
+    }
     let in_assets = lower.starts_with("assets/") || lower.contains("/assets/");
     if !in_assets {
         return false;
@@ -423,6 +426,10 @@ fn is_syncable_asset_path(rel_path: &str) -> bool {
         lower.rsplit('.').next(),
         Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "avif")
     )
+}
+
+fn is_not_found_status(code: u16) -> bool {
+    matches!(code, 404 | 409 | 410)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -470,7 +477,7 @@ pub async fn get_remote_index(
             etag: if_none_match.map(|s| s.trim_matches('"').to_string()),
         });
     }
-    if code == 404 {
+    if is_not_found_status(code) {
         return Ok(RemoteIndexFetch {
             status: "not_found".into(),
             content: None,
@@ -603,7 +610,7 @@ pub async fn list_remote_files(config: &WebDavConfig) -> Result<Vec<WebDavRemote
         .await?;
 
         let code = resp.status().as_u16();
-        if code == 404 {
+        if is_not_found_status(code) {
             // 仅在同步根目录尚不存在时自动创建并返回空列表
             if depth == 0 && !root_segs.is_empty() {
                 ensure_dir_chain(client, &auth, &base, &root_segs).await?;
@@ -738,7 +745,7 @@ pub async fn delete_remote_file(config: &WebDavConfig, rel_path: &str) -> Result
 
     let resp = send_with_retry(client, &auth, &url, |c| c.delete(&url)).await?;
     let code = resp.status().as_u16();
-    if resp.status().is_success() || code == 404 {
+    if resp.status().is_success() || is_not_found_status(code) {
         Ok(())
     } else {
         Err(format_status_error(

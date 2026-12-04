@@ -15,6 +15,7 @@ import {
 } from "../floatingWindow";
 import { resolveNoteLink } from "../links";
 import { readEditorStyle, type EditorStyle } from "../model";
+import { saveEditorTypography } from "../typography";
 import { appendQABlocksToQNoteDoc, type ParsedQAEntry } from "../qaDropbox";
 import {
   invalidateLibraryCache,
@@ -23,6 +24,7 @@ import {
   readNote,
 } from "../storage";
 import { applyAppTheme, loadAppTheme } from "../theme";
+import { syncTypographyForEditorStyle } from "../typography";
 import type { Data, Note, SaveState } from "../types";
 import { toggleZoomOnDoubleClick } from "../windowZoom";
 import { clearNoteDraft } from "../draftJournal";
@@ -225,6 +227,7 @@ export function FloatingNoteWindow({
     } catch {
       /* ignore */
     }
+    syncTypographyForEditorStyle(next);
   };
 
   const handleOpenLinkedPage = useCallback(

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   Check,
   CheckSquare,
@@ -10,12 +11,14 @@ import {
   FileText,
   FolderTree,
   Highlighter,
+  Image as ImageIcon,
   Leaf,
   ListTree,
   Paperclip,
   PanelLeft,
   Square,
   Files,
+  X,
 } from "lucide-react";
 
 export type DocOutlineItem = {
@@ -44,6 +47,8 @@ export type DocSubpageItem = { title: string; filename: string };
 export type DocPanelTab = "outline" | "tasks" | "attachments" | "subpages";
 
 export function DocumentPanel({
+  root,
+  notePath,
   noteName,
   outline,
   tasks,
@@ -71,6 +76,8 @@ export function DocumentPanel({
   onSwitchToFiles,
   onCollapse,
 }: {
+  root?: string;
+  notePath?: string;
   noteName: string;
   outline: DocOutlineItem[];
   tasks: DocTaskItem[];
@@ -134,6 +141,61 @@ export function DocumentPanel({
     top: number;
     left: number;
   } | null>(null);
+  const [previewImage, setPreviewImage] = useState<{
+    title: string;
+    url: string;
+    loading: boolean;
+    error?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!previewImage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPreviewImage(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [previewImage]);
+
+  const isImageAttachment = (src: string) =>
+    /\.(?:png|jpe?g|gif|webp|svg|bmp|avif)(?:$|\?)/i.test(src.trim()) ||
+    /^data:image\//i.test(src.trim());
+
+  const openAttachmentPreview = async (att: DocAttachmentItem, filename: string) => {
+    const src = att.src.trim();
+    const title = att.alt || filename;
+    if (/^(?:https?:|data:image\/)/i.test(src)) {
+      setPreviewImage({ title, url: src, loading: false });
+      return;
+    }
+    if (!root || !notePath || !isTauri()) {
+      setPreviewImage({
+        title,
+        url: src,
+        loading: false,
+        error: isTauri() ? "缺少笔记路径信息，无法加载预览。" : undefined,
+      });
+      return;
+    }
+    setPreviewImage({ title, url: "", loading: true });
+    try {
+      const dataUrl = await invoke<string>("read_asset", {
+        root,
+        path: notePath,
+        asset: src,
+      });
+      setPreviewImage({ title, url: dataUrl, loading: false });
+    } catch (err) {
+      setPreviewImage({
+        title,
+        url: "",
+        loading: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
 
   const showHoverTip = (
     el: HTMLElement,
@@ -375,6 +437,7 @@ export function DocumentPanel({
                       <button
                         key={`${item.pos}-${idx}`}
                         type="button"
+                        data-level={item.level}
                         className={
                           "qj-doc-outline-item " +
                           (item.kind === "step" ? "is-step " : "") +
@@ -650,6 +713,21 @@ export function DocumentPanel({
                 const filename = decodeURIComponent(
                   att.src.split("/").pop() || att.src,
                 );
+                const isImg = isImageAttachment(att.src);
+                if (isImg) {
+                  return (
+                    <button
+                      key={`${att.src}-${idx}`}
+                      type="button"
+                      className="qj-doc-attach-item is-image"
+                      title={`点击预览图片：${filename}`}
+                      onClick={() => void openAttachmentPreview(att, filename)}
+                    >
+                      <ImageIcon size={14} />
+                      <span>{att.alt || filename}</span>
+                    </button>
+                  );
+                }
                 return (
                   <div key={`${att.src}-${idx}`} className="qj-doc-attach-item">
                     <Paperclip size={14} />
@@ -744,11 +822,54 @@ export function DocumentPanel({
         )
       : null;
 
+  const previewModalNode =
+    previewImage && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            className="qj-img-preview-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`预览图片：${previewImage.title}`}
+            onClick={() => setPreviewImage(null)}
+          >
+            <div
+              className="qj-img-preview-dialog"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="qj-img-preview-head">
+                <span className="qj-img-preview-title" title={previewImage.title}>
+                  {previewImage.title}
+                </span>
+                <button
+                  type="button"
+                  className="qj-img-preview-close"
+                  aria-label="关闭图片预览"
+                  onClick={() => setPreviewImage(null)}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="qj-img-preview-body">
+                {previewImage.loading ? (
+                  <p className="qj-img-preview-status">正在加载图片…</p>
+                ) : previewImage.error ? (
+                  <p className="qj-img-preview-status">{previewImage.error}</p>
+                ) : (
+                  <img src={previewImage.url} alt={previewImage.title} />
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )
+      : null;
+
   if (embedded) {
     return (
       <div className="qj-doc-embedded" aria-label="文章目录面板">
         {innerContent}
         {tooltipNode}
+        {previewModalNode}
       </div>
     );
   }
@@ -757,6 +878,7 @@ export function DocumentPanel({
     <aside className="qj-doc-panel" aria-label="文档信息面板">
       {innerContent}
       {tooltipNode}
+      {previewModalNode}
     </aside>
   );
 }

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Search, Sparkles, X } from "lucide-react";
+import { AlertTriangle, Check, Search, Sparkles, X } from "lucide-react";
 import { POLISH_RULES, type PolishCounts, type PolishRuleId } from "../documentPolish";
 import type { FitWidth } from "../tableOperations";
 import { useDialogFocus } from "./useDialogFocus";
@@ -39,6 +39,10 @@ export function DocumentPolishDialog({
     : POLISH_RULES;
   const visibleIds = visibleRules.map((rule) => rule.id);
   const total = enabled.reduce((sum, rule) => sum + (counts[rule] || 0), 0);
+  const cautionActiveRules = POLISH_RULES.filter(
+    (rule) => rule.caution && enabled.includes(rule.id),
+  );
+  const hasCautionActive = cautionActiveRules.length > 0;
   const allSelected =
     visibleIds.length > 0 && visibleIds.every((id) => enabled.includes(id));
   const panelRef = useDialogFocus<HTMLElement>(onClose);
@@ -135,13 +139,18 @@ export function DocumentPolishDialog({
               {visibleRules.map((rule) => {
                 const active = enabled.includes(rule.id);
                 const count = counts[rule.id] || 0;
+                const isCaution = Boolean(rule.caution);
                 return (
                   <button
                     key={rule.id}
                     type="button"
                     role="checkbox"
                     aria-checked={active}
-                    className={active ? "qj-polish-rule active" : "qj-polish-rule"}
+                    className={
+                      "qj-polish-rule" +
+                      (active ? " active" : "") +
+                      (isCaution ? " is-caution" : "")
+                    }
                     title={rule.desc}
                     onClick={() => onToggle(rule.id)}
                   >
@@ -149,7 +158,15 @@ export function DocumentPolishDialog({
                       {active && <Check size={11} strokeWidth={2.6} />}
                     </span>
                     <span className="qj-polish-rule-text">
-                      <strong>{rule.label}</strong>
+                      <strong className="qj-polish-rule-title-row">
+                        <span>{rule.label}</span>
+                        {isCaution && (
+                          <span className="qj-polish-caution-tag">
+                            <AlertTriangle size={10} />
+                            <span>谨慎操作</span>
+                          </span>
+                        )}
+                      </strong>
                       <span>{rule.desc}</span>
                     </span>
                     <span className={count > 0 ? "qj-polish-count" : "qj-polish-count zero"}>
@@ -158,6 +175,15 @@ export function DocumentPolishDialog({
                   </button>
                 );
               })}
+            </div>
+          )}
+          {hasCautionActive && (
+            <div className="qj-polish-caution-banner" role="alert">
+              <AlertTriangle size={14} className="qj-polish-caution-banner-icon" />
+              <span>
+                已勾选谨慎操作项（{cautionActiveRules.map((r) => r.label).join("、")}
+                ）：将直接移除块与块之间的所有空行，请确认预览数量后再执行（应用后可用 ⌘Z 撤销）。
+              </span>
             </div>
           )}
         </div>
@@ -170,11 +196,13 @@ export function DocumentPolishDialog({
             </button>
             <button
               type="button"
-              className="qj-polish-apply"
+              className={
+                "qj-polish-apply" + (hasCautionActive ? " is-caution" : "")
+              }
               disabled={enabled.length === 0}
               onClick={onApply}
             >
-              应用整理
+              {hasCautionActive ? "谨慎应用整理" : "应用整理"}
             </button>
           </div>
         </footer>

@@ -34,7 +34,7 @@ class MainActivity : TauriActivity() {
           return
         }
         webView.evaluateJavascript(
-          "(function(){ return typeof window.__qingjiHandleAndroidBack === 'function' ? window.__qingjiHandleAndroidBack() : 'exit'; })()"
+          "(function(){ var fn = window.__qnoteHandleAndroidBack || window.__qingjiHandleAndroidBack; return typeof fn === 'function' ? fn() : 'exit'; })()"
         ) { result ->
           val cleaned = result?.trim('"')
           if (cleaned == "exit") {

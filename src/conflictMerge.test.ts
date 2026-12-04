@@ -7,6 +7,10 @@ import {
   saveNoteDraft,
 } from "./draftJournal";
 import { enqueueNoteIo } from "./noteSaveQueue";
+import {
+  CURRENT_DOCUMENT_VERSION,
+  decodeDocument,
+} from "./model";
 
 describe("冲突合并（块级）", () => {
   it("Markdown：相同块只保留一次，双方不同改动都保留并计为冲突", () => {
@@ -56,6 +60,51 @@ describe("冲突合并（块级）", () => {
     expect(texts).toContain("本地新增");
     expect(texts).toContain("云端新增");
     expect(result.stats.conflicts).toBe(1);
+  });
+
+  it("QNote JSON：local 是 v1、remote 是 v2 时合并结果统一为当前版本，不产生混血文件", () => {
+    const doc = (version: number, texts: string[]) =>
+      JSON.stringify({
+        format: "qingji",
+        version,
+        content: {
+          type: "doc",
+          content: texts.map((text) => ({
+            type: "paragraph",
+            content: [{ type: "text", text }],
+          })),
+        },
+      });
+    const result = mergeConflictContent(
+      doc(1, ["共同", "本地新增"]),
+      doc(2, ["共同", "云端新增"]),
+      "qingji",
+    );
+    // 输出必须能被 decodeDocument 读（不是裸 JSON.parse 的混血结构）
+    const decoded = decodeDocument(result.content);
+    expect(decoded.version).toBe(CURRENT_DOCUMENT_VERSION);
+    expect(decoded.version).toBe(2);
+    // 版本统一后不能再出现 v1 倒退
+    expect(result.content).toContain("\"version\": 2");
+    const texts = (decoded.content.content as Array<{ content: Array<{ text: string }> }>).map(
+      (block) => block.content[0]?.text,
+    );
+    expect(texts[0]).toBe("共同");
+    expect(texts).toContain("本地新增");
+    expect(texts).toContain("云端新增");
+  });
+
+  it("QNote JSON：损坏或版本不受支持的输入仍回退到 Markdown 合并，不抛错", () => {
+    const broken = "{\"format\":\"qingji\",\"version\":99,\"content\":{}}";
+    const ok = JSON.stringify({
+      format: "qingji",
+      version: 2,
+      content: { type: "doc", content: [{ type: "paragraph" }] },
+    });
+    const result = mergeConflictContent(broken, ok, "qingji");
+    // 走 Markdown 兜底：两侧文本按块合并，不抛异常
+    expect(typeof result.content).toBe("string");
+    expect(result.stats.total).toBeGreaterThan(0);
   });
 });
 

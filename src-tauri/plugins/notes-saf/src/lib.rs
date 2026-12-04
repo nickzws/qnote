@@ -89,6 +89,24 @@ async fn delete_note<R: Runtime>(
         .map_err(|e| e.to_string())
 }
 #[tauri::command]
+async fn delete_directory<R: Runtime>(
+    app: AppHandle<R>,
+    root: String,
+    folder: String,
+) -> Result<Value, String> {
+    app.state::<Saf<R>>()
+        .0
+        .run_mobile_plugin("deleteDirectory", json!({"root":root,"folder":folder}))
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn pick_markdown_files<R: Runtime>(app: AppHandle<R>) -> Result<Value, String> {
+    app.state::<Saf<R>>()
+        .0
+        .run_mobile_plugin("pickMarkdownFiles", json!({}))
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
 async fn notify_sync<R: Runtime>(
     app: AppHandle<R>,
     title: String,
@@ -177,6 +195,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             write_note,
             create_directory,
             delete_note,
+            delete_directory,
+            pick_markdown_files,
             notify_sync,
             pick_and_import_image,
             list_assets,

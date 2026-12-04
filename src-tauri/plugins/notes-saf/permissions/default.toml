@@ -1,3 +1,3 @@
 [default]
 description = "Read and write access to a user-selected Android document tree"
-permissions = ["allow-pick", "allow-list-directory", "allow-list-notes", "allow-read-note", "allow-read-asset", "allow-write-note", "allow-create-directory", "allow-delete-note", "allow-notify-sync", "allow-pick-and-import-image", "allow-list-assets", "allow-read-asset-b64", "allow-write-asset-b64", "allow-save-image-to-gallery"]
+permissions = ["allow-pick", "allow-list-directory", "allow-list-notes", "allow-read-note", "allow-read-asset", "allow-write-note", "allow-create-directory", "allow-delete-note", "allow-delete-directory", "allow-pick-markdown-files", "allow-notify-sync", "allow-pick-and-import-image", "allow-list-assets", "allow-read-asset-b64", "allow-write-asset-b64", "allow-save-image-to-gallery"]

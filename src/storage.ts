@@ -13,6 +13,7 @@ import {
 import type { Data, Note } from "./types";
 import type { CreatedSubpageResult } from "./subpages";
 import { isTaskLibraryPath } from "./taskDates";
+import { isCalendarEventsPath } from "./calendarEventsStore";
 
 // ===== 轻量安全内存缓存（LRU 笔记内容 + 短 TTL 目录/列表缓存，写入与同步时精确失效） =====
 const NOTE_CACHE_LIMIT = 80;
@@ -70,11 +71,13 @@ export function invalidateLibraryCache(root?: string): void {
   }
 }
 
-/** 任务库文件默认不出现在文件树、搜索、标签与统计里。 */
+/** 任务库与日历日程同步文件默认不出现在文件树、搜索、标签与统计里。 */
 function withoutTaskLibrary(notes: Note[]): Note[] {
   return notes.filter(
     (note) =>
-      !isTaskLibraryPath(note.path) && !isTaskLibraryPath(note.folder),
+      !isTaskLibraryPath(note.path) &&
+      !isTaskLibraryPath(note.folder) &&
+      !isCalendarEventsPath(note.path),
   );
 }
 export function createSubpage(
@@ -102,9 +105,14 @@ export async function chooseLibrary(android: boolean): Promise<string | null> {
   const result = await open({ directory: true, multiple: false });
   return typeof result === "string" ? result : null;
 }
-export function listDirectory(android: boolean, root: string, folder: string) {
+export function listDirectory(
+  android: boolean,
+  root: string,
+  folder: string,
+  options: { force?: boolean } = {},
+) {
   const cacheKey = `${root}::${android ? "a" : "d"}::${folder}`;
-  const cached = dirListingCache.get(cacheKey);
+  const cached = options.force ? undefined : dirListingCache.get(cacheKey);
   if (cached && Date.now() - cached.at < LIST_CACHE_TTL_MS) {
     return Promise.resolve({
       folders: [...cached.value.folders],
@@ -246,6 +254,53 @@ export function deleteAndroidNote(
     if (options?.recordTombstone !== false) recordDeletedNote(root, path);
     return res;
   });
+}
+
+export function deleteAndroidDirectory(
+  root: string,
+  folder: string,
+): Promise<{ deleted: boolean; deletedPaths: string[] }> {
+  const req = isAndroidWebPreview()
+    ? Promise.resolve({ deleted: true, deletedPaths: [] as string[] })
+    : invoke<{ deleted: boolean; deletedPaths?: string[] }>(
+        "plugin:notes-saf|delete_directory",
+        { root, folder },
+      );
+  return req.then((res) => {
+    const deletedPaths = Array.isArray(res?.deletedPaths) ? res.deletedPaths : [];
+    invalidateNoteCache(root);
+    invalidateLibraryCache(root);
+    for (const p of deletedPaths) {
+      recordDeletedNote(root, p);
+    }
+    return { deleted: Boolean(res?.deleted), deletedPaths };
+  });
+}
+
+export async function pickAndroidMarkdownFiles(): Promise<
+  Array<{ name: string; content: string }>
+> {
+  if (isAndroidWebPreview()) {
+    return new Promise((resolve) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = ".md,.markdown,.txt";
+      input.multiple = true;
+      input.onchange = async () => {
+        const list = Array.from(input.files || []);
+        const out: Array<{ name: string; content: string }> = [];
+        for (const f of list.slice(0, 30)) {
+          out.push({ name: f.name, content: await f.text() });
+        }
+        resolve(out);
+      };
+      input.click();
+    });
+  }
+  const res = await invoke<{ files?: Array<{ name: string; content: string }> }>(
+    "plugin:notes-saf|pick_markdown_files",
+  );
+  return Array.isArray(res?.files) ? res.files : [];
 }
 
 export type NoteSnapshot = {

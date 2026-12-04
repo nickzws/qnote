@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Editor } from "@tiptap/core";
-import type { EditorStyle } from "../model";
+import { EDITOR_STYLE_OPTIONS, type EditorStyle } from "../model";
 import { CODE_LANGUAGES } from "../extensions/QNoteCodeBlock";
 import {
   EDITOR_FONT_PRESETS,
@@ -32,7 +32,8 @@ import {
   X,
 } from "lucide-react";
 
-export type ContentWidth = "standard" | "narrow" | "wide";
+import { type ContentWidth } from "../contentWidth";
+export type { ContentWidth };
 
 const TEXT_COLORS_ROW_1 = [
   { label: "墨色", value: "#2B332C" },
@@ -126,6 +127,24 @@ export function FormatPopover({
   const [typography, setTypography] = useState<EditorTypographySettings>(() =>
     loadEditorTypography(),
   );
+  useEffect(() => {
+    const onTypographyChange = (e: Event) => {
+      const detail = (e as CustomEvent<EditorTypographySettings>).detail;
+      if (detail) setTypography(detail);
+    };
+    window.addEventListener("qingji:typography-change", onTypographyChange);
+    return () =>
+      window.removeEventListener("qingji:typography-change", onTypographyChange);
+  }, []);
+  useEffect(() => {
+    const onTypographyChange = (e: Event) => {
+      const detail = (e as CustomEvent<EditorTypographySettings>).detail;
+      if (detail) setTypography(detail);
+    };
+    window.addEventListener("qingji:typography-change", onTypographyChange);
+    return () =>
+      window.removeEventListener("qingji:typography-change", onTypographyChange);
+  }, []);
   const updateTypography = (patch: Partial<EditorTypographySettings>) => {
     const next = { ...typography, ...patch };
     setTypography(next);
@@ -261,25 +280,28 @@ export function FormatPopover({
       )}
 
       {onEditorStyleChange && (
-        <div className="qj-style-row">
+        <div className="qj-style-section">
           <span className="qj-format-label">排版风格</span>
-          <div className="qj-width-toggle" role="group" aria-label="排版风格">
-            <button
-              type="button"
-              title="QNote 默认排版：柔和字距行距与手记质感"
-              className={editorStyle === "default" ? "active" : ""}
-              onClick={() => onEditorStyleChange("default")}
-            >
-              默认
-            </button>
-            <button
-              type="button"
-              title="紧凑风格排版：更紧凑的文档密度与段落节奏"
-              className={editorStyle === "compact" ? "active" : ""}
-              onClick={() => onEditorStyleChange("compact")}
-            >
-              紧凑
-            </button>
+          <div className="qj-style-grid" role="group" aria-label="排版风格">
+            {EDITOR_STYLE_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                title={option.desc}
+                className={
+                  "qj-style-chip" +
+                  (editorStyle === option.value ? " active" : "")
+                }
+                onClick={() => onEditorStyleChange(option.value)}
+              >
+                <span
+                  className="qj-style-chip-dot"
+                  style={{ background: option.accent }}
+                  aria-hidden="true"
+                />
+                <span>{option.label}</span>
+              </button>
+            ))}
           </div>
         </div>
       )}
@@ -532,7 +554,7 @@ export function FormatPopover({
                 <button
                   key={preset.id}
                   type="button"
-                  title={`切换显示字体：使用「${preset.name}」字体风格渲染正文`}
+                  title={`${preset.name} · ${preset.desc}`}
                   className={"qj-format-font-chip" + (active ? " active" : "")}
                   style={{ fontFamily: preset.fontFamily }}
                   onClick={() => updateTypography({ fontPreset: preset.id })}

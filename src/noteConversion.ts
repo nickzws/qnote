@@ -24,7 +24,7 @@ export function canAutoConvertMdNote(note: Pick<Note, "path" | "format">): boole
 
 function buildNameCandidates(baseName: string): string[] {
   const clean = baseName.replace(/\.(?:md|markdown|txt|qn)$/i, "").trim() || "导入笔记";
-  const out = [clean, `${clean} (青记)`];
+  const out = [clean, `${clean} (QNote)`];
   for (let i = 2; i <= 20; i++) {
     out.push(`${clean} ${i}`);
   }
